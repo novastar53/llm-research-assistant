@@ -27,8 +27,9 @@ an authorized, configured SSH alias. The worker needs its own Git access.
 ## Prepare, run, and inspect
 
 1. Discover the experiment with `scientist --repo <repo> graph`. Inspect its
-   manifest, ancestors and journal. Choose the commit that contains the
-   code and inputs for the hypothesis you intend to test.
+   manifest, pinned ancestors, journal, and literature map as described in
+   the [agent workflow](../AGENTS.md). Choose the commit that contains the code
+   and inputs for the hypothesis you intend to test.
 2. Commit an optional `remote.toml` on the experiment branch or provide an
    external file with `--config`. Use the runner's
    [configuration format](https://github.com/novastar53/remote-experiment-runner/blob/v0.1.0/docs/configuration.md).
@@ -100,9 +101,10 @@ Git repositories.
 terminal run can yield a final snapshot with state `completed`, `failed` or
 `interrupted`. A pull that fails verification returns an error and does not
 publish a verified snapshot directory. Inspect `rex inspect` for exit status
-and the worker manifest before interpreting results. Copy selected evidence
-and the analysis into Git when appropriate, and record the original source
-SHA independently of the analysis commit. Large outputs can stay in the
+and the worker manifest before interpreting results. Update the experiment's
+journal, blog, and literature map as appropriate after checking the evidence.
+Commit selected evidence and record the original source SHA independently
+of the analysis commit. Large outputs can stay in the
 snapshot location. Repeat a run with a new run ID.
 
 ## Disposable CPU walkthrough
@@ -119,6 +121,55 @@ scratch=$(cd "$scratch" && pwd -P)
 research="$scratch/research"
 export REX_STATE_DIR="$scratch/registry"
 cd "$scratch"
+
+write_notes() {
+  python3 - "$research" "$1" "$2" <<'PYTHON'
+from datetime import date
+from pathlib import Path
+import sys
+
+repo, experiment, terms = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+(repo / 'experiment.md').write_text(f"""---
+id: exp-{experiment}
+title: Sum of the first {terms} squares
+created: {date.today().isoformat()}
+status: planned
+tags: [cpu, smoke-test]
+---
+
+# 1. Motivation
+Check that the runner returns a known result from a pinned workload.
+# 2. Research question
+Does direct summation agree with the formula for the first {terms} squares?
+# 3. Hypothesis
+The direct sum equals n(n + 1)(2n + 1) / 6 for n = {terms}.
+# 4. Experimental design
+Use the [CPU script](estimate.py) and compare its JSON output to the formula.
+# 5. Results
+Pending execution and verification.
+# 6. Analysis
+Pending execution and verification.
+# 7. Conclusion
+Pending execution and verification.
+# 8. Limitations
+One deterministic check of the workflow.
+# 9. Follow-up experiments
+Repeat with another term count.
+# 10. References
+See [references.md](references.md).
+""", encoding='utf-8')
+(repo / 'blog.md').write_text(
+    f'# Adding the first {terms} squares\n\n'
+    'We can add the squares one by one or evaluate a formula. '
+    'This planned run compares the two approaches. See the [journal](experiment.md).\n',
+    encoding='utf-8',
+)
+(repo / 'references.md').write_text(
+    '# References\n\nNo references identified yet.\n', encoding='utf-8',
+)
+PYTHON
+}
+
 git init -b main "$research"
 git -C "$research" config user.name 'Scientist Demo'
 git -C "$research" config user.email 'demo@example.invalid'
@@ -136,10 +187,12 @@ root = "$scratch/worker"
 [run]
 command = ["python3", "estimate.py", "4"]
 EOF
-git -C "$research" add estimate.py remote.toml
-git -C "$research" commit -m 'Configure four-term baseline'
+write_notes baseline 4
+git -C "$research" add estimate.py remote.toml experiment.md blog.md references.md
+git -C "$research" commit -m 'Configure and document the four-term baseline'
 scientist --repo "$research" extend baseline eight-terms --title 'Eight square terms'
 git -C "$research" switch experiments/eight-terms
+write_notes eight-terms 8
 python3 - "$research/remote.toml" <<'PY'
 from pathlib import Path
 import sys
@@ -147,7 +200,7 @@ import sys
 path = Path(sys.argv[1])
 path.write_text(path.read_text() + '\n[profiles.cpu.run]\ncommand = ["python3", "estimate.py", "8"]\n')
 PY
-git -C "$research" commit -am 'Configure eight-term CPU profile'
+git -C "$research" commit -am 'Configure and document the eight-term child'
 revision=$(git -C "$research" rev-parse HEAD)
 git clone --bare "$research" "$scratch/published.git"
 git -C "$research" remote add origin "file://$scratch/published.git"
@@ -175,19 +228,30 @@ expected = n * (n + 1) * (2 * n + 1) // 6
 assert n == 8 and result['sum_of_squares'] == expected == 204
 research = Path(sys.argv[2])
 (research / 'result.json').write_bytes(artifact.read_bytes())
-(research / 'analysis.md').write_text(
-    f'# Analysis\n\nSource revision `{sys.argv[3]}` produced {expected} for eight terms. '
-    'The closed-form sum agrees for this deterministic smoke case.\n'
+journal = research / 'experiment.md'
+text = journal.read_text().replace('status: planned', 'status: completed', 1)
+for heading, finding in {
+    'Results': f'Source revision `{sys.argv[3]}` produced [{expected}](result.json).',
+    'Analysis': 'The direct sum agrees with the closed-form value for eight terms.',
+    'Conclusion': 'The workload passed this deterministic smoke case.',
+}.items():
+    text = text.replace(f'{heading}\nPending execution and verification.', f'{heading}\n{finding}')
+journal.write_text(text)
+(research / 'blog.md').write_text(
+    f'# Adding the first eight squares\n\nThe two approaches both gave {expected} for eight terms. '
+    'This checks one arithmetic case and the runner workflow. See the [journal](experiment.md).\n'
 )
 PY
-git -C "$research" add result.json analysis.md
+git -C "$research" add result.json experiment.md blog.md
 git -C "$research" commit -m 'Record verified CPU evidence and analysis'
 scientist --repo "$research" serve
 ```
 
 With the frontend built, open the explorer at `http://127.0.0.1:8000`, select
-`eight-terms`, and open `analysis.md` or `result.json`. The graph still has two
-experiment nodes. The analysis commit and the run's source commit are distinct.
+`eight-terms`, and open `experiment.md`, `blog.md`, or `result.json`. The graph
+still has two experiment nodes. The evidence commit and the run's source commit
+are distinct. This arithmetic smoke test has no material papers to cite. For a
+literature-backed study, see the [Double DQN example](../examples/literature-double-dqn.md).
 
 Automated coverage of this workflow and the runner's failure and interruption
 paths is available in `tests/test_runner_e2e.py`:
