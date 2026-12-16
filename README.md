@@ -69,6 +69,19 @@ their pinned historical revisions, browse committed files, and read text
 previews. Click **Refresh** after creating branches or committing — the
 server re-reads Git on every request and never caches.
 
+## Execute an experiment with rex
+
+Install the optional [Remote Experiment Runner](https://github.com/novastar53/remote-experiment-runner)
+to execute a committed experiment locally or on an SSH worker.
+
+```bash
+uv tool install 'remote-experiment-runner @ git+https://github.com/novastar53/remote-experiment-runner.git@v0.1.0'
+scientist --repo . run baseline --revision "$revision" --host local --run-id cpu-001 --dry-run
+```
+
+See [Running experiments with rex](docs/rex.md) for configuration, launch,
+verified snapshots and a disposable CPU walkthrough.
+
 ## The Git convention
 
 - Experiment branches live at `refs/heads/experiments/<id>`; an ID matches
