@@ -1,5 +1,7 @@
 # LLM Scientist
 
+![Robot scientist made from computer hardware working in a lab](docs/images/robot-scientist-banner.png)
+
 ![CI](https://github.com/novastar53/llm-research-assistant/actions/workflows/ci.yml/badge.svg)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
@@ -67,6 +69,19 @@ their pinned historical revisions, browse committed files, and read text
 previews. Click **Refresh** after creating branches or committing — the
 server re-reads Git on every request and never caches.
 
+## Execute an experiment with rex
+
+Install the optional [Remote Experiment Runner](https://github.com/novastar53/remote-experiment-runner)
+to execute a committed experiment locally or on an SSH worker.
+
+```bash
+uv tool install 'remote-experiment-runner @ git+https://github.com/novastar53/remote-experiment-runner.git@v0.1.0'
+scientist --repo . run baseline --revision "$revision" --host local --run-id cpu-001 --dry-run
+```
+
+See [Running experiments with rex](docs/rex.md) for configuration, launch,
+verified snapshots and a disposable CPU walkthrough.
+
 ## The Git convention
 
 - Experiment branches live at `refs/heads/experiments/<id>`; an ID matches
@@ -101,16 +116,25 @@ server re-reads Git on every request and never caches.
   complete graph with `scientist graph`.
 - The tool itself permits ordinary repository layouts for code, notebooks,
   results, and notes. When a coding agent works under this repository's
-  [`AGENTS.md`](AGENTS.md), that file defines the required agent workflow,
-  including its one-script-per-experiment and no-inherited-results
-  conventions.
+  [`AGENTS.md`](AGENTS.md), that file defines the research workflow,
+  including how to preserve shared code and attribute evidence inherited
+  from a scientific parent.
 
 ## Experiment documentation
 
-Under this repository’s agent workflow, every new experiment also includes
-an `experiment.md` file at its root. `experiment.json` remains the strict
-machine-readable lineage manifest; `experiment.md` records the scientific
-motivation, protocol, results, and interpretation. Use this format:
+The agent workflow gives each new experiment its own research record:
+
+| File | Purpose |
+| --- | --- |
+| `experiment.json` | Strict identity and pinned scientific lineage |
+| `experiment.md` | Formal scientific journal, using the template below |
+| `blog.md` | Accessible explanation of the study's intuition, evidence, and limitations |
+| `references.md` | Bibliography and literature map with stable labels such as `R1` |
+
+Retain the experiment's own result artifacts once it runs and commit suitable
+evidence. `papers/` can hold lawful local PDFs when useful. Scientist validates
+only the manifest, so existing branches can retain their established files
+and layouts.
 
 ```markdown
 ---
@@ -166,13 +190,15 @@ New research questions arising from the results.
 
 # 10. References
 
-Relevant papers, theoretical results and previous experiments.
+Link material sources by their stable labels in `references.md` and record
+relevant previous experiments with their source pins.
 ```
 
-Create the file with the experiment; before a run, mark evidence sections as
-not yet available rather than inheriting a parent’s results. After an
-authorized run, add links to the experiment’s committed code and artifacts
-using paths relative to `experiment.md`.
+Create the documents with the experiment and mark evidence as pending before
+a run. For a child, write its own journal and blog, remove inherited parent
+results from the child, and retain relevant references with attribution.
+After an authorized run, link suitable evidence and record the run's original
+source commit. See [agent documentation and templates](AGENTS.md#document-each-new-experiment).
 
 ## CLI
 
@@ -249,12 +275,17 @@ npm run build                  # emits frontend/dist, served by FastAPI
 
 ## Working with a coding agent
 
-[`AGENTS.md`](AGENTS.md) is the authoritative workflow for agents working
-with experiment repositories from this checkout. It requires graph-first
-inspection, CLI-created nodes, independent worktrees, clean experiment trees,
-explicit scientific merges, and graph validation before reporting.
-[`docs/AGENTS.example.md`](docs/AGENTS.example.md) remains a generic template
-for researchers who want to adapt similar guidance to a separate repository.
+Start with `scientist --repo PATH graph`, choose the traversal that answers the
+research question, and read scientific parents at their pinned commits. Read
+relevant primary papers before designing a reproduction or extension. Check
+whether follow-ups have already been investigated elsewhere in the graph.
+
+Use [the full agent workflow](AGENTS.md) or adapt the
+[portable instructions template](docs/AGENTS.example.md). The
+[Double DQN worked example](examples/literature-double-dqn.md) shows how to
+trace a baseline, map a primary paper to a proposed study, and select a pinned
+parent. The [optional rex workflow](docs/rex.md) runs reviewed source commits
+on authorized workers.
 
 ## Limitations
 

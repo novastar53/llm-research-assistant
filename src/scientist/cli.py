@@ -15,6 +15,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from . import runner
 from .errors import InvalidArgumentError, ScientistError
 from .models import NewExperiment
 from .repository import ResearchRepository
@@ -89,6 +90,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="the parent whose tree the child inherits; must be one of the parents",
     )
 
+    p_run = sub.add_parser("run", help="start a Git-pinned experiment with rex")
+    p_run.add_argument("--host", required=True, help="SSH alias or local")
+    p_run.add_argument("--run-id", required=True, help="unique rex run ID")
+    p_run.add_argument(
+        "--config", type=Path, help="external rex TOML; default: committed remote.toml"
+    )
+    p_run.add_argument("--profile", help="rex configuration profile")
+    p_run.add_argument("--dry-run", action="store_true", help="print the resolved rex plan")
+    p_run.add_argument("--expect-plan", help="require the plan_sha256 from a previous dry run")
+    p_runs = sub.add_parser("runs", help="list rex runs verified for an experiment")
+    for execution in (p_run, p_runs):
+        execution.add_argument("id", help="experiment ID")
+        execution.add_argument("--revision", help="full commit SHA")
+        execution.add_argument("--remote", default="origin", help="Git remote for repo identity")
+        execution.add_argument("--rex", help="rex executable path (or set SCIENTIST_REX)")
+
     p_serve = sub.add_parser(
         "serve",
         help="run the read-only web explorer (serves the built frontend when present)",
@@ -114,7 +131,8 @@ def _load_specs(path: str) -> list[NewExperiment]:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        repo = ResearchRepository(args.repo)
+        # Replacement refs are local overlays; a worker fetches the original object.
+        repo = ResearchRepository(args.repo, use_replace_refs=args.command not in {"run", "runs"})
         if args.command == "graph":
             print(repo.get_graph().model_dump_json(indent=2))
         elif args.command == "create":
@@ -142,6 +160,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 base_parent_id=args.base_parent,
             )
             print(experiment.model_dump_json(indent=2))
+        elif args.command == "run":
+            result = runner.run_experiment(
+                repo,
+                args.id,
+                host=args.host,
+                run_id=args.run_id,
+                revision=args.revision,
+                config=args.config,
+                profile=args.profile,
+                remote=args.remote,
+                executable=args.rex,
+                dry_run=args.dry_run,
+                expect_plan=args.expect_plan,
+            )
+            print(json.dumps(result, indent=2))
+        elif args.command == "runs":
+            result = runner.list_runs(
+                repo,
+                args.id,
+                revision=args.revision,
+                remote=args.remote,
+                executable=args.rex,
+            )
+            print(json.dumps(result, indent=2))
         elif args.command == "serve":
             import uvicorn
 

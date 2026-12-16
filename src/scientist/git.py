@@ -49,9 +49,16 @@ def resolve_git_dir(path: str | Path) -> Path:
 class Git:
     """Runs read-only Git commands against a fixed repository."""
 
-    def __init__(self, git_dir: Path, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+    def __init__(
+        self,
+        git_dir: Path,
+        *,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        use_replace_refs: bool = True,
+    ) -> None:
         self.git_dir = git_dir
         self.timeout = timeout
+        self.use_replace_refs = use_replace_refs
 
     def run(
         self, *args: str, input_bytes: bytes | None = None, extra_env: dict[str, str] | None = None
@@ -63,7 +70,10 @@ class Git:
         *extra_env* is merged over the safe base environment (used, for
         example, to point ``GIT_INDEX_FILE`` at a temporary index).
         """
-        command = ["git", f"--git-dir={self.git_dir}", *args]
+        command = ["git", f"--git-dir={self.git_dir}"]
+        if not self.use_replace_refs:
+            command.append("--no-replace-objects")
+        command.extend(args)
         env = {**_SAFE_ENV, **extra_env} if extra_env else _SAFE_ENV
         try:
             return subprocess.run(

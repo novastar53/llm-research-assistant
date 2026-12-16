@@ -55,10 +55,10 @@ class ResearchRepository:
     of this class hold no open Git resources and never modify the repository.
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, use_replace_refs: bool = True) -> None:
         self.path = Path(path)
         git_dir = resolve_git_dir(self.path)
-        self._git = Git(git_dir)
+        self._git = Git(git_dir, use_replace_refs=use_replace_refs)
         self._object_format = self._git.object_format()
         if not self._git.has_any_commit():
             raise RepositoryError(
@@ -68,6 +68,13 @@ class ResearchRepository:
         self._oid_length = 64 if self._object_format == "sha256" else 40
 
     # --- public read API ---------------------------------------------------
+
+    def remote_url(self, remote: str) -> str:
+        """Read the configured fetch URL for a named Git remote."""
+        result = self._git.run("remote", "get-url", "--", remote)
+        if result.returncode:
+            raise InvalidArgumentError(f"Git remote {remote!r} is unavailable; select --remote")
+        return result.stdout.decode("utf-8", errors="surrogateescape").rstrip("\n")
 
     def get_graph(self) -> ExperimentGraph:
         """Discover experiment branches and build the validated DAG.
