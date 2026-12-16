@@ -168,21 +168,31 @@ all inbound manifest references; do not leave a child pointing to a missing
 parent. Prefer a successor experiment or an archival note when preserving
 provenance matters.
 
-## Run experiments safely
+## Run and analyze experiments
 
-Read the script's CLI options and existing result conventions before running
-it. Syntax checks and small smoke tests are appropriate validation; do not
-start expensive, long-running, GPU, networked, or full-scale studies unless
-the user has explicitly authorized the run and its resource cost.
-
-For an authorized run:
-
-1. Run from the selected experiment's worktree using its documented command.
-2. Write outputs to that experiment's own `results/` directory.
-3. Inspect outputs for obvious failures, record limitations, and commit only
-   the appropriate reproducible artifacts.
-4. Do not claim results exist until the run has actually completed and their
-   files are committed.
+1. Traverse the experiment graph. Inspect the selected experiment, relevant
+   ancestors, pinned parent revisions, journals and prior results.
+2. Formulate a hypothesis and identify the comparison, metric and evidence
+   needed to evaluate it. Create or revise the authorized experiment branch.
+3. Implement and test the workload. Inspect its inputs, dependencies, seeds,
+   command options and output locations. Create or select a rex `remote.toml`
+   and review the effective host and profile. Keep credentials outside Git.
+4. Commit the exact source revision when authorized. Verify that this revision
+   is available from the worker's Git remote. Review `rex preflight` and the
+   `scientist run --dry-run` plan. Launch with the same explicit `--revision`,
+   the reviewed `plan_sha256` via `--expect-plan`, and a unique `--run-id`.
+   Use only authorized hosts and compute allocations.
+   Never provision paid compute automatically.
+5. Monitor with `rex status`, `rex inspect` and `rex stream`. Pull snapshots
+   with `rex pull --json` and confirm their verification, finality and run state.
+   See [Running experiments with rex](docs/rex.md) for commands and examples.
+6. Analyze the verified evidence. A zero exit status establishes that the
+   process completed. Scientific conclusions require checking implementation,
+   assumptions, comparisons, statistical evidence and limitations.
+7. Record the source SHA, methods, results, relevant artifacts and conclusions
+   in the experiment repository. Keep only evidence suited to Git and preserve
+   the original source pin independently of any analysis commit. Decide whether
+   the evidence calls for an extension, split, replication or combination.
 
 ## Validate and report
 

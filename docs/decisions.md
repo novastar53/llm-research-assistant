@@ -97,3 +97,30 @@ preview panel via a new `GET /api/experiments/{id}/file/raw` endpoint.
 
 **Cost:** one more endpoint to keep hardened; decoder risk is delegated
 to the browser's sandbox.
+
+## Optional execution through the rex CLI
+
+Scientist resolves experiment revisions using its existing committed-file
+rules. It delegates TOML precedence, deployment, setup, job state, and verified
+pulls to pinned `rex v0.1.0`. Before a launch it asks rex for an offline plan,
+compares the effective project repository and revision with the selected
+experiment, and uses the same configuration bytes for the live invocation.
+An optional plan fingerprint lets a separate launch command require the same
+resolved request and target seen in an earlier preview without persisting plans.
+`rex` confirms exact object availability at worker checkout. This keeps Git
+preparation and execution out of Scientist and allows a dirty controller
+checkout to request committed history safely.
+
+`rex list --json` only contains location information. The CLI integration uses
+`rex inspect --json` to read each relevant worker's manifest and compare both
+its actual Git identity and `configuration.provenance.scientist` metadata.
+The runner can merge workload-written metadata into the top-level provenance.
+The original configuration keeps the Scientist linkage intact. A registry entry
+with inaccessible metadata has unknown association, and a run only joins a
+scientific experiment if its source revision still belongs to that experiment.
+There is no run synchronization or persistence in Scientist.
+
+A read-only explorer Runs section could be useful when a controller and its
+workers are reachable. The current registry is controller-local and per-run
+inspection can take network time. Keep this data in the CLI for this release
+so loading the explorer continues to depend on Git alone.
