@@ -1,5 +1,7 @@
 # LLM Scientist
 
+![Robot scientist made from computer hardware working in a lab](docs/images/robot-scientist-banner.png)
+
 ![CI](https://github.com/novastar53/llm-research-assistant/actions/workflows/ci.yml/badge.svg)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
