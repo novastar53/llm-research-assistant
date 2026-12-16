@@ -98,6 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--profile", help="rex configuration profile")
     p_run.add_argument("--dry-run", action="store_true", help="print the resolved rex plan")
+    p_run.add_argument("--expect-plan", help="require the plan_sha256 from a previous dry run")
     p_runs = sub.add_parser("runs", help="list rex runs verified for an experiment")
     for execution in (p_run, p_runs):
         execution.add_argument("id", help="experiment ID")
@@ -171,6 +172,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 remote=args.remote,
                 executable=args.rex,
                 dry_run=args.dry_run,
+                expect_plan=args.expect_plan,
             )
             print(json.dumps(result, indent=2))
         elif args.command == "runs":

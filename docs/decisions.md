@@ -105,6 +105,8 @@ rules. It delegates TOML precedence, deployment, setup, job state, and verified
 pulls to pinned `rex v0.1.0`. Before a launch it asks rex for an offline plan,
 compares the effective project repository and revision with the selected
 experiment, and uses the same configuration bytes for the live invocation.
+An optional plan fingerprint lets a separate launch command require the same
+resolved request and target seen in an earlier preview without persisting plans.
 `rex` confirms exact object availability at worker checkout. This keeps Git
 preparation and execution out of Scientist and allows a dirty controller
 checkout to request committed history safely.

@@ -41,9 +41,11 @@ def rex_plan(monkeypatch):
     """Mock the CLI boundary while inspecting the actual argument vector and TOML bytes."""
     calls = []
 
-    def fake_run(command, *, capture_output, check):
+    def fake_run(command, *, capture_output, check, timeout):
         import tomllib
 
+        if command[1:] == ["--version"]:
+            return subprocess.CompletedProcess(command, 0, b"rex 0.1.0\n", b"")
         options = command[2:]
         config_path = Path(options[options.index("--config") + 1])
         document = tomllib.loads(config_path.read_text())
@@ -56,10 +58,23 @@ def rex_plan(monkeypatch):
         }
         pin = options[options.index("--ref") + 1]
         calls.append((command, document))
+        host = options[options.index("--host") + 1]
+        run_id = options[options.index("--run-id") + 1]
         result = (
-            {"request": {"config": document, "ref": pin, "commit": pin}, "dry_run": True}
+            {
+                "dry_run": True,
+                "action": "start",
+                "target": {"host": host, "run_id": run_id},
+                "request": {
+                    "config": document,
+                    "ref": pin,
+                    "commit": pin,
+                    "host": host,
+                    "runner": {"version": "0.1.0", "source_revision": None},
+                },
+            }
             if "--dry-run" in options
-            else {"run_id": options[options.index("--run-id") + 1], "state": "launching"}
+            else {"run_id": run_id, "state": "launching"}
         )
         return subprocess.CompletedProcess(command, 0, json.dumps(result).encode(), b"")
 
@@ -122,8 +137,10 @@ def test_historical_config_and_run_plan(research, rex_plan, capsys):
         "repository": "github.com/example/research",
     }
     assert "--source" not in rex_plan[0][0]
-    assert execute(repo, *args) == 0
-    assert json.loads(capsys.readouterr().out)["rex"]["state"] == "launching"
+    assert execute(repo, *args, "--expect-plan", dry["plan_sha256"]) == 0
+    launched = json.loads(capsys.readouterr().out)
+    assert launched["rex"]["state"] == "launching"
+    assert launched["plan_sha256"] == dry["plan_sha256"]
     plan, start = rex_plan[1:]
     assert plan[0][:-1] == start[0]
     assert plan[1] == start[1]
@@ -244,7 +261,7 @@ def test_runs_match_repository_experiment_and_revision(research, monkeypatch, ca
         }
 
     monkeypatch.setattr(runner, "_rex", rex)
-    monkeypatch.setattr(runner.shutil, "which", lambda _: "/test/rex")
+    monkeypatch.setattr(runner, "_executable", lambda _: "/test/rex")
     assert execute(repo, "runs", "child") == 0
     result = json.loads(capsys.readouterr().out)
     assert [run["run_id"] for run in result["runs"]] == ["old", "old-failed", "new"]
@@ -260,15 +277,102 @@ def test_runs_match_repository_experiment_and_revision(research, monkeypatch, ca
 
 
 def test_repository_identity():
-    assert runner._repository_identity(SSH) == runner._repository_identity(ORIGIN)
-    assert runner._repository_identity("ssh://git@github.com:22/Example/Research") == (
-        runner._repository_identity(ORIGIN)
-    )
-    assert runner._repository_identity("ssh://git@github.com:2022/example/research") != (
-        runner._repository_identity(ORIGIN)
-    )
+    identity = runner._repository_identity
+    assert identity(SSH) == identity("https://GITHUB.COM:443/example/research.git/")
+    assert identity("ssh://git@github.com:22/Example/Research") == identity(ORIGIN)
+    assert identity("ssh://git@github.com:2022/example/research") != identity(ORIGIN)
+    assert identity("ssh://github.com/example/research") != identity(ORIGIN)
+    assert identity("ssh://alice@github.com/example/research") != identity(ORIGIN)
+    assert identity("file:///opt/repo%20name.git") == identity("/opt/repo name.git")
+    assert identity("file:///opt/repo%2520name.git") != identity("/opt/repo name.git")
+
+
+def test_repository_identity_keeps_generic_endpoints_distinct():
+    identity = runner._repository_identity
+    absolute = identity("ssh://git@git.example.org/team/repo.git")
+    assert absolute == identity("git@GIT.EXAMPLE.ORG:/team/repo.git")
+    for different in (
+        "git@git.example.org:team/repo.git",
+        "https://git.example.org/team/repo.git",
+        "ssh://git@git.example.org/team/repo",
+        "ssh://git@git.example.org/Team/repo.git",
+        "ssh://git@git.example.org:22/team/repo.git",
+    ):
+        assert absolute != identity(different)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://token@github.com/example/research",
+        "file:///var/link/%2e%2e/repo.git",
+        "file:///var/repo%00.git",
+        "ssh://git@git.example.org/team/repo\n.git",
+    ],
+)
+def test_repository_identity_rejects_unsafe_spellings(url):
     with pytest.raises(runner.InvalidArgumentError, match="credential-free"):
-        runner._repository_identity("https://token@github.com/example/research")
+        runner._repository_identity(url)
+
+
+@pytest.mark.parametrize(
+    "arglist",
+    [
+        ("run", "child", "--host", "local", "--run-id", "example"),
+        ("runs", "child"),
+    ],
+)
+def test_incompatible_runner_rejected_before_action(research, monkeypatch, capsys, arglist):
+    repo, _, _ = research
+    calls = []
+
+    def invoke(_binary, *args, timeout):
+        calls.append(args)
+        return b"rex 0.2.0\n"
+
+    monkeypatch.setattr(runner.shutil, "which", lambda _: "/test/rex")
+    monkeypatch.setattr(runner, "_invoke", invoke)
+    assert execute(repo, *arglist) == 1
+    assert "runner_incompatible" in capsys.readouterr().err
+    assert calls == [("--version",)]
+
+
+def test_run_rejects_wrong_runner_source_revision(research, rex_plan, monkeypatch, capsys):
+    repo, _, _ = research
+    advance_branch(repo, "experiments/child", "remote.toml", config_text())
+    actual_rex = runner._rex
+
+    def rex(executable, *args):
+        result = actual_rex(executable, *args)
+        result["request"]["runner"]["source_revision"] = "0" * 40
+        return result
+
+    monkeypatch.setattr(runner, "_rex", rex)
+    assert execute(repo, "run", "child", "--host", "local", "--run-id", "example") == 1
+    assert "runner_incompatible" in capsys.readouterr().err
+    assert len(rex_plan) == 1 and "--dry-run" in rex_plan[0][0]
+
+
+def test_separate_launch_rejects_changed_plan(research, rex_plan, tmp_path, capsys):
+    repo, _, pin = research
+    external = tmp_path / "external config.toml"
+    external.write_text(config_text(ref="refs/heads/experiments/child"))
+    command = ("run", "child", "--host", "local", "--run-id", "example", "--config", str(external))
+    assert execute(repo, *command, "--dry-run") == 0
+    digest = json.loads(capsys.readouterr().out)["plan_sha256"]
+    advance_branch(repo, "experiments/child", "new.txt", "new tip")
+    guard = ("--expect-plan", digest)
+    assert execute(repo, *command, *guard) == 1
+    assert "execution plan changed" in capsys.readouterr().err
+    assert execute(repo, *command, *guard, "--revision", pin, "--profile", "cpu") == 1
+    assert "execution plan changed" in capsys.readouterr().err
+    external.write_text(config_text(ref="refs/heads/experiments/child", command="changed.py"))
+    assert execute(repo, *command, *guard, "--revision", pin) == 1
+    assert "execution plan changed" in capsys.readouterr().err
+    assert len(rex_plan) == 4 and all("--dry-run" in argv for argv, _ in rex_plan)
+    external.write_text(config_text(ref="refs/heads/experiments/child"))
+    assert execute(repo, *command, *guard, "--revision", pin) == 0
+    assert json.loads(capsys.readouterr().out)[REVISION] == pin
 
 
 def test_local_replacement_ref_does_not_substitute_committed_config(research, rex_plan, capsys):

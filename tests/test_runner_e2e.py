@@ -164,7 +164,11 @@ command = ["python3", "lifecycle.py", "slow"]
     assert interrupted["exit_status"] == 23
     assert pull("slow")["snapshot"]["final"]
 
-    start("demo")
+    stale = start("demo", "cpu", "--expect-plan", plan["plan_sha256"], revision=advanced, ok=False)
+    assert "execution plan changed" in stale.stderr
+    assert not (tmp_path / "registry" / "demo.json").exists()
+    launch = start("demo", "cpu", "--expect-plan", plan["plan_sha256"])
+    assert launch["plan_sha256"] == plan["plan_sha256"]
     start("failure", "failure")
     assert wait_for_status(rex, "demo", {"completed"})["exit_status"] == 0
     assert wait_for_status(rex, "failure", {"failed"})["exit_status"] == 17

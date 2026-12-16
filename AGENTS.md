@@ -179,8 +179,9 @@ provenance matters.
    and review the effective host and profile. Keep credentials outside Git.
 4. Commit the exact source revision when authorized. Verify that this revision
    is available from the worker's Git remote. Review `rex preflight` and the
-   `scientist run --dry-run` plan. Launch with the same explicit `--revision`
-   and a unique `--run-id`. Use only authorized hosts and compute allocations.
+   `scientist run --dry-run` plan. Launch with the same explicit `--revision`,
+   the reviewed `plan_sha256` via `--expect-plan`, and a unique `--run-id`.
+   Use only authorized hosts and compute allocations.
    Never provision paid compute automatically.
 5. Monitor with `rex status`, `rex inspect` and `rex stream`. Pull snapshots
    with `rex pull --json` and confirm their verification, finality and run state.

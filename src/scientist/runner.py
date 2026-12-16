@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,9 @@ from urllib.parse import unquote, urlsplit
 from .errors import InvalidArgumentError, NotFoundError, ScientistError
 from .repository import ResearchRepository
 
+REX_VERSION = "0.1.0"
+REX_REVISION = "91c7bbd23e6d62a22911398701ed000177127829"
+
 
 class RunnerError(ScientistError):
     code = "runner_error"
@@ -24,6 +28,10 @@ class RunnerUnavailableError(RunnerError):
     code = "runner_unavailable"
 
 
+class RunnerCompatibilityError(RunnerError):
+    code = "runner_incompatible"
+
+
 def _executable(executable: str | None) -> str:
     name = executable or os.environ.get("SCIENTIST_REX") or "rex"
     resolved = shutil.which(os.path.expanduser(name))
@@ -31,59 +39,100 @@ def _executable(executable: str | None) -> str:
         raise RunnerUnavailableError(
             "rex executable unavailable; install rex v0.1.0 or set --rex / SCIENTIST_REX"
         )
+    message = f"unsupported rex executable; install the pinned rex v{REX_VERSION} release"
+    try:
+        version = _invoke(resolved, "--version", timeout=5).strip()
+    except RunnerUnavailableError:
+        raise
+    except (RunnerError, subprocess.TimeoutExpired) as exc:
+        raise RunnerCompatibilityError(message) from exc
+    if version != f"rex {REX_VERSION}".encode():
+        raise RunnerCompatibilityError(message)
     return resolved
 
 
-def _rex(executable: str, *args: str) -> Any:
+def _invoke(executable: str, *args: str, timeout: float | None = None) -> bytes:
     try:
-        process = subprocess.run([executable, *args], capture_output=True, check=False)
+        process = subprocess.run(
+            [executable, *args], capture_output=True, check=False, timeout=timeout
+        )
     except OSError as exc:
         raise RunnerUnavailableError(f"cannot run rex: {exc}") from exc
     if process.returncode:
         detail = process.stderr.decode("utf-8", errors="replace").strip()
         raise RunnerError(detail or f"rex {args[0]} exited with status {process.returncode}")
+    return process.stdout
+
+
+def _rex(executable: str, *args: str) -> Any:
+    output = _invoke(executable, *args)
     try:
-        return json.loads(process.stdout)
+        return json.loads(output)
     except (UnicodeError, ValueError) as exc:
         raise RunnerError(f"rex {args[0]} returned invalid JSON") from exc
 
 
+def _github_identity(path: str) -> str | None:
+    slug = path.removeprefix("/").removesuffix("/").removesuffix(".git")
+    if re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", slug) and slug.split("/")[1] not in {
+        ".",
+        "..",
+    }:
+        return f"github.com/{slug.lower()}"
+    return None
+
+
 def _repository_identity(url: str) -> str:
-    """Normalize Git URL spellings without assuming that SSH aliases are DNS names."""
+    """Compare GitHub clone URLs while preserving other servers' transport and path."""
+    invalid = "expected a credential-free HTTPS, SSH, or absolute file:// Git URL"
+    if url != url.lstrip() or any(ord(char) < 32 or ord(char) == 127 for char in url):
+        raise InvalidArgumentError(invalid)
     if url.startswith("/"):
         url = Path(url).as_uri()
-    scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):(/?[A-Za-z0-9_./-]+)", url)
+    scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):([A-Za-z0-9_./-]+)", url)
     if scp:
-        url = f"ssh://git@{scp[1]}/{scp[2].lstrip('/')}"
+        host, path = scp[1].lower(), scp[2]
+        if host == "github.com" and (identity := _github_identity(path)):
+            return identity
+        if not path.startswith("/"):
+            return f"git@{host}:{path}"
+        return f"ssh://git@{host}{path}"
     try:
         parsed = urlsplit(url)
         port = parsed.port
     except ValueError as exc:
-        raise InvalidArgumentError("invalid Git repository URL") from exc
-    if parsed.scheme == "file" and not parsed.netloc and not (parsed.query or parsed.fragment):
-        path = Path(unquote(parsed.path))
-        if path.is_absolute():
-            return Path(os.path.normpath(path)).as_uri()
+        raise InvalidArgumentError(invalid) from exc
+    if "?" in url or "#" in url or parsed.password is not None:
+        raise InvalidArgumentError(invalid)
+    if parsed.scheme == "file" and not parsed.netloc:
+        try:
+            path = Path(unquote(parsed.path, errors="strict"))
+        except UnicodeError as exc:
+            raise InvalidArgumentError(invalid) from exc
+        if path.is_absolute() and ".." not in path.parts and "\x00" not in str(path):
+            return path.as_uri()
+        raise InvalidArgumentError(invalid)
+
+    host = parsed.hostname
     if (
-        parsed.scheme in {"https", "ssh"}
-        and parsed.hostname
-        and parsed.path.strip("/")
-        and parsed.password is None
-        and not (parsed.query or parsed.fragment)
-        and (parsed.scheme == "ssh" or parsed.username is None)
+        parsed.scheme not in {"https", "ssh"}
+        or not host
+        or not parsed.path.strip("/")
+        or parsed.username == ""
+        or (parsed.scheme == "https" and parsed.username is not None)
     ):
-        host = parsed.hostname
-        authority = f"[{host}]" if ":" in host else host
-        path = parsed.path.strip("/").removesuffix(".git")
-        if host in {"github.com", "www.github.com"} and port in {None, 22, 443}:
-            path = path.lower()
-        if parsed.scheme == "ssh" and parsed.username not in {None, "git"}:
-            authority = f"{parsed.username}@{authority}"
-        default_port = 22 if parsed.scheme == "ssh" else 443
-        if port is not None and port != default_port:
-            authority = f"{parsed.scheme}://{authority}:{port}"
-        return f"{authority}/{path}"
-    raise InvalidArgumentError("expected a credential-free HTTPS, SSH, or absolute file:// Git URL")
+        raise InvalidArgumentError(invalid)
+    github_route = (parsed.scheme == "https" and port in {None, 443}) or (
+        parsed.scheme == "ssh" and port in {None, 22} and parsed.username == "git"
+    )
+    if host == "github.com" and github_route and (identity := _github_identity(parsed.path)):
+        return identity
+    authority = f"[{host}]" if ":" in host else host
+    if parsed.username is not None:
+        authority = f"{parsed.username}@{authority}"
+    if port is not None:
+        authority = f"{authority}:{port}"
+    return f"{parsed.scheme}://{authority}{parsed.path}"
 
 
 def _known_repository(url: Any) -> str | None:
@@ -107,7 +156,10 @@ def run_experiment(
     remote: str,
     executable: str | None,
     dry_run: bool,
+    expect_plan: str | None = None,
 ) -> dict[str, Any]:
+    if expect_plan is not None and not re.fullmatch(r"[0-9a-f]{64}", expect_plan):
+        raise InvalidArgumentError("--expect-plan requires the dry run's plan_sha256 value")
     executable = _executable(executable)
     experiment = repo.get_experiment(experiment_id)
     commit = (
@@ -168,14 +220,30 @@ def run_experiment(
             project = request["config"]["project"]
             pinned = plan["dry_run"] is True and request["ref"] == request["commit"] == commit
             recorded = request["config"]["provenance"]["scientist"]
+            target = plan["target"]
+            runner_metadata = request["runner"]
+            runner_version = runner_metadata["version"]
+            runner_revision = runner_metadata["source_revision"]
+            target_matches = (
+                plan["action"] == "start"
+                and target["host"] == request["host"] == host
+                and target["run_id"] == run_id
+            )
         except (KeyError, TypeError) as exc:
-            raise RunnerError("rex returned an incompatible start plan; use rex v0.1.0") from exc
+            raise RunnerCompatibilityError(
+                "rex returned an incompatible v0.1.0 start plan"
+            ) from exc
+        if runner_version != REX_VERSION or runner_revision not in (None, REX_REVISION):
+            raise RunnerCompatibilityError(
+                "rex start plan did not report the pinned v0.1.0 release"
+            )
         if (
             not pinned
+            or not target_matches
             or not isinstance(recorded, dict)
             or any(recorded.get(key) != value for key, value in provenance.items())
         ):
-            raise RunnerError("rex did not retain the selected commit and Scientist provenance")
+            raise RunnerError("rex did not retain the selected target, commit, and provenance")
         if (
             not isinstance(project, dict)
             or _known_repository(project.get("repository")) != identity
@@ -183,14 +251,18 @@ def run_experiment(
             raise InvalidArgumentError(
                 f"execution config repository differs from Git remote {remote!r}"
             )
-        configured_ref = project.get("ref")
-        valid_refs = {None, commit}
-        if commit == experiment.commit:
-            valid_refs.update({experiment.branch, f"refs/heads/{experiment.branch}"})
-        if configured_ref not in valid_refs:
+        valid_refs = (None, commit, experiment.branch, f"refs/heads/{experiment.branch}")
+        if project.get("ref") not in valid_refs:
             raise InvalidArgumentError(
-                "execution config project.ref differs from the selected revision; "
+                "execution config project.ref differs from the selected experiment and revision; "
                 "omit it or set the exact commit SHA"
+            )
+        # The rex plan contains the effective config, source pin, target, and runner metadata.
+        encoded = json.dumps([profile, plan], sort_keys=True, separators=(",", ":"))
+        plan_sha256 = hashlib.sha256(encoded.encode()).hexdigest()
+        if expect_plan is not None and expect_plan != plan_sha256:
+            raise InvalidArgumentError(
+                "execution plan changed; review a new --dry-run before launch"
             )
         if dry_run:
             result = plan
@@ -203,7 +275,13 @@ def run_experiment(
                 raise RunnerError(
                     f"{exc} Verify that {commit} is published and fetchable by {host!r}."
                 ) from exc
-    return {**provenance, "config_source": source, "profile": profile, "rex": result}
+    return {
+        **provenance,
+        "config_source": source,
+        "profile": profile,
+        "plan_sha256": plan_sha256,
+        "rex": result,
+    }
 
 
 def list_runs(
