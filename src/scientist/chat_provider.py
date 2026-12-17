@@ -9,15 +9,29 @@ in Phase 1.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from .errors import ScientistError
 
 _MAX_ERROR_BODY_BYTES = 2048
+_MAX_ERROR_DETAIL_CHARS = 500
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+_BEARER_PATTERN = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse all 3xx redirects so prompts and credentials never leave the endpoint."""
+
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> None:
+        return None
 
 
 class ChatError(ScientistError):
@@ -79,12 +93,26 @@ class ChatProvider(Protocol):
         tools: list[dict[str, Any]] | None = None,
         *,
         tool_choice: str | None = "auto",
+        timeout: float | None = None,
         cancel_event: threading.Event | None = None,
     ) -> ProviderReply: ...
 
 
+def _sanitize_error_detail(detail: str, api_key: str | None) -> str:
+    """Strip credentials and control characters from upstream error bodies."""
+    cleaned = _CONTROL_CHARS.sub(" ", detail)
+    if api_key:
+        cleaned = cleaned.replace(api_key, "[redacted]")
+    cleaned = _BEARER_PATTERN.sub("Bearer [redacted]", cleaned)
+    return cleaned.strip()[:_MAX_ERROR_DETAIL_CHARS]
+
+
 class OpenAICompatibleProvider:
-    """POSTs non-streaming Chat Completions requests with a bounded timeout."""
+    """POSTs non-streaming Chat Completions requests with a bounded timeout.
+
+    Redirects are never followed. Loopback (local) endpoints bypass environment
+    proxies so research content cannot be diverted off-machine by proxy vars.
+    """
 
     def __init__(
         self,
@@ -92,6 +120,7 @@ class OpenAICompatibleProvider:
         model: str,
         *,
         api_key: str | None = None,
+        destination: Literal["local", "hosted"] = "local",
         timeout_seconds: float = 60.0,
         max_output_tokens: int = 1024,
         temperature: float = 0.2,
@@ -99,9 +128,14 @@ class OpenAICompatibleProvider:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self._api_key = api_key
+        self.destination = destination
         self.timeout_seconds = timeout_seconds
         self.max_output_tokens = max_output_tokens
         self.temperature = temperature
+        handlers: list[Any] = [_NoRedirectHandler()]
+        if destination == "local":
+            handlers.append(urllib.request.ProxyHandler({}))
+        self._opener = urllib.request.build_opener(*handlers)
 
     def complete(
         self,
@@ -109,6 +143,7 @@ class OpenAICompatibleProvider:
         tools: list[dict[str, Any]] | None = None,
         *,
         tool_choice: str | None = "auto",
+        timeout: float | None = None,
         cancel_event: threading.Event | None = None,
     ) -> ProviderReply:
         if cancel_event is not None and cancel_event.is_set():
@@ -139,24 +174,44 @@ class OpenAICompatibleProvider:
             headers=headers,
             method="POST",
         )
+        effective_timeout = (
+            min(self.timeout_seconds, timeout) if timeout is not None else self.timeout_seconds
+        )
+        if effective_timeout <= 0:
+            raise ChatTimeoutError("chat turn exceeded its overall time budget")
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
+            with self._opener.open(request, timeout=effective_timeout) as response:
                 if cancel_event is not None and cancel_event.is_set():
                     raise ChatCancelledError("chat request was cancelled")
-                raw = response.read()
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise ChatProviderError(
+                        f"chat provider response exceeded the {MAX_RESPONSE_BYTES}-byte limit"
+                    )
         except urllib.error.HTTPError as exc:
-            # Never echo request headers (which carry the bearer token).
-            detail = exc.read(_MAX_ERROR_BODY_BYTES).decode("utf-8", errors="replace").strip()
+            # Never echo request headers (which carry the bearer token), and
+            # redact any credential material reflected in an upstream body.
+            detail = exc.read(_MAX_ERROR_BODY_BYTES).decode("utf-8", errors="replace")
+            safe_detail = _sanitize_error_detail(detail, self._api_key)
+            if 300 <= exc.code < 400:
+                raise ChatProviderError(
+                    f"chat provider returned HTTP {exc.code} redirect; redirects are disabled"
+                ) from exc
             raise ChatProviderError(
-                f"chat provider returned HTTP {exc.code}: {detail or exc.reason}"
+                f"chat provider returned HTTP {exc.code}: {safe_detail or exc.reason}"
             ) from exc
         except urllib.error.URLError as exc:
             if cancel_event is not None and cancel_event.is_set():
                 raise ChatCancelledError("chat request was cancelled") from exc
-            raise ChatProviderError(f"chat provider is unreachable: {exc.reason}") from exc
+            if isinstance(exc.reason, TimeoutError):
+                raise ChatTimeoutError(
+                    f"chat provider timed out after {effective_timeout:.1f}s"
+                ) from exc
+            reason = _sanitize_error_detail(str(exc.reason), self._api_key)
+            raise ChatProviderError(f"chat provider is unreachable: {reason}") from exc
         except TimeoutError as exc:
             raise ChatTimeoutError(
-                f"chat provider timed out after {self.timeout_seconds:.0f}s"
+                f"chat provider timed out after {effective_timeout:.1f}s"
             ) from exc
 
         try:

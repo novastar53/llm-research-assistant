@@ -153,10 +153,19 @@ agent framework, vector database, or Git mutations in Phase 1.
   untrusted data, and no mutation, shell, or network tool exists at all.
 - **Verified citations with read-log fallback.** Models are asked to end with
   a ` ```sources ` JSON array. Each entry is checked against the exact
-  `(experiment_id, commit, path)` tuples actually returned by `read_file`;
-  unmatched citations are reported in `dropped_sources` and never rendered as
-  links. Because 3B models sometimes omit the block, omitting it falls back
-  to displaying the verified read log itself.
+  `(experiment_id, commit, path)` tuples whose content was actually delivered
+  to the model (marked `full` or `partial`); unmatched or budget-withheld
+  reads are never cited. Omitting the block falls back to displaying that
+  delivered-content log.
+- **Pre-merge hardening.** Historical manifests are read from the exact
+  selected commit (never HEAD), and `read_file`/`list_files` default to that
+  revision for the selected experiment. Loopback inference disables redirects
+  and environment proxies; hosted inference requires `https://`; provider
+  responses are capped at 2 MiB with credential-redacted error bodies; and
+  `/api/chat` enforces `application/json` plus same-origin checks in
+  middleware before body parsing. One cumulative budget covers history,
+  graph/search/listing outputs, file reads, and assistant tool-call messages,
+  and every provider call receives the remaining overall deadline.
 - **Deferred read-only rex listing.** `rex inspect` can block on network
   calls to workers; Phase 1 keeps chat turns Git-local so cancellation and
   timeouts stay predictable.

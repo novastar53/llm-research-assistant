@@ -14,7 +14,7 @@ import time
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from .chat_provider import (
     ChatCancelledError,
@@ -26,7 +26,7 @@ from .chat_provider import (
 )
 from .chat_tools import MAX_CALLS_PER_STEP, TOOL_SCHEMAS, ChatToolExecutor
 from .errors import InvalidArgumentError
-from .models import ID_PATTERN
+from .models import ID_PATTERN, ExperimentManifest
 from .repository import ResearchRepository
 
 DEFAULT_ENDPOINT = "http://127.0.0.1:11434/v1"
@@ -35,6 +35,7 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_HISTORY_MESSAGES = 12
 MAX_MESSAGE_CHARS = 16_000
 MAX_TOTAL_TIMEOUT_SECONDS = 240.0
+MIN_FINAL_SUMMARY_SECONDS = 1.0
 
 _SOURCES_BLOCK = re.compile(r"```sources[ \t]*\r?\n?(.*?)```", re.DOTALL | re.IGNORECASE)
 
@@ -95,8 +96,9 @@ class ChatConfig(BaseModel):
     timeout_seconds: float = Field(default=60.0, gt=0, le=600)
     max_steps: int = Field(default=6, ge=1, le=20)
     max_output_tokens: int = Field(default=1024, ge=64, le=8192)
-    max_tool_chars: int = Field(default=16_000, ge=500, le=64_000)
-    max_total_tool_chars: int = Field(default=96_000, ge=1000, le=400_000)
+    max_tool_chars: int = Field(default=16_000, ge=128, le=64_000)
+    max_total_tool_chars: int = Field(default=80_000, ge=256, le=400_000)
+    max_context_chars: int = Field(default=120_000, ge=8_000, le=500_000)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
 
     @field_validator("base_url")
@@ -126,12 +128,18 @@ class ChatConfig(BaseModel):
 
     @model_validator(mode="after")
     def _enforce_hosted_opt_in(self) -> ChatConfig:
-        host = urlsplit(self.base_url).hostname or ""
-        if self.model and host not in LOOPBACK_HOSTS and not self.allow_hosted:
-            raise ValueError(
-                f"refusing to send research repository contents to non-loopback host {host!r} "
-                "without explicit opt-in (--chat-allow-hosted or SCIENTIST_CHAT_ALLOW_HOSTED=1)"
-            )
+        parsed = urlsplit(self.base_url)
+        host = parsed.hostname or ""
+        if self.model and host not in LOOPBACK_HOSTS:
+            if not self.allow_hosted:
+                raise ValueError(
+                    f"refusing to send research repository contents to non-loopback host {host!r} "
+                    "without explicit opt-in (--chat-allow-hosted or SCIENTIST_CHAT_ALLOW_HOSTED=1)"
+                )
+            if parsed.scheme != "https":
+                raise ValueError(
+                    "hosted chat endpoints must use https:// so research is encrypted in transit"
+                )
         return self
 
     @property
@@ -175,13 +183,19 @@ class ChatStatus(BaseModel):
 
 
 class ChatSource(BaseModel):
-    """A citation verified against files actually read during the turn."""
+    """A citation verified against content actually delivered during the turn."""
 
     experiment_id: str
     commit: str
     path: str
     title: str = ""
-    truncated: bool = False
+    status: Literal["full", "partial"] = "full"
+    detail: str = ""
+
+    @computed_field
+    @property
+    def truncated(self) -> bool:
+        return self.status == "partial"
 
 
 class DroppedSource(BaseModel):
@@ -225,35 +239,52 @@ class _CitedSource(BaseModel):
     path: str = Field(min_length=1)
 
 
-def _build_context(repo: ResearchRepository, experiment_id: str | None, commit: str | None) -> str:
+def _resolve_selected_revision(
+    repo: ResearchRepository, experiment_id: str | None, commit: str | None
+) -> str | None:
     if experiment_id is None:
         if commit is not None:
             raise InvalidArgumentError("commit cannot be supplied without experiment_id")
-        return "Explorer context: no experiment is selected; answer repository-wide questions."
-    resolved = repo.resolve_revision(experiment_id, commit=commit)
-    experiment = repo.get_experiment(experiment_id)
+        return None
+    return repo.resolve_revision(experiment_id, commit=commit)
+
+
+def _build_context(repo: ResearchRepository, experiment_id: str, resolved: str) -> str:
+    head = repo.get_experiment(experiment_id).commit
     pin_note = (
         " (historical pinned revision, not the current branch HEAD)"
-        if commit and commit != experiment.commit
+        if resolved != head
         else " (branch HEAD)"
     )
-    manifest_json = json.dumps(experiment.manifest.model_dump(mode="json"), ensure_ascii=False)
+    # Read the manifest at the exact selected revision, never at branch HEAD.
+    manifest_text = repo.read_text(experiment_id, "experiment.json", commit=resolved)
+    manifest = ExperimentManifest.model_validate_json(manifest_text.content)
+    manifest_json = json.dumps(manifest.model_dump(mode="json"), ensure_ascii=False)
     return (
         f"Explorer context: the user has selected experiment {experiment_id!r} "
         f"at exact commit {resolved}{pin_note}. "
         "When asked about 'this experiment' or 'selected revision', inspect that exact commit. "
-        f"Its manifest (including pinned parent commits) is:\n{manifest_json}"
+        f"Its manifest at {resolved} (including pinned parent commits) is:\n{manifest_json}"
     )
 
 
-def _history_messages(request: ChatRequest) -> list[dict[str, Any]]:
-    recent = request.messages[-MAX_HISTORY_MESSAGES:]
+def _history_messages(request: ChatRequest, max_chars: int) -> list[dict[str, Any]]:
+    """Keep the newest turns that fit both the count and character budgets."""
     out: list[dict[str, Any]] = []
-    for turn in recent:
+    used = 0
+    for turn in reversed(request.messages[-MAX_HISTORY_MESSAGES:]):
         content = turn.content
         if len(content) > MAX_MESSAGE_CHARS:
             content = content[:MAX_MESSAGE_CHARS] + "\n[message truncated to fit context budget]"
+        cost = len(content) + 32
+        if out and used + cost > max_chars:
+            break
+        if cost > max_chars and not out:
+            content = content[: max(256, max_chars - 32)]
+            cost = len(content) + 32
         out.append({"role": turn.role, "content": content})
+        used += cost
+    out.reverse()
     return out
 
 
@@ -279,7 +310,8 @@ def _split_sources(
                     commit=item.commit,
                     path=item.path,
                     title=item.title,
-                    truncated=item.truncated,
+                    status=item.status,
+                    detail=item.detail,
                 )
                 for item in consulted
             ],
@@ -353,7 +385,8 @@ def _split_sources(
                 commit=record.commit,
                 path=record.path,
                 title=record.title,
-                truncated=record.truncated,
+                status=record.status,
+                detail=record.detail,
             )
         )
     return clean, verified, dropped
@@ -384,16 +417,23 @@ def run_chat(
     if commit_or_experiment_mismatch(request):
         raise InvalidArgumentError("commit cannot be supplied without experiment_id")
 
-    context = _build_context(repo, request.experiment_id, request.commit)
+    selected_commit = _resolve_selected_revision(repo, request.experiment_id, request.commit)
+    context = (
+        _build_context(repo, request.experiment_id, selected_commit)
+        if request.experiment_id and selected_commit
+        else "Explorer context: no experiment is selected; answer repository-wide questions."
+    )
+    history_budget = min(24_000, config.max_context_chars // 4)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": f"<explorer_context>\n{context}\n</explorer_context>"},
-        *_history_messages(request),
+        *_history_messages(request, history_budget),
     ]
     active_provider = provider or OpenAICompatibleProvider(
         config.base_url,
         config.model,
         api_key=config.api_key,
+        destination=config.destination,  # type: ignore[arg-type]
         timeout_seconds=config.timeout_seconds,
         max_output_tokens=config.max_output_tokens,
         temperature=config.temperature,
@@ -402,27 +442,37 @@ def run_chat(
         repo,
         max_tool_chars=config.max_tool_chars,
         max_total_tool_chars=config.max_total_tool_chars,
+        default_experiment_id=request.experiment_id,
+        default_commit=selected_commit,
     )
     cancel = cancel_event or threading.Event()
     deadline = time.monotonic() + min(
         MAX_TOTAL_TIMEOUT_SECONDS, config.timeout_seconds * (config.max_steps + 1)
     )
     usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    message_chars = sum(_message_cost(message) for message in messages)
     steps = 0
     warnings: list[str] = []
     reply = None
 
     for step in range(1, config.max_steps + 1):
+        remaining_seconds = deadline - time.monotonic()
         if cancel.is_set():
             raise ChatCancelledError("chat request was cancelled")
-        if time.monotonic() > deadline:
+        if remaining_seconds <= 0:
             raise ChatTimeoutError("chat turn exceeded its overall time budget")
         steps = step
-        allow_tools = step < config.max_steps
+        allow_tools = (
+            step < config.max_steps
+            and message_chars + executor.used_tool_chars < config.max_context_chars - 2048
+        )
+        if not allow_tools and step < config.max_steps:
+            warnings.append("context budget reached; requesting a tool-free summary")
         reply = active_provider.complete(
             messages,
             TOOL_SCHEMAS if allow_tools else None,
             tool_choice="auto" if allow_tools else "none",
+            timeout=remaining_seconds,
             cancel_event=cancel,
         )
         _merge_usage(usage_totals, reply.usage)
@@ -444,46 +494,38 @@ def run_chat(
                 usage=ChatUsage(**usage_totals, reported=bool(reply.usage)),
             )
 
+        # Every assistant tool_call_id must be paired with a tool response
+        # before any subsequent message, even when tools are no longer allowed.
+        messages.append(reply.raw_message)
+        message_chars += _message_cost(reply.raw_message)
         if not allow_tools:
+            for skipped in reply.tool_calls:
+                messages.append(_skipped_call_message(skipped, "step_limit_reached"))
             warnings.append(
                 f"tool step limit ({config.max_steps}) reached; answer may be incomplete"
             )
             break
 
-        messages.append(reply.raw_message)
         if len(reply.tool_calls) > MAX_CALLS_PER_STEP:
             warnings.append(f"only the first {MAX_CALLS_PER_STEP} tool calls in one step were run")
         for call in reply.tool_calls[:MAX_CALLS_PER_STEP]:
             if cancel.is_set():
                 raise ChatCancelledError("chat request was cancelled")
             execution = executor.execute(call.name, call.arguments, call.id)
-            remaining = config.max_total_tool_chars - executor.used_chars
-            messages.append(execution.message(max(256, remaining)))
-        # Every tool_call_id in the assistant message must receive a paired
-        # tool response before the next provider call, including skipped ones.
+            tool_message = execution.message()
+            messages.append(tool_message)
+            message_chars += _message_cost(tool_message)
         for skipped in reply.tool_calls[MAX_CALLS_PER_STEP:]:
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": skipped.id,
-                    "name": skipped.name,
-                    "content": json.dumps(
-                        {
-                            "error": "step_call_cap_exceeded",
-                            "message": (
-                                f"only the first {MAX_CALLS_PER_STEP} tool calls per step are "
-                                "executed; re-issue this call in a later step if still needed"
-                            ),
-                        }
-                    ),
-                }
-            )
+            skipped_message = _skipped_call_message(skipped, "step_call_cap_exceeded")
+            messages.append(skipped_message)
+            message_chars += _message_cost(skipped_message)
 
     # Budget exhausted while the model still wanted tools: ask once for a
-    # tool-free summary so partial findings are not lost, marked incomplete.
+    # tool-free summary with the remaining deadline, marked incomplete.
     if cancel.is_set():
         raise ChatCancelledError("chat request was cancelled")
-    if reply is not None and reply.tool_calls and time.monotonic() < deadline:
+    remaining_seconds = deadline - time.monotonic()
+    if reply is not None and reply.tool_calls and remaining_seconds > MIN_FINAL_SUMMARY_SECONDS:
         messages.append(
             {
                 "role": "user",
@@ -494,7 +536,7 @@ def run_chat(
             }
         )
         final_reply = active_provider.complete(
-            messages, None, tool_choice="none", cancel_event=cancel
+            messages, None, tool_choice="none", timeout=remaining_seconds, cancel_event=cancel
         )
         _merge_usage(usage_totals, final_reply.usage)
         answer, sources, dropped = _split_sources(final_reply.content or "", executor)
@@ -513,7 +555,7 @@ def run_chat(
 
     return ChatResponse(
         answer="The tool step limit was reached before a final answer could be composed.",
-        sources=[],
+        sources=_verified_sources(executor),
         dropped_sources=[],
         tool_calls=_tool_call_infos(executor),
         steps=steps,
@@ -521,6 +563,45 @@ def run_chat(
         warnings=warnings or [f"tool step limit ({config.max_steps}) reached"],
         usage=ChatUsage(**usage_totals, reported=bool(usage_totals["total_tokens"])),
     )
+
+
+def _message_cost(message: dict[str, Any]) -> int:
+    content = message.get("content")
+    cost = len(content) if isinstance(content, str) else len(json.dumps(content or ""))
+    if message.get("tool_calls"):
+        cost += len(json.dumps(message["tool_calls"], ensure_ascii=False))
+    return cost + 32
+
+
+def _skipped_call_message(call: Any, code: str) -> dict[str, Any]:
+    return {
+        "role": "tool",
+        "tool_call_id": call.id,
+        "name": call.name,
+        "content": json.dumps(
+            {
+                "error": code,
+                "withheld": True,
+                "message": (
+                    "tool call was not executed because the per-turn tool budget was reached"
+                ),
+            }
+        ),
+    }
+
+
+def _verified_sources(executor: ChatToolExecutor) -> list[ChatSource]:
+    return [
+        ChatSource(
+            experiment_id=item.experiment_id,
+            commit=item.commit,
+            path=item.path,
+            title=item.title,
+            status=item.status,
+            detail=item.detail,
+        )
+        for item in sorted(executor.consulted.values(), key=lambda f: (f.experiment_id, f.path))
+    ]
 
 
 def _tool_call_infos(executor: ChatToolExecutor) -> list[ChatToolCallInfo]:

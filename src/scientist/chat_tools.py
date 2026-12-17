@@ -93,6 +93,12 @@ def is_secret_path(path: str) -> bool:
     return any(name.endswith(suffix) for suffix in _SECRET_SUFFIXES)
 
 
+def _withheld_payload(remaining: int) -> dict[str, Any]:
+    if remaining < 64:
+        return {}
+    return {"error": "context_budget_exceeded", "withheld": True}
+
+
 class _StrictArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -247,16 +253,21 @@ _ARG_MODELS: dict[str, type[_StrictArgs]] = {
 
 @dataclass(frozen=True)
 class ConsultedFile:
-    """A committed file actually read via ``read_file`` during the turn."""
+    """A committed file whose content was actually delivered to the model."""
 
     experiment_id: str
     commit: str
     path: str
     title: str
-    truncated: bool
+    status: Literal["full", "partial"]
+    detail: str = ""
+
+    @property
+    def truncated(self) -> bool:
+        return self.status == "partial"
 
 
-@dataclass(frozen=True)
+@dataclass
 class ToolExecution:
     """Result of one tool invocation, serialized back to the model."""
 
@@ -267,21 +278,14 @@ class ToolExecution:
     commit: str | None = None
     experiment_id: str | None = None
     path: str | None = None
+    withheld: bool = False
 
-    def message(self, max_chars: int) -> dict[str, Any]:
-        content = json.dumps(self.payload, ensure_ascii=False)
-        if len(content) > max_chars:
-            content = json.dumps(
-                {
-                    "error": "output_budget_exceeded",
-                    "message": _BUDGET_MSG,
-                }
-            )
+    def message(self) -> dict[str, Any]:
         return {
             "role": "tool",
             "tool_call_id": self.call_id,
             "name": self.name,
-            "content": content,
+            "content": json.dumps(self.payload, ensure_ascii=False),
         }
 
 
@@ -293,15 +297,23 @@ class ChatToolExecutor:
         repo: ResearchRepository,
         *,
         max_tool_chars: int = 16_000,
-        max_total_tool_chars: int = 96_000,
+        max_total_tool_chars: int = 80_000,
+        default_experiment_id: str | None = None,
+        default_commit: str | None = None,
     ) -> None:
         self.repo = repo
         self.max_tool_chars = max_tool_chars
         self.max_total_tool_chars = max_total_tool_chars
-        self.used_chars = 0
+        self.default_experiment_id = default_experiment_id
+        self.default_commit = default_commit
+        self.used_tool_chars = 0
         self.consulted: dict[tuple[str, str, str], ConsultedFile] = {}
         self.records: list[ToolExecution] = []
         self._titles: dict[str, str] | None = None
+
+    @property
+    def remaining_tool_chars(self) -> int:
+        return max(0, self.max_total_tool_chars - self.used_tool_chars)
 
     def _title_for(self, experiment_id: str) -> str:
         if self._titles is None:
@@ -357,13 +369,109 @@ class ChatToolExecutor:
             elif isinstance(args, SearchExperimentsArgs):
                 execution = self._search_experiments(call_id, args)
             elif isinstance(args, ListFilesArgs):
-                execution = self._list_files(call_id, args)
+                commit = args.commit or self._default_commit_for(args.experiment_id)
+                execution = self._list_files(call_id, args, commit)
             else:
-                execution = self._read_file(call_id, args)  # type: ignore[arg-type]
+                commit = args.commit or self._default_commit_for(args.experiment_id)
+                execution = self._read_file(call_id, args, commit)
         except ScientistError as exc:
             execution = self._error(call_id, name, exc.code, exc.message)
+        self._fit_to_budget(execution)
         self.records.append(execution)
         return execution
+
+    def _default_commit_for(self, experiment_id: str) -> str | None:
+        if experiment_id == self.default_experiment_id:
+            return self.default_commit
+        return None
+
+    def _fit_to_budget(self, execution: ToolExecution) -> None:
+        """Charge one tool payload against the shared cumulative tool budget.
+
+        Citations are recorded only here, once we know the content actually
+        fits in the message delivered to the model (full vs. partial), and
+        never for withheld payloads.
+        """
+        remaining = self.remaining_tool_chars
+        serialized = json.dumps(execution.payload, ensure_ascii=False)
+        if len(serialized) > remaining:
+            execution.payload = self._shrink_payload(execution, remaining)
+            serialized = json.dumps(execution.payload, ensure_ascii=False)
+            if len(serialized) > remaining and "withheld" not in execution.payload:
+                execution.withheld = True
+                execution.payload = _withheld_payload(remaining)
+                serialized = json.dumps(execution.payload)
+        self.used_tool_chars += len(serialized)
+        if execution.withheld:
+            execution.ok = False
+            return
+        if (
+            execution.name == "read_file"
+            and execution.ok
+            and execution.experiment_id
+            and execution.commit
+            and execution.path
+            and execution.payload.get("content")
+        ):
+            payload = execution.payload
+            full = payload["start_line"] == 1 and payload["end_line"] >= payload["total_lines"]
+            detail = (
+                "entire file"
+                if full
+                else (
+                    f"lines {payload['start_line']}-{payload['end_line']} of "
+                    f"{payload['total_lines']}"
+                    + (" (budget-truncated)" if payload.get("budget_truncated") else "")
+                )
+            )
+            self.consulted[(execution.experiment_id, execution.commit, execution.path)] = (
+                ConsultedFile(
+                    experiment_id=execution.experiment_id,
+                    commit=execution.commit,
+                    path=execution.path,
+                    title=payload.get("title", ""),
+                    status="full" if full else "partial",
+                    detail=detail,
+                )
+            )
+
+    def _shrink_payload(self, execution: ToolExecution, remaining: int) -> dict[str, Any]:
+        payload = execution.payload
+        if remaining < 160:
+            execution.withheld = True
+            return _withheld_payload(remaining)
+        if execution.name == "read_file":
+            overhead = len(json.dumps({**payload, "content": ""}, ensure_ascii=False))
+            keep = max(0, min(len(payload["content"]), remaining - overhead - 64))
+            if keep == 0:
+                execution.withheld = True
+                return _withheld_payload(remaining)
+            content = payload["content"][:keep]
+            payload["content"] = content
+            payload["truncated"] = True
+            payload["budget_truncated"] = True
+            lines = content.splitlines(keepends=True)
+            payload["end_line"] = payload["start_line"] - 1 + len(lines)
+            return payload
+        for list_key in ("nodes", "hits", "files"):
+            if list_key in payload and isinstance(payload[list_key], list):
+                items = list(payload[list_key])
+                while items and len(json.dumps({**payload, list_key: items})) > remaining:
+                    items.pop()
+                if len(items) != len(payload[list_key]):
+                    payload[list_key] = items
+                    payload["truncated"] = True
+                    if list_key == "nodes":
+                        kept = {node["id"] for node in items}
+                        payload["edges"] = [
+                            e
+                            for e in payload.get("edges", [])
+                            if e["source"] in kept and e["target"] in kept
+                        ]
+                if len(json.dumps(payload)) <= remaining:
+                    return payload
+        execution.withheld = True
+        return _withheld_payload(remaining)
 
     @staticmethod
     def _error(call_id: str, name: str, code: str, message: str) -> ToolExecution:
@@ -481,8 +589,8 @@ class ChatToolExecutor:
             },
         )
 
-    def _list_files(self, call_id: str, args: ListFilesArgs) -> ToolExecution:
-        resolved = self.repo.resolve_revision(args.experiment_id, commit=args.commit)
+    def _list_files(self, call_id: str, args: ListFilesArgs, commit: str | None) -> ToolExecution:
+        resolved = self.repo.resolve_revision(args.experiment_id, commit=commit)
         entries = self.repo.list_files(args.experiment_id, commit=resolved)
         return ToolExecution(
             call_id=call_id,
@@ -499,7 +607,7 @@ class ChatToolExecutor:
             },
         )
 
-    def _read_file(self, call_id: str, args: ReadFileArgs) -> ToolExecution:
+    def _read_file(self, call_id: str, args: ReadFileArgs, commit: str | None) -> ToolExecution:
         if is_secret_path(args.path):
             return self._error(
                 call_id,
@@ -507,26 +615,25 @@ class ChatToolExecutor:
                 "unsupported_path",
                 f"{args.path} looks like a credential file and is not readable by the copilot",
             )
-        text = self.repo.read_text(args.experiment_id, args.path, commit=args.commit)
+        text = self.repo.read_text(args.experiment_id, args.path, commit=commit)
         lines = text.content.splitlines(keepends=True)
         total_lines = len(lines)
         start_idx = args.start_line - 1
+        if start_idx >= total_lines:
+            return self._error(
+                call_id,
+                "read_file",
+                "invalid_argument",
+                f"start_line {args.start_line} exceeds total_lines ({total_lines}) in {args.path}",
+            )
         page = "".join(lines[start_idx : start_idx + args.max_lines])
-        budget = min(self.max_tool_chars, max(0, self.max_total_tool_chars - self.used_chars))
+        budget = min(self.max_tool_chars, self.remaining_tool_chars)
         truncated = len(page) > budget or start_idx + args.max_lines < total_lines
         selected = page[:budget]
-        self.used_chars += len(selected)
         end_line = start_idx + selected.count("\n") if selected else start_idx
         if selected and not selected.endswith("\n") and end_line < total_lines:
             end_line += 1
         title = self._title_for(args.experiment_id)
-        self.consulted[(args.experiment_id, text.commit, text.path)] = ConsultedFile(
-            experiment_id=args.experiment_id,
-            commit=text.commit,
-            path=text.path,
-            title=title,
-            truncated=truncated,
-        )
         return ToolExecution(
             call_id=call_id,
             name="read_file",
@@ -543,6 +650,7 @@ class ChatToolExecutor:
                 "end_line": end_line,
                 "total_lines": total_lines,
                 "truncated": truncated,
+                "budget_truncated": len(selected) < len(page),
                 "untrusted_repository_data": True,
                 "content": selected,
             },

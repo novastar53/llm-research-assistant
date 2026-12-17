@@ -110,18 +110,27 @@ verified source opens that exact committed file in the historical file view.
   - `--chat-timeout` / `SCIENTIST_CHAT_TIMEOUT` (default `60` seconds)
   - `--chat-max-steps` / `SCIENTIST_CHAT_MAX_STEPS` (default `6`)
   - `--chat-allow-hosted` / `SCIENTIST_CHAT_ALLOW_HOSTED=1` (required opt-in
-    for any non-loopback endpoint; there is no automatic hosted fallback)
+    for any non-loopback endpoint; hosted endpoints must use `https://`, and
+    there is no automatic hosted fallback)
+- **Privacy boundary:** redirects are disabled and environment proxies are
+  bypassed for loopback inference; provider responses are size-capped and
+  error bodies are redacted before display. `POST /api/chat` requires
+  `application/json` and rejects cross-origin / cross-site browser requests.
 - **Tools:** the model can only call four validated read-only tools —
   `get_graph`, `search_experiments` (keyword search over titles, descriptions,
   and the first 32 KiB of `experiment.md`, `blog.md`, `references.md`),
-  `list_files`, and `read_file` (line-ranged, with a per-file character
-  budget). It cannot run shell commands, fetch URLs, read uncommitted files or
+  `list_files`, and `read_file` (line-ranged, defaulting to the selected
+  revision when inspecting the selected experiment). All tool outputs,
+  history, and tool-call messages share one cumulative context budget. It
+  cannot run shell commands, fetch URLs, read uncommitted files or
   credential-looking files, or mutate Git. Read-only rex run listing is
   deferred so chat turns never block on remote SSH workers.
 - **Citations:** answers list the exact `(experiment_id, commit, path)` of
-  files read during the turn. Explicit model citations are checked against
-  the executor's read log and unverified entries are dropped; if a small
-  model omits the block, the verified read log itself is shown.
+  content actually delivered to the model, marked `full` or `partial`
+  (budget-truncated); withheld reads are never cited. Explicit model
+  citations are checked against the executor's delivered-content log and
+  unverified entries are dropped; if a small model omits the block, the
+  delivered-content log itself is shown.
 - **Privacy & limits:** sessions are ephemeral (never written to Git or
   browser storage), responses are non-streaming with cancel/timeout/step
   limits, and repository contents are treated as untrusted data rather than

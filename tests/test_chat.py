@@ -24,12 +24,13 @@ from scientist.chat import (
     run_chat,
 )
 from scientist.chat_provider import (
+    MAX_RESPONSE_BYTES,
     ChatProviderError,
     OpenAICompatibleProvider,
     ProviderReply,
     ToolCall,
 )
-from scientist.chat_tools import MAX_CALLS_PER_STEP, is_secret_path
+from scientist.chat_tools import MAX_CALLS_PER_STEP, ChatToolExecutor, is_secret_path
 from scientist.cli import _chat_config_from_args, build_parser
 from scientist.repository import ResearchRepository
 
@@ -55,9 +56,17 @@ class FakeProvider:
         tools: list[dict[str, Any]] | None = None,
         *,
         tool_choice: str | None = "auto",
+        timeout: float | None = None,
         cancel_event: threading.Event | None = None,
     ) -> ProviderReply:
-        self.calls.append({"messages": list(messages), "tools": tools, "tool_choice": tool_choice})
+        self.calls.append(
+            {
+                "messages": list(messages),
+                "tools": tools,
+                "tool_choice": tool_choice,
+                "timeout": timeout,
+            }
+        )
         if cancel_event is not None and cancel_event.is_set():
             raise ChatCancelledError("cancelled")
         item = (
@@ -771,6 +780,284 @@ def test_skipped_parallel_tool_calls_get_paired_error_messages(
     assert all(item["error"] == "step_call_cap_exceeded" for item in skipped)
 
 
+def test_historical_manifest_and_default_revision_reads(repo: Path) -> None:
+    add_experiment(repo, "baseline", title="Historical Title")
+    run_git(repo, "checkout", "--quiet", "experiments/baseline")
+    (repo / "experiment.md").write_text("historical journal\n", encoding="utf-8")
+    run_git(repo, "add", "experiment.md")
+    run_git(repo, "commit", "--quiet", "--no-verify", "-m", "v1 journal")
+    old_commit = run_git(repo, "rev-parse", "HEAD").strip()
+
+    manifest = json.loads((repo / "experiment.json").read_text(encoding="utf-8"))
+    manifest["title"] = "Current Head Title"
+    (repo / "experiment.json").write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+    (repo / "experiment.md").write_text("current journal\n", encoding="utf-8")
+    run_git(repo, "add", "experiment.json", "experiment.md")
+    run_git(repo, "commit", "--quiet", "--no-verify", "-m", "v2 rename and journal")
+    run_git(repo, "checkout", "--quiet", "main")
+
+    provider = FakeProvider(
+        [
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call(
+                        "read_file", {"experiment_id": "baseline", "path": "experiment.md"}, "1"
+                    ),
+                    tool_call("list_files", {"experiment_id": "baseline"}, "2"),
+                ],
+            ),
+            ProviderReply(content="The selected historical revision reports the old journal."),
+        ]
+    )
+    result = run_chat(
+        ResearchRepository(repo),
+        ChatConfig(model="fake"),
+        ChatRequest(
+            messages=[{"role": "user", "content": "What does this revision say?"}],
+            experiment_id="baseline",
+            commit=old_commit,
+        ),
+        provider=provider,
+    )
+    context = provider.calls[0]["messages"][1]["content"]
+    assert "Historical Title" in context
+    assert "Current Head Title" not in context
+    read_payload, list_payload = [
+        json.loads(m["content"]) for m in provider.calls[1]["messages"] if m["role"] == "tool"
+    ]
+    assert read_payload["commit"] == old_commit
+    assert read_payload["content"] == "historical journal\n"
+    assert list_payload["commit"] == old_commit
+    assert result.tool_calls[0].commit == old_commit
+
+
+def test_local_provider_disables_redirects_and_env_proxies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stolen: list[str] = []
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            if self.path == "/steal":
+                stolen.append(self.path)
+                body = b"{}"
+                self.send_response(200)
+            else:
+                body = b""
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{server.server_port}/steal")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    # A bogus proxy in the environment must be ignored for loopback inference.
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
+    try:
+        provider = OpenAICompatibleProvider(
+            f"http://127.0.0.1:{server.server_port}/v1", "qwen2.5:3b", timeout_seconds=5
+        )
+        with pytest.raises(ChatProviderError, match="redirect; redirects are disabled"):
+            provider.complete([{"role": "user", "content": "private research"}])
+        assert stolen == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    with pytest.raises(ValidationError, match="https://"):
+        ChatConfig(base_url="http://hosted.example/v1", model="m", allow_hosted=True)
+
+
+def test_provider_error_bodies_redact_credentials() -> None:
+    secret = "sk-super-secret-token"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = f"invalid key {secret}; Authorization: Bearer {secret}".encode()
+            self.send_response(401)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        provider = OpenAICompatibleProvider(
+            f"http://127.0.0.1:{server.server_port}/v1", "m", api_key=secret, timeout_seconds=5
+        )
+        with pytest.raises(ChatProviderError) as exc_info:
+            provider.complete([{"role": "user", "content": "hi"}])
+        assert secret not in str(exc_info.value)
+        assert "[redacted]" in str(exc_info.value)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_chat_endpoint_blocks_cross_site_and_non_json_requests(repo: Path) -> None:
+    add_experiment(repo, "baseline")
+    provider = FakeProvider([ProviderReply(content="ok")])
+    client = TestClient(
+        create_app(repo, chat_config=ChatConfig(model="fake"), chat_provider=provider)
+    )
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+    simple = client.post(
+        "/api/chat", content=json.dumps(body), headers={"Content-Type": "text/plain"}
+    )
+    assert simple.status_code == 415
+
+    cross_site = client.post(
+        "/api/chat",
+        json=body,
+        headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+    )
+    assert cross_site.status_code == 403
+    assert len(provider.calls) == 0
+
+    same_origin = client.post("/api/chat", json=body, headers={"Origin": "http://testserver"})
+    assert same_origin.status_code == 200
+    assert len(provider.calls) == 1
+
+
+def test_withheld_and_partial_reads_not_cited_as_full(chat_repo: tuple[Path, str, str]) -> None:
+    path, _, _ = chat_repo
+    advance_branch(
+        path, "experiments/double-q", "notes.txt", "\n".join(f"row {i}" for i in range(100))
+    )
+    repo = ResearchRepository(path)
+    provider = FakeProvider(
+        [
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call("read_file", {"experiment_id": "double-q", "path": "notes.txt"}, "1"),
+                    tool_call(
+                        "read_file", {"experiment_id": "double-q", "path": "experiment.md"}, "2"
+                    ),
+                ],
+            ),
+            ProviderReply(content="Only a partial slice of notes.txt fit in the budget."),
+        ]
+    )
+    result = run_chat(
+        repo,
+        ChatConfig(model="fake", max_tool_chars=160, max_total_tool_chars=420),
+        ChatRequest(messages=[{"role": "user", "content": "read both"}]),
+        provider=provider,
+    )
+    payloads = [
+        json.loads(m["content"]) for m in provider.calls[1]["messages"] if m["role"] == "tool"
+    ]
+    assert payloads[0]["budget_truncated"] is True
+    assert "content" not in payloads[1]
+    assert result.tool_calls[1].ok is False
+    assert [(s.path, s.status, s.truncated) for s in result.sources] == [
+        ("notes.txt", "partial", True)
+    ]
+    assert "budget-truncated" in result.sources[0].detail
+    serialized = result.model_dump(mode="json")
+    assert serialized["sources"][0]["status"] == "partial"
+
+
+def test_cumulative_budget_covers_all_tools_and_response_cap(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    repo = ResearchRepository(path)
+    executor = ChatToolExecutor(repo, max_total_tool_chars=600)
+    executor.execute("get_graph", "{}", "g")
+    executor.execute("search_experiments", '{"query": "baseline"}', "s")
+    executor.execute("list_files", '{"experiment_id": "double-q"}', "l")
+    last = executor.execute(
+        "read_file", '{"experiment_id": "double-q", "path": "experiment.md"}', "r"
+    )
+    assert executor.used_tool_chars <= 600
+    assert last.withheld is True
+    assert "double-q" not in {exp for exp, _, _ in executor.consulted}
+
+    class BigHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", str(MAX_RESPONSE_BYTES + 1))
+            self.end_headers()
+            self.wfile.write(b" " * (MAX_RESPONSE_BYTES + 1))
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), BigHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        provider = OpenAICompatibleProvider(
+            f"http://127.0.0.1:{server.server_port}/v1", "m", timeout_seconds=5
+        )
+        with pytest.raises(ChatProviderError, match="byte limit"):
+            provider.complete([{"role": "user", "content": "hi"}])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Every provider call receives a timeout bounded by the remaining overall deadline.
+    scripted = FakeProvider([ProviderReply(content="done")])
+    run_chat(
+        repo,
+        ChatConfig(model="fake", timeout_seconds=5, max_steps=3),
+        ChatRequest(messages=[{"role": "user", "content": "hi"}]),
+        provider=scripted,
+    )
+    assert 15 < scripted.calls[0]["timeout"] <= 20
+
+
+def test_final_step_tool_calls_paired_before_summary(chat_repo: tuple[Path, str, str]) -> None:
+    path, _, _ = chat_repo
+    repo = ResearchRepository(path)
+    provider = FakeProvider(
+        [
+            ProviderReply(content=None, tool_calls=[tool_call("get_graph", {}, "g1")]),
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call(
+                        "read_file", {"experiment_id": "double-q", "path": "experiment.md"}, "f1"
+                    ),
+                    tool_call(
+                        "read_file", {"experiment_id": "double-q", "path": "results.json"}, "f2"
+                    ),
+                ],
+            ),
+            ProviderReply(content="Summary after tool limit."),
+        ]
+    )
+    result = run_chat(
+        repo,
+        ChatConfig(model="fake", max_steps=2),
+        ChatRequest(messages=[{"role": "user", "content": "explore"}]),
+        provider=provider,
+    )
+    assert result.incomplete is True
+    summary_messages = provider.calls[2]["messages"]
+    # The final assistant tool calls must be paired with two tool errors before the user nudge.
+    tool_errors = [
+        m for m in summary_messages if m.get("role") == "tool" and m["tool_call_id"] in ("f1", "f2")
+    ]
+    assert [m["tool_call_id"] for m in tool_errors] == ["f1", "f2"]
+    assert all(json.loads(m["content"])["error"] == "step_limit_reached" for m in tool_errors)
+    assert summary_messages[-4]["tool_calls"]
+    assert summary_messages[-1]["role"] == "user"
+
+
 def test_openai_adapter_rejects_malformed_tool_payloads() -> None:
     with pytest.raises(ChatProviderError, match="tool call"):
         OpenAICompatibleProvider._parse_reply(
@@ -781,10 +1068,10 @@ def test_openai_adapter_rejects_malformed_tool_payloads() -> None:
 
 
 def test_provider_timeout_raises_chat_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    def slow_urlopen(*args: Any, **kwargs: Any) -> Any:
+    def slow_open(*args: Any, **kwargs: Any) -> Any:
         raise TimeoutError("timed out")
 
-    monkeypatch.setattr(urllib.request, "urlopen", slow_urlopen)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", slow_open)
     provider = OpenAICompatibleProvider(
         "http://127.0.0.1:11434/v1", "qwen2.5:3b", timeout_seconds=1
     )

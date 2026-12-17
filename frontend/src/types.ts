@@ -85,6 +85,8 @@ export interface ChatSource {
   commit: string
   path: string
   title: string
+  status: 'full' | 'partial'
+  detail: string
   truncated: boolean
 }
 

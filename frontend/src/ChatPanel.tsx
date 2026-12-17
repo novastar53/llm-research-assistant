@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { api, isAbortError, toApiError } from './api'
+import { buildChatHistory } from './chatHistory'
 import { renderMarkdown } from './markdown'
 import type { Revision } from './state'
-import type { ApiError, ChatResponse, ChatSource, ChatStatus, ChatTurn, Graph } from './types'
+import type { ApiError, ChatResponse, ChatSource, ChatStatus, Graph } from './types'
 
 interface DisplayMessage {
   role: 'user' | 'assistant'
   content: string
   contextLabel: string
+  contextExperimentId: string | null
+  contextCommit: string | null
   response?: ChatResponse
 }
 
@@ -80,8 +83,17 @@ export function ChatPanel({ graph, selectedId, revision, onOpenSource, onClose }
   const send = () => {
     const text = input.trim()
     if (!text || loading || disabled) return
-    const history: ChatTurn[] = messages.map((msg) => ({ role: msg.role, content: msg.content }))
-    const nextMessages = [...messages, { role: 'user' as const, content: text, contextLabel: context.label }]
+    const history = buildChatHistory(messages)
+    const nextMessages = [
+      ...messages,
+      {
+        role: 'user' as const,
+        content: text,
+        contextLabel: context.label,
+        contextExperimentId: context.experimentId,
+        contextCommit: context.commit,
+      },
+    ].slice(-20)
     setMessages(nextMessages)
     setInput('')
     setError(null)
@@ -90,14 +102,28 @@ export function ChatPanel({ graph, selectedId, revision, onOpenSource, onClose }
     abortRef.current = controller
     api
       .chat(
-        { messages: [...history, { role: 'user', content: text }], experiment_id: context.experimentId, commit: context.commit },
+        {
+          messages: [
+            ...history,
+            { role: 'user', content: text },
+          ],
+          experiment_id: context.experimentId,
+          commit: context.commit,
+        },
         controller.signal,
       )
       .then((response) => {
         setMessages((current) => [
           ...current,
-          { role: 'assistant', content: response.answer, contextLabel: context.label, response },
-        ])
+          {
+            role: 'assistant' as const,
+            content: response.answer,
+            contextLabel: context.label,
+            contextExperimentId: context.experimentId,
+            contextCommit: context.commit,
+            response,
+          },
+        ].slice(-20))
       })
       .catch((err: unknown) => {
         if (!isAbortError(err)) {
@@ -207,13 +233,13 @@ export function ChatPanel({ graph, selectedId, revision, onOpenSource, onClose }
                       <li key={`${source.experiment_id}-${source.commit}-${source.path}`}>
                         <button
                           className="chat-source"
-                          title={`${source.experiment_id} · ${source.path} @ ${source.commit}`}
+                          title={`${source.experiment_id} · ${source.path} @ ${source.commit}${source.detail ? ` (${source.detail})` : ''}`}
                           onClick={() => onOpenSource(source)}
                         >
                           <span className="chat-source__exp">{source.experiment_id}</span>
                           <span className="mono">{source.path}</span>
                           <span className="mono muted">@{source.commit.slice(0, 12)}</span>
-                          {source.truncated && <span className="badge">partial</span>}
+                          {source.status === 'partial' && <span className="badge">partial</span>}
                         </button>
                       </li>
                     ))}

@@ -13,6 +13,7 @@ import logging
 import threading
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -66,6 +67,34 @@ def _error_body(code: str, message: str) -> dict[str, dict[str, str]]:
     return {"error": {"code": code, "message": message}}
 
 
+def _chat_request_guard(request: Request) -> JSONResponse | None:
+    """Block cross-site/simple-request forgery of local inference POSTs.
+
+    Runs in middleware before FastAPI parses the request body, because a
+    CORS-safelisted ``text/plain`` POST would otherwise be parsed as JSON.
+    """
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        return JSONResponse(
+            _error_body("unsupported_content", "chat requires Content-Type: application/json"),
+            status_code=415,
+        )
+    if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
+        return JSONResponse(
+            _error_body("forbidden", "cross-site chat requests are not allowed"), status_code=403
+        )
+    origin = request.headers.get("origin")
+    if origin:
+        origin_host = urlsplit(origin).netloc.lower()
+        host = request.headers.get("host", "").lower()
+        if not origin_host or origin_host != host:
+            return JSONResponse(
+                _error_body("forbidden", "cross-origin chat requests are not allowed"),
+                status_code=403,
+            )
+    return None
+
+
 def create_app(
     repo_path: str | Path,
     *,
@@ -91,7 +120,12 @@ def create_app(
     dist = Path(static_dir) if static_dir is not None else _default_static_dir()
 
     @app.middleware("http")
-    async def no_store(request: Request, call_next: Any) -> Any:
+    async def explorer_guard(request: Request, call_next: Any) -> Any:
+        if request.method == "POST" and request.url.path == "/api/chat":
+            rejected = _chat_request_guard(request)
+            if rejected is not None:
+                rejected.headers["Cache-Control"] = "no-store"
+                return rejected
         response = await call_next(request)
         # Spec requires no-store for /api; static assets get it too so a
         # browser can never show a stale SPA build after a rebuild.
@@ -152,8 +186,9 @@ def create_app(
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code = {403: "forbidden", 415: "unsupported_content"}.get(exc.status_code, "not_found")
         return JSONResponse(
-            _error_body("not_found", str(exc.detail)),
+            _error_body(code, str(exc.detail)),
             status_code=exc.status_code,
         )
 

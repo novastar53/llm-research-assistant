@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ChatPanel, describeContext } from './ChatPanel'
+import { buildChatHistory, MAX_HISTORY_CHARS, MAX_HISTORY_MESSAGES } from './chatHistory'
 import { FilePanel } from './FilePanel'
 import { initialState, reducer } from './state'
 import type { ChatResponse, ChatStatus, Graph } from './types'
@@ -110,6 +111,40 @@ describe('copilot context and source navigation state', () => {
   })
 })
 
+describe('bounded conversation history', () => {
+  it('keeps only the newest turns within the message and character budgets', () => {
+    const longHistory = Array.from({ length: MAX_HISTORY_MESSAGES + 4 }, (_, i) => ({
+      role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
+      content: `turn-${i} ${'x'.repeat(5000)}`,
+      contextExperimentId: i % 2 === 0 ? 'baseline' : 'double-q',
+      contextCommit: i % 2 === 0 ? COMMIT_A : COMMIT_B,
+    }))
+    const bounded = buildChatHistory(longHistory)
+    const totalChars = bounded.reduce((sum, turn) => sum + turn.content.length, 0)
+    expect(bounded.length).toBeLessThanOrEqual(MAX_HISTORY_MESSAGES)
+    expect(totalChars).toBeLessThanOrEqual(MAX_HISTORY_CHARS)
+    expect(bounded[bounded.length - 1].content).toContain(`turn-${MAX_HISTORY_MESSAGES + 3}`)
+    expect(bounded[bounded.length - 1].content).toContain(`double-q @ ${COMMIT_B}`)
+    // Earlier historical turns keep the exact revision they were asked under.
+    expect(bounded.some((turn) => turn.content.includes(`baseline @ ${COMMIT_A}`))).toBe(true)
+  })
+
+  it('retains the latest question even when it alone exceeds the budget', () => {
+    const huge = [
+      {
+        role: 'user' as const,
+        content: 'y'.repeat(MAX_HISTORY_CHARS * 2),
+        contextExperimentId: 'baseline',
+        contextCommit: COMMIT_A,
+      },
+    ]
+    const bounded = buildChatHistory(huge)
+    expect(bounded).toHaveLength(1)
+    expect(bounded[0].content.length).toBeLessThanOrEqual(MAX_HISTORY_CHARS)
+    expect(bounded[0].content).toContain(`baseline @ ${COMMIT_A}`)
+  })
+})
+
 describe('ChatPanel', () => {
   it('shows the disabled state without breaking when no model is configured', async () => {
     vi.stubGlobal(
@@ -125,7 +160,15 @@ describe('ChatPanel', () => {
   })
 
   it('sends the pinned revision, renders verified sources, and navigates on click', async () => {
-    const source = { experiment_id: 'baseline', commit: COMMIT_A, path: 'experiment.md', title: 'Baseline', truncated: false }
+    const source = {
+      experiment_id: 'baseline',
+      commit: COMMIT_A,
+      path: 'experiment.md',
+      title: 'Baseline',
+      status: 'full' as const,
+      detail: 'entire file',
+      truncated: false,
+    }
     const response: ChatResponse = {
       answer: 'Baseline reported **0.50** score.',
       sources: [source],
@@ -176,6 +219,46 @@ describe('ChatPanel', () => {
     const sourceButton = container!.querySelector<HTMLButtonElement>('.chat-source')!
     await act(async () => click(sourceButton))
     expect(onOpenSource).toHaveBeenCalledWith(source)
+  })
+
+  it('marks partially delivered sources with a partial badge and detail tooltip', async () => {
+    const response: ChatResponse = {
+      answer: 'Only part of the file fit in the budget.',
+      sources: [
+        {
+          experiment_id: 'double-q',
+          commit: COMMIT_B,
+          path: 'experiment.md',
+          title: 'Double Q',
+          status: 'partial',
+          detail: 'lines 1-10 of 100 (budget-truncated)',
+          truncated: true,
+        },
+      ],
+      dropped_sources: [],
+      tool_calls: [],
+      steps: 1,
+      incomplete: false,
+      warnings: [],
+      usage: null,
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url === '/api/chat/status' ? jsonResponse(enabledStatus) : jsonResponse(response),
+      ),
+    )
+    await mount(
+      <ChatPanel graph={graph} selectedId={null} revision={{ kind: 'head' }} onOpenSource={vi.fn()} onClose={vi.fn()} />,
+    )
+    await act(async () => setValue(container!.querySelector('textarea')!, 'partial?'))
+    await act(async () => {
+      container!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    const badge = container!.querySelector('.chat-source .badge')
+    expect(badge?.textContent).toBe('partial')
+    expect(container!.querySelector<HTMLButtonElement>('.chat-source')?.title).toContain('budget-truncated')
   })
 
   it('escapes untrusted HTML in user and assistant messages', async () => {
