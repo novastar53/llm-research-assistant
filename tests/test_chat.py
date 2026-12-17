@@ -29,6 +29,7 @@ from scientist.chat_provider import (
     ProviderReply,
     ToolCall,
 )
+from scientist.chat_tools import MAX_CALLS_PER_STEP, is_secret_path
 from scientist.cli import _chat_config_from_args, build_parser
 from scientist.repository import ResearchRepository
 
@@ -707,6 +708,67 @@ def test_omitted_sources_block_falls_back_to_actual_reads(chat_repo: tuple[Path,
     assert [(s.experiment_id, s.commit, s.path) for s in result.sources] == [
         ("double-q", child_tip, "results.json")
     ]
+
+
+def test_secret_path_detection_covers_config_backups_and_tokens() -> None:
+    blocked = [
+        ".env",
+        ".env.production",
+        "config/.env.bak",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        "secrets.yaml",
+        "secrets.toml",
+        "credentials-prod.json",
+        "server.key.bak",
+        "id_ed25519.old",
+        "auth_tokens.json",
+        "api-token.yaml",
+        "service-account.json",
+    ]
+    for path in blocked:
+        assert is_secret_path(path) is True, path
+
+    allowed = [
+        "experiment.md",
+        "references.md",
+        "results.json",
+        "tokenizer.json",
+        "results/tokens_plot.png",
+        "docs/credentialing.md",
+    ]
+    for path in allowed:
+        assert is_secret_path(path) is False, path
+
+
+def test_skipped_parallel_tool_calls_get_paired_error_messages(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    repo = ResearchRepository(path)
+    calls = [tool_call("get_graph", {}, f"call_{index}") for index in range(MAX_CALLS_PER_STEP + 2)]
+    provider = FakeProvider(
+        [
+            ProviderReply(content=None, tool_calls=calls),
+            ProviderReply(content="Used the graph summary."),
+        ]
+    )
+    result = run_chat(
+        repo,
+        ChatConfig(model="fake"),
+        ChatRequest(messages=[{"role": "user", "content": "graph?"}]),
+        provider=provider,
+    )
+    assert result.warnings
+    assistant_msg = provider.calls[1]["messages"][-(MAX_CALLS_PER_STEP + 3)]
+    assert len(assistant_msg["tool_calls"]) == MAX_CALLS_PER_STEP + 2
+    tool_messages = [m for m in provider.calls[1]["messages"] if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_messages] == [
+        f"call_{index}" for index in range(MAX_CALLS_PER_STEP + 2)
+    ]
+    skipped = [json.loads(m["content"]) for m in tool_messages[MAX_CALLS_PER_STEP:]]
+    assert all(item["error"] == "step_call_cap_exceeded" for item in skipped)
 
 
 def test_openai_adapter_rejects_malformed_tool_payloads() -> None:

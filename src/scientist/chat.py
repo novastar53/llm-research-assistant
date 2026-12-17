@@ -459,6 +459,25 @@ def run_chat(
             execution = executor.execute(call.name, call.arguments, call.id)
             remaining = config.max_total_tool_chars - executor.used_chars
             messages.append(execution.message(max(256, remaining)))
+        # Every tool_call_id in the assistant message must receive a paired
+        # tool response before the next provider call, including skipped ones.
+        for skipped in reply.tool_calls[MAX_CALLS_PER_STEP:]:
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": skipped.id,
+                    "name": skipped.name,
+                    "content": json.dumps(
+                        {
+                            "error": "step_call_cap_exceeded",
+                            "message": (
+                                f"only the first {MAX_CALLS_PER_STEP} tool calls per step are "
+                                "executed; re-issue this call in a later step if still needed"
+                            ),
+                        }
+                    ),
+                }
+            )
 
     # Budget exhausted while the model still wanted tools: ask once for a
     # tool-free summary so partial findings are not lost, marked incomplete.

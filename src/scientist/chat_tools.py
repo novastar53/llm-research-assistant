@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -30,26 +29,68 @@ MAX_CALLS_PER_STEP = 4
 _SECRET_BASENAMES = frozenset(
     {
         ".env",
+        ".git-credentials",
+        ".my.cnf",
+        ".netrc",
+        ".npmrc",
+        ".pgpass",
+        ".pypirc",
+        "_netrc",
         "credentials",
-        "credentials.json",
-        "secrets.json",
-        "id_rsa",
-        "id_ed25519",
-        "id_ecdsa",
         "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        "id_rsa",
         "private.key",
+        "secret",
+        "secrets",
+        "service-account.json",
+        "service_account.json",
+        "token.json",
+        "tokens.json",
     }
 )
-_SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".keystore"})
+_SECRET_PREFIXES = (
+    ".env.",
+    "credential-",
+    "credential.",
+    "credential_",
+    "credentials-",
+    "credentials.",
+    "credentials_",
+    "secret-",
+    "secret.",
+    "secret_",
+    "secrets-",
+    "secrets.",
+    "secrets_",
+    "service-account",
+    "service_account",
+)
+_SECRET_SUFFIXES = frozenset({".jks", ".kdbx", ".key", ".keystore", ".p12", ".pem", ".pfx"})
+_BACKUP_SUFFIXES = (".backup", ".bak", ".orig", ".old", ".tmp", "~")
+_TOKEN_FILE = re.compile(
+    r"(?:^|[-_.])tokens?[-_.](?:json|ya?ml|toml|txt|env|cfg|ini)$", re.IGNORECASE
+)
 _PRIMARY_DOCS = ("experiment.md", "blog.md", "references.md")
 
 
 def is_secret_path(path: str) -> bool:
     """Whether a repository-relative path looks like a credential file."""
     name = path.rsplit("/", 1)[-1].lower()
-    if name in _SECRET_BASENAMES or name.startswith(".env.") or name.endswith(".env"):
+    for backup in _BACKUP_SUFFIXES:
+        if name.endswith(backup):
+            name = name[: -len(backup)]
+            break
+    if (
+        name in _SECRET_BASENAMES
+        or name.endswith(".env")
+        or name.startswith(_SECRET_PREFIXES)
+        or _TOKEN_FILE.search(name)
+    ):
         return True
-    return Path(name).suffix.lower() in _SECRET_SUFFIXES
+    # Strip multi-dot suffixes like server.pem.bak or id_rsa.pem.orig.
+    return any(name.endswith(suffix) for suffix in _SECRET_SUFFIXES)
 
 
 class _StrictArgs(BaseModel):
