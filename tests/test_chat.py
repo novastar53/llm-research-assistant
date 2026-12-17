@@ -991,7 +991,14 @@ def test_cumulative_budget_covers_all_tools_and_response_cap(
             self.send_response(200)
             self.send_header("Content-Length", str(MAX_RESPONSE_BYTES + 1))
             self.end_headers()
-            self.wfile.write(b" " * (MAX_RESPONSE_BYTES + 1))
+            try:
+                chunk = b" " * 65536
+                for _ in range(MAX_RESPONSE_BYTES // len(chunk) + 1):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                # The client aborts as soon as the response exceeds the byte cap.
+                pass
 
         def log_message(self, format: str, *args: Any) -> None:
             pass

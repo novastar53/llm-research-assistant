@@ -8,6 +8,7 @@ in Phase 1.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import threading
@@ -183,11 +184,17 @@ class OpenAICompatibleProvider:
             with self._opener.open(request, timeout=effective_timeout) as response:
                 if cancel_event is not None and cancel_event.is_set():
                     raise ChatCancelledError("chat request was cancelled")
-                raw = response.read(MAX_RESPONSE_BYTES + 1)
+                raw = self._read_bounded(response, cancel_event)
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise ChatProviderError(
                         f"chat provider response exceeded the {MAX_RESPONSE_BYTES}-byte limit"
                     )
+        except ChatError:
+            raise
+        except (ConnectionError, http.client.HTTPException) as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ChatCancelledError("chat request was cancelled") from exc
+            raise ChatProviderError("chat provider connection closed unexpectedly") from exc
         except urllib.error.HTTPError as exc:
             # Never echo request headers (which carry the bearer token), and
             # redact any credential material reflected in an upstream body.
@@ -219,6 +226,22 @@ class OpenAICompatibleProvider:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ChatProviderError("chat provider returned invalid JSON") from exc
         return self._parse_reply(data)
+
+    @staticmethod
+    def _read_bounded(response: Any, cancel_event: threading.Event | None) -> bytes:
+        """Read in bounded chunks so an oversized body stops at the cap without leaving
+        unread bytes that trigger a TCP reset on close."""
+        chunks: list[bytes] = []
+        total = 0
+        while total <= MAX_RESPONSE_BYTES:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ChatCancelledError("chat request was cancelled")
+            chunk = response.read(min(65536, MAX_RESPONSE_BYTES + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        return b"".join(chunks)
 
     @staticmethod
     def _parse_reply(data: Any) -> ProviderReply:
