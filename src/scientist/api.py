@@ -8,7 +8,9 @@ local trusted-user tool, not a hardened multi-tenant server.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .chat import (
+    ChatCancelledError,
+    ChatConfig,
+    ChatNotConfiguredError,
+    ChatRequest,
+    ChatResponse,
+    ChatStatus,
+    run_chat,
+)
+from .chat_provider import ChatProvider
 from .errors import ScientistError, UnsupportedContentError
 from .models import Experiment, ExperimentGraph, FileListing, TextFile
 from .repository import ResearchRepository
@@ -43,6 +55,10 @@ _STATUS_BY_CODE: dict[str, int] = {
     "git_error": 500,
     "invalid_repository": 500,
     "internal_error": 500,
+    "chat_not_configured": 503,
+    "chat_provider_error": 502,
+    "chat_timeout": 504,
+    "chat_cancelled": 499,
 }
 
 
@@ -50,7 +66,13 @@ def _error_body(code: str, message: str) -> dict[str, dict[str, str]]:
     return {"error": {"code": code, "message": message}}
 
 
-def create_app(repo_path: str | Path, *, static_dir: str | Path | None = None) -> FastAPI:
+def create_app(
+    repo_path: str | Path,
+    *,
+    static_dir: str | Path | None = None,
+    chat_config: ChatConfig | None = None,
+    chat_provider: ChatProvider | None = None,
+) -> FastAPI:
     """Build the app around one research repository.
 
     Raises :class:`~scientist.errors.RepositoryError` at startup if the
@@ -58,11 +80,14 @@ def create_app(repo_path: str | Path, *, static_dir: str | Path | None = None) -
 
     If a built frontend exists (``frontend/dist`` next to ``src/``, or an
     explicit *static_dir*), it is served from the same origin at non-/api
-    paths; API routes always take precedence.
+    paths; API routes always take precedence. When *chat_config* is omitted
+    or has no model, the copilot endpoints report disabled and the explorer
+    remains strictly read-only.
     """
     repo = ResearchRepository(repo_path)
     app = FastAPI(title="LLM Scientist Explorer")
     app.state.repo = repo
+    app.state.chat_config = chat_config
     dist = Path(static_dir) if static_dir is not None else _default_static_dir()
 
     @app.middleware("http")
@@ -79,6 +104,51 @@ def create_app(repo_path: str | Path, *, static_dir: str | Path | None = None) -
             _error_body(exc.code, exc.message),
             status_code=_STATUS_BY_CODE.get(exc.code, 500),
         )
+
+    @app.get("/api/chat/status", response_model=ChatStatus)
+    def chat_status() -> ChatStatus:
+        if chat_config is None or not chat_config.model:
+            return ChatStatus(enabled=False, error=None)
+        return ChatStatus(
+            enabled=True,
+            model=chat_config.model,
+            base_url=chat_config.base_url,
+            destination=chat_config.destination,
+            allow_hosted=chat_config.allow_hosted,
+            max_steps=chat_config.max_steps,
+        )
+
+    @app.post("/api/chat", response_model=ChatResponse)
+    async def post_chat(request: Request, body: ChatRequest) -> ChatResponse:
+        if chat_config is None or not chat_config.model:
+            raise ChatNotConfiguredError(
+                "chat is not configured; restart with scientist serve --chat --chat-model MODEL"
+            )
+        cancel_event = threading.Event()
+        worker = asyncio.create_task(
+            asyncio.to_thread(
+                run_chat,
+                repo,
+                chat_config,
+                body,
+                provider=chat_provider,
+                cancel_event=cancel_event,
+            )
+        )
+        try:
+            while True:
+                done, _ = await asyncio.wait({worker}, timeout=0.1)
+                if done:
+                    return worker.result()
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    worker.add_done_callback(
+                        lambda finished: finished.exception() if not finished.cancelled() else None
+                    )
+                    raise ChatCancelledError("client disconnected; chat request cancelled")
+        except BaseException:
+            cancel_event.set()
+            raise
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:

@@ -3,6 +3,13 @@ import type { ApiError, Graph } from './types'
 /** Which revision of the selected experiment is being viewed. */
 export type Revision = { kind: 'head' } | { kind: 'pinned'; commit: string }
 
+/** A file that the copilot asked the explorer to open at an exact commit. */
+export interface FileRequest {
+  path: string
+  commit: string
+  nonce: number
+}
+
 export interface ExplorerState {
   graph: Graph | null
   /** Error from the most recent graph load. */
@@ -11,6 +18,7 @@ export interface ExplorerState {
   stale: boolean
   selectedId: string | null
   revision: Revision
+  requestedFile: FileRequest | null
 }
 
 export const initialState: ExplorerState = {
@@ -19,6 +27,7 @@ export const initialState: ExplorerState = {
   stale: false,
   selectedId: null,
   revision: { kind: 'head' },
+  requestedFile: null,
 }
 
 export type Action =
@@ -26,6 +35,7 @@ export type Action =
   | { type: 'graph_failed'; error: ApiError }
   | { type: 'select'; id: string }
   | { type: 'select_pinned'; id: string; commit: string }
+  | { type: 'open_source'; id: string; commit: string; path: string }
   | { type: 'return_to_head' }
   | { type: 'deselect' }
 
@@ -44,17 +54,29 @@ export type Action =
 export function reducer(state: ExplorerState, action: Action): ExplorerState {
   switch (action.type) {
     case 'select':
-      return { ...state, selectedId: action.id, revision: { kind: 'head' } }
+      return { ...state, selectedId: action.id, revision: { kind: 'head' }, requestedFile: null }
     case 'select_pinned':
       return {
         ...state,
         selectedId: action.id,
         revision: { kind: 'pinned', commit: action.commit },
+        requestedFile: null,
+      }
+    case 'open_source':
+      return {
+        ...state,
+        selectedId: action.id,
+        revision: { kind: 'pinned', commit: action.commit },
+        requestedFile: {
+          path: action.path,
+          commit: action.commit,
+          nonce: (state.requestedFile?.nonce ?? 0) + 1,
+        },
       }
     case 'return_to_head':
-      return { ...state, revision: { kind: 'head' } }
+      return { ...state, revision: { kind: 'head' }, requestedFile: null }
     case 'deselect':
-      return { ...state, selectedId: null, revision: { kind: 'head' } }
+      return { ...state, selectedId: null, revision: { kind: 'head' }, requestedFile: null }
     case 'graph_loaded': {
       const stillThere = action.graph.nodes.some(
         (node) => node.manifest.id === state.selectedId,
@@ -65,6 +87,7 @@ export function reducer(state: ExplorerState, action: Action): ExplorerState {
         stale: false,
         selectedId: stillThere ? state.selectedId : null,
         revision: stillThere ? state.revision : { kind: 'head' },
+        requestedFile: stillThere ? state.requestedFile : null,
       }
     }
     case 'graph_failed':

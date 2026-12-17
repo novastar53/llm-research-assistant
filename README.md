@@ -17,13 +17,14 @@ research experiment graph:
 - **The repository is the only persistent state.** No database, no registry,
   no artifact store — Git and the repository's own files are the product.
 - **The web app is a read-only projection** of the experiment DAG, with
-  metadata and committed-text-file inspection.
+  metadata, committed-text-file inspection, and an optional read-only LLM
+  research copilot.
 - **A coding agent (or a human) is the scientist**, using ordinary Git and a
   thin `scientist` CLI for graph-aware operations.
 
 The central rule: *the research repository is the source of truth; the
-explorer is a read-only projection, and the coding agent is an external
-operator.*
+explorer is a read-only projection (its optional copilot cannot mutate Git),
+and the coding agent is an external operator.*
 
 ![The Research Explorer showing a real experiment graph: the selected
 experiment's manifest, parents and children, committed file list, and an
@@ -81,6 +82,55 @@ scientist --repo . run baseline --revision "$revision" --host local --run-id cpu
 
 See [Running experiments with rex](docs/rex.md) for configuration, launch,
 verified snapshots and a disposable CPU walkthrough.
+
+## Optional research copilot
+
+The explorer can optionally run a small, **read-only** chat copilot against an
+OpenAI-compatible Chat Completions endpoint. With [Ollama](https://ollama.com)
+running locally, pull a tool-capable model and start the explorer with chat
+enabled:
+
+```bash
+ollama pull qwen2.5:3b
+scientist --repo . serve --chat --chat-model qwen2.5:3b
+```
+
+Click **Copilot** in the explorer header. The sidebar shows the selected
+experiment and exact revision (including historical parent pins) as context,
+or answers repository-wide questions when nothing is selected. Clicking a
+verified source opens that exact committed file in the historical file view.
+
+- **Configuration** (CLI flags or environment variables at server startup):
+  - `--chat-endpoint` / `SCIENTIST_CHAT_ENDPOINT` (default
+    `http://127.0.0.1:11434/v1`)
+  - `--chat-model` / `SCIENTIST_CHAT_MODEL`
+  - `SCIENTIST_CHAT_API_KEY` (optional bearer token; read from the environment
+    only so keys never appear in shell history or process arguments, and never
+    exposed to the browser or model)
+  - `--chat-timeout` / `SCIENTIST_CHAT_TIMEOUT` (default `60` seconds)
+  - `--chat-max-steps` / `SCIENTIST_CHAT_MAX_STEPS` (default `6`)
+  - `--chat-allow-hosted` / `SCIENTIST_CHAT_ALLOW_HOSTED=1` (required opt-in
+    for any non-loopback endpoint; there is no automatic hosted fallback)
+- **Tools:** the model can only call four validated read-only tools —
+  `get_graph`, `search_experiments` (keyword search over titles, descriptions,
+  and the first 32 KiB of `experiment.md`, `blog.md`, `references.md`),
+  `list_files`, and `read_file` (line-ranged, with a per-file character
+  budget). It cannot run shell commands, fetch URLs, read uncommitted files or
+  credential-looking files, or mutate Git. Read-only rex run listing is
+  deferred so chat turns never block on remote SSH workers.
+- **Citations:** answers list the exact `(experiment_id, commit, path)` of
+  files read during the turn. Explicit model citations are checked against
+  the executor's read log and unverified entries are dropped; if a small
+  model omits the block, the verified read log itself is shown.
+- **Privacy & limits:** sessions are ephemeral (never written to Git or
+  browser storage), responses are non-streaming with cancel/timeout/step
+  limits, and repository contents are treated as untrusted data rather than
+  instructions. The explorer works normally when no model is configured or
+  when the endpoint is unreachable. Substantial research, coding, and
+  execution stay with the external coding agent and rex; approval-gated
+  document edits are deferred to a separate Phase 2 review.
+
+See [`docs/decisions.md`](docs/decisions.md) for the architectural rationale.
 
 ## The Git convention
 
@@ -209,6 +259,8 @@ scientist --repo PATH extend PARENT ID --title T [--parent-commit OID]
 scientist --repo PATH split PARENT --specs children.json [--parent-commit OID]
 scientist --repo PATH merge P1 P2 ... --id ID --title T --base-parent P1
 scientist --repo PATH serve [--host 127.0.0.1] [--port 8000]
+          [--chat] [--chat-model MODEL] [--chat-endpoint URL]
+          [--chat-allow-hosted] [--chat-timeout SECONDS] [--chat-max-steps N]
 ```
 
 - `--base` accepts a full commit ID or a local ref, resolved once.
@@ -224,7 +276,7 @@ scientist --repo PATH serve [--host 127.0.0.1] [--port 8000]
   (whose Git parent is the chosen base). Researcher-authorized structural
   maintenance, such as a rename, uses ordinary Git as described above.
 
-## HTTP API (read-only)
+## HTTP API (read-only explorer + optional read-only chat)
 
 | Endpoint | Response |
 | --- | --- |
@@ -233,6 +285,8 @@ scientist --repo PATH serve [--host 127.0.0.1] [--port 8000]
 | `GET /api/experiments/{id}/files?commit=...` | `{commit, files}` at the pinned revision |
 | `GET /api/experiments/{id}/file?path=...&commit=...` | exact text content (`TextFile`) |
 | `GET /api/experiments/{id}/file/raw?path=...&commit=...` | inline raster image bytes (PNG/JPEG/GIF/WebP only; SVG never served) |
+| `GET /api/chat/status` | copilot configuration status (`enabled`, `model`, `base_url`, `destination`; never credentials) |
+| `POST /api/chat` | bounded read-only tool-calling turn returning `{answer, sources, dropped_sources, tool_calls, steps, incomplete, warnings, usage}` |
 
 Errors share one envelope: `{"error": {"code", "message"}}` with statuses
 404 / 400 / 409 / 413 / 415 / 503 / 500. All responses are `Cache-Control:
@@ -252,7 +306,7 @@ uv run ruff format --check .   # format
 
 cd frontend
 npm run dev                    # vite dev server (proxies /api to :8000)
-npm test                       # vitest: layout + selection/revision state
+npm test                       # vitest: layout, selection/revision state, chat panel + sanitization
 npm run typecheck              # tsc
 npm run build                  # emits frontend/dist, served by FastAPI
 ```
@@ -298,3 +352,7 @@ on authorized workers.
   content and uncommitted results stay in your IDE/agent workflow.
 - The library reports invalid repository state; it never repairs or mutates
   your research data to "fix" it.
+- The copilot is non-streaming in Phase 1 and only as reliable as the selected
+  local model: small models (e.g. 3B parameters) can occasionally guess a
+  missing filename or skip the citation block, so verify consequential claims
+  against the linked committed sources.

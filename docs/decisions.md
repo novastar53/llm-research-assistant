@@ -124,3 +124,48 @@ A read-only explorer Runs section could be useful when a controller and its
 workers are reachable. The current registry is controller-local and per-run
 inspection can take network time. Keep this data in the CLI for this release
 so loading the explorer continues to depend on Git alone.
+
+## 2026-12-17 — Read-only explorer copilot (Phase 1 of #4)
+
+**Issue contract:** an optional, lightweight chat copilot in the explorer with
+a configurable OpenAI-compatible endpoint (local Ollama by default, hosted
+only by explicit opt-in), bounded tool calling, verified citations, and no
+agent framework, vector database, or Git mutations in Phase 1.
+
+**Decision:**
+
+- **Stdlib-only provider adapter.** `scientist.chat_provider` posts
+  non-streaming Chat Completions requests with `urllib.request` and explicit
+  timeouts, rather than adding an SDK or streaming framework. Cancellation
+  aborts the browser request and signals a `threading.Event` checked between
+  steps and tool calls. Verified against Ollama 0.40.23 with `qwen2.5:3b`.
+- **Explicit hosted opt-in and backend-only credentials.** `ChatConfig`
+  rejects non-loopback hosts unless `--chat-allow-hosted` (or
+  `SCIENTIST_CHAT_ALLOW_HOSTED=1`) is set. Credentials come only from
+  `SCIENTIST_CHAT_API_KEY` (never `OPENAI_API_KEY` implicitly, and never a CLI
+  flag that would leak via shell history or `ps`). Endpoint and credentials
+  are frozen at startup; chat input and repository files cannot alter them.
+- **Four allowlisted read tools.** `get_graph`, `search_experiments`,
+  `list_files`, and `read_file` delegate to `ResearchRepository` with strict
+  Pydantic argument validation. `read_file` adds line ranges and character
+  budgets so small local models can fetch progressively, and refuses
+  credential-looking paths even if committed. Retrieved content is labeled
+  untrusted data, and no mutation, shell, or network tool exists at all.
+- **Verified citations with read-log fallback.** Models are asked to end with
+  a ` ```sources ` JSON array. Each entry is checked against the exact
+  `(experiment_id, commit, path)` tuples actually returned by `read_file`;
+  unmatched citations are reported in `dropped_sources` and never rendered as
+  links. Because 3B models sometimes omit the block, omitting it falls back
+  to displaying the verified read log itself.
+- **Deferred read-only rex listing.** `rex inspect` can block on network
+  calls to workers; Phase 1 keeps chat turns Git-local so cancellation and
+  timeouts stay predictable.
+- **Strictly read-only until Phase 2 review.** Phase 1 makes the explorer
+  convenient to interrogate without changing its read-only guarantee. Any
+  future edits (Phase 2) will be restricted to `experiment.md`, `blog.md`,
+  and `references.md` and require an explicit human approval of an immutable
+  diff outside the model's tool loop.
+
+**Cost:** non-streaming turns wait for the whole tool loop; small local
+models can still guess nonexistent paths or stop early, so verified source
+links remain the ground truth for consequential claims.

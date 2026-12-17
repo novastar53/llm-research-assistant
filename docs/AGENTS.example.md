@@ -70,3 +70,8 @@ Keep secrets and inappropriate large or private files outside Git. Preserve
 older layouts and other work already present in the repository.
 Follow the researcher’s authorization for pushes, branch removal, software
 installation, and publication.
+
+When the explorer's optional copilot (`scientist serve --chat`) is enabled,
+use it for quick read-only graph and evidence lookups with verified commit
+citations. Keep substantive code edits, experiment design, and execution in
+the external agent workflow above.
