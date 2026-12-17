@@ -61,21 +61,18 @@ def _ollama_rss_mb() -> float | None:
 
 
 def _model_disk_mb(endpoint: str, model: str) -> float | None:
-    """Query Ollama's native API for the model's on-disk footprint."""
+    """Query Ollama's native /api/tags endpoint for the model's disk size."""
     base = endpoint.rstrip("/")
     if base.endswith("/v1"):
         base = base[:-3]
     try:
-        req = urllib.request.Request(
-            f"{base}/api/show",
-            data=json.dumps({"model": model}).encode(),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(f"{base}/api/tags", timeout=5) as resp:
             data = json.load(resp)
-        size = data.get("size")
-        return round(size / (1024 * 1024), 1) if isinstance(size, int) else None
+        for entry in data.get("models", []):
+            if entry.get("name") == model or entry.get("model") == model:
+                size = entry.get("size")
+                return round(size / (1024 * 1024), 1) if isinstance(size, int) else None
+        return None
     except (OSError, ValueError, urllib.error.URLError):
         return None
 

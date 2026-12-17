@@ -55,6 +55,31 @@ Raw per-question answers and aggregate metrics are written to
 
 ## Recorded baseline: `qwen2.5:3b`
 
-See [`results/qwen2.5_3b.json`](results/qwen2.5_3b.json) for the full run on
-Ollama 0.40.23 (MacBook Pro, Apple Silicon, 18 GB RAM). Summary results are
-recorded below after the full 35-question run.
+Full run on Ollama 0.40.23 (MacBook Pro Mac15,7, Apple Silicon, 18 GB RAM);
+raw per-question answers in [`results/qwen2.5_3b.json`](results/qwen2.5_3b.json):
+
+| Metric | Result |
+| --- | --- |
+| Correctness (all expected facts) | **57.1%** (20 / 35); mean fact score 65.7% |
+| Completion rate | **100%** (35 / 35 non-empty, no step-limit exhaustion) |
+| Citation precision / recall | 21.0% / 22.9% (4 dropped citations) |
+| Tool-call validity | 60.6% (many failures are guessed missing paths or wrong argument types) |
+| Latency | mean 13.52 s · median 10.39 s · p95 25.27 s · range 2.28–60.16 s · total 473.0 s |
+| Token usage | 184,952 prompt + 21,231 completion = **206,183 total** (~5,891 / question) |
+| Memory / disk | Model 1,840.5 MiB on disk; Ollama RSS 2,044.4 MiB before → **2,235.7 MiB peak** |
+
+| Category | Correctness | Citation recall | Tool validity | Mean latency |
+| --- | --- | --- | --- | --- |
+| `numerical_evidence` | 16.7% | 16.7% | 28.1% | 19.92 s |
+| `historical_revisions` | 66.7% | 16.7% | 38.9% | 12.56 s |
+| `sibling_comparisons` | 33.3% | 16.7% | 69.6% | 18.25 s |
+| `repo_wide_synthesis` | 66.7% | 33.3% | 100% | 10.43 s |
+| `literature_discovery` | 83.3% | 33.3% | 100% | 9.28 s |
+| `missing_evidence` | 80.0% | 20.0% | 20.0% | 10.07 s |
+
+**Takeaways:** `qwen2.5:3b` handles single-file lookups, manifest inspection,
+literature-label lookups, and explicit missing-evidence checks well, but often
+guesses result filenames instead of calling `list_files` first, stops early on
+multi-experiment numerical comparisons, or reports numbers from memory without
+emitting the trailing `sources` block. Larger local tool-calling models can be
+benchmarked with the same command (`--model <tag>`) for comparison.

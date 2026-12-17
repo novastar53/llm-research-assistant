@@ -129,6 +129,8 @@ def build_fixture(root: Path) -> FixtureInfo:
         ),
     )
     _git(repo, "checkout", "--quiet", "experiments/gaussian")
+    # Remove parent-only results inherited from baseline per AGENTS.md.
+    _git(repo, "rm", "-q", "results/summary.json")
     _write_and_commit(
         repo,
         {
@@ -151,6 +153,8 @@ def build_fixture(root: Path) -> FixtureInfo:
         base_parent_id="double-q",
     )
     _git(repo, "checkout", "--quiet", "experiments/joint-study")
+    # Remove stale results inherited from the merge base-parent (double-q).
+    _git(repo, "rm", "-q", "results/summary.json")
     _write_and_commit(
         repo,
         {
