@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import threading
 import urllib.error
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 
 from scientist.api import create_app
 from scientist.chat import (
+    SYSTEM_PROMPT,
     ChatCancelledError,
     ChatConfig,
     ChatRequest,
@@ -61,8 +63,8 @@ class FakeProvider:
     ) -> ProviderReply:
         self.calls.append(
             {
-                "messages": list(messages),
-                "tools": tools,
+                "messages": copy.deepcopy(messages),
+                "tools": copy.deepcopy(tools),
                 "tool_choice": tool_choice,
                 "timeout": timeout,
             }
@@ -1158,7 +1160,7 @@ def test_unterminated_last_line_truncation_is_partial(chat_repo: tuple[Path, str
     assert execution.payload["end_line"] == execution.payload["total_lines"] == 3
     assert execution.payload["complete"] is False
     assert executor.consulted == {}
-    executor.commit_pending_consultations()
+    executor.sync_delivered_consultations([execution.message()])
     assert next(iter(executor.consulted.values())).status == "partial"
 
 
@@ -1168,9 +1170,11 @@ def test_consulted_only_committed_when_sent_in_provider_request(
     path, _, _ = chat_repo
     repo = ResearchRepository(path)
     executor = ChatToolExecutor(repo)
-    executor.execute("read_file", '{"experiment_id": "double-q", "path": "experiment.md"}', "1")
+    execution = executor.execute(
+        "read_file", '{"experiment_id": "double-q", "path": "experiment.md"}', "1"
+    )
     assert executor.consulted == {}
-    executor.commit_pending_consultations()
+    executor.sync_delivered_consultations([execution.message()])
     assert len(executor.consulted) == 1
 
     cancel = threading.Event()
@@ -1214,3 +1218,159 @@ def test_chat_endpoint_enforces_allowed_hosts_against_dns_rebinding(repo: Path) 
             "/api/chat", json=body, headers={"Host": origin.split("//")[1], "Origin": origin}
         )
         assert response.status_code == 200
+
+
+def test_withheld_and_dropped_reads_not_cited_under_restrictive_budget(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    advance_branch(path, "experiments/double-q", "notes.txt", "old-data\n" * 800)
+    advance_branch(path, "experiments/double-q", "extra.txt", "kept-evidence\n" * 8)
+    advance_branch(path, "experiments/double-q", "huge.txt", "dropped-group\n" * 500)
+    tip = run_git(path, "rev-parse", "experiments/double-q").strip()
+    repo = ResearchRepository(path)
+    provider = FakeProvider(
+        [
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call(
+                        "read_file", {"experiment_id": "double-q", "path": "notes.txt"}, "n1"
+                    ),
+                    tool_call("read_file", {"experiment_id": "double-q", "path": "huge.txt"}, "h1"),
+                ],
+            ),
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call("read_file", {"experiment_id": "double-q", "path": "extra.txt"}, "e1")
+                ],
+            ),
+            ProviderReply(
+                content=sources_block(
+                    [
+                        {"experiment_id": "double-q", "commit": tip, "path": "notes.txt"},
+                        {"experiment_id": "double-q", "commit": tip, "path": "huge.txt"},
+                        {"experiment_id": "double-q", "commit": tip, "path": "extra.txt"},
+                    ]
+                )
+            ),
+        ]
+    )
+    limit = 8000
+    result = run_chat(
+        repo,
+        ChatConfig(
+            model="fake",
+            max_context_chars=limit,
+            max_total_tool_chars=30_000,
+        ),
+        ChatRequest(
+            messages=[
+                {"role": "user", "content": "prior " + "x" * 600},
+                {"role": "assistant", "content": "earlier " + "y" * 600},
+                {"role": "user", "content": "compare notes and extra"},
+            ],
+            experiment_id="double-q",
+        ),
+        provider=provider,
+    )
+    final_messages = provider.calls[2]["messages"]
+    by_id = {
+        m["tool_call_id"]: json.loads(m["content"]) for m in final_messages if m["role"] == "tool"
+    }
+    # notes.txt and huge.txt were replaced with withheld markers before the final request,
+    # while extra.txt was delivered intact.
+    assert by_id["n1"] == {"error": "context_budget_exceeded", "withheld": True}
+    assert by_id["h1"] == {"error": "context_budget_exceeded", "withheld": True}
+    assert "kept-evidence" in by_id["e1"]["content"]
+    assert [s.path for s in result.sources] == ["extra.txt"]
+    assert {(d.path, d.reason) for d in result.dropped_sources} == {
+        ("notes.txt", "file was not read at this exact revision in this session"),
+        ("huge.txt", "file was not read at this exact revision in this session"),
+    }
+
+
+def test_trimming_preserves_pinned_context_and_tool_groups(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    advance_branch(path, "experiments/double-q", "big.txt", "abcdefghij" * 450)
+    child_tip = run_git(path, "rev-parse", "experiments/double-q").strip()
+    repo = ResearchRepository(path)
+    provider = FakeProvider(
+        [
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call("get_graph", {}, "g1a"),
+                    tool_call("get_graph", {}, "g1b"),
+                    tool_call("list_files", {"experiment_id": "double-q"}, "l1c"),
+                    tool_call("get_graph", {}, "g1d"),
+                ],
+            ),
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call("get_graph", {}, "g2a"),
+                    tool_call("get_graph", {}, "g2b"),
+                ],
+            ),
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call("get_graph", {}, "g3a"),
+                    tool_call("get_graph", {}, "g3b"),
+                    tool_call("get_graph", {}, "g3c"),
+                    tool_call("get_graph", {}, "g3d"),
+                ],
+            ),
+            ProviderReply(content="Done."),
+        ]
+    )
+    limit = 8000
+    question = "Current question: inspect double-q under a tight budget " + "q" * 150
+    run_chat(
+        repo,
+        ChatConfig(model="fake", max_steps=5, max_context_chars=limit),
+        ChatRequest(
+            messages=[
+                {"role": "user", "content": "old question " + "x" * 2000},
+                {"role": "assistant", "content": "old answer " + "y" * 2000},
+                {"role": "user", "content": question},
+            ],
+            experiment_id="double-q",
+        ),
+        provider=provider,
+    )
+    assert len(provider.calls) == 4
+    for call in provider.calls:
+        outgoing = call["messages"]
+        cost = sum(
+            len(m.get("content") or "") + len(json.dumps(m.get("tool_calls") or "")) + 32
+            for m in outgoing
+        ) + (len(json.dumps(call["tools"])) if call["tools"] else 0)
+        assert cost <= limit, cost
+        assert outgoing[0] == {"role": "system", "content": SYSTEM_PROMPT}
+        assert "<explorer_context>" in outgoing[1]["content"]
+        assert "double-q" in outgoing[1]["content"]
+        assert child_tip in outgoing[1]["content"]
+        assert any(m.get("content") == question for m in outgoing)
+
+        # Every assistant tool_call group must have all of its tool responses intact.
+        idx = 0
+        while idx < len(outgoing):
+            msg = outgoing[idx]
+            if msg["role"] == "assistant" and msg.get("tool_calls"):
+                expected_ids = [tc["id"] for tc in msg["tool_calls"]]
+                actual = outgoing[idx + 1 : idx + 1 + len(expected_ids)]
+                assert all(m["role"] == "tool" for m in actual)
+                assert [m["tool_call_id"] for m in actual] == expected_ids
+                idx += 1 + len(expected_ids)
+            else:
+                assert msg["role"] != "tool", "orphaned tool message found"
+                idx += 1
+
+    # The step-1 group (4 calls) was dropped whole once tool bodies were withheld.
+    final_messages = provider.calls[3]["messages"]
+    assert all(m.get("tool_call_id") not in {"g1a", "g1b", "l1c", "g1d"} for m in final_messages)
