@@ -167,10 +167,14 @@ agent framework, vector database, or Git mutations in Phase 1.
   graph/search/listing outputs, file reads, and assistant tool-call messages,
   and every provider call receives the remaining overall deadline. Every
   outgoing request (including the final synthesis call) is measured directly
-  — messages plus tool schemas — and trimmed without breaking tool pairing.
-  Consultations are staged until an outgoing request actually includes them,
-  and completeness uses exact character coverage so cuts inside an
-  unterminated final line are marked partial.
+  — messages plus tool schemas — and trimmed in whole assistant/tool groups
+  (dropping stale history first, then withholding tool bodies, then dropping
+  the oldest current-turn groups) while preserving the system prompt,
+  explorer context, and current user question. Delivered-evidence records are
+  rebuilt from the actual outgoing messages after trimming, so reads whose
+  content was withheld or dropped are not cited, and completeness uses exact
+  character coverage so cuts inside an unterminated final line are marked
+  partial.
 - **Deferred read-only rex listing.** `rex inspect` can block on network
   calls to workers; Phase 1 keeps chat turns Git-local so cancellation and
   timeouts stay predictable.

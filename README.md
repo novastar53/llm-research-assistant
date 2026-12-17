@@ -127,11 +127,15 @@ verified source opens that exact committed file in the historical file view.
   credential-looking files, or mutate Git. Read-only rex run listing is
   deferred so chat turns never block on remote SSH workers.
 - **Citations:** answers list the exact `(experiment_id, commit, path)` of
-  content actually delivered to the model, marked `full` or `partial`
-  (budget-truncated); withheld reads are never cited. Explicit model
-  citations are checked against the executor's delivered-content log and
-  unverified entries are dropped; if a small model omits the block, the
-  delivered-content log itself is shown.
+  content actually present in the outgoing provider messages (derived after
+  context trimming), marked `full` or `partial` (budget-truncated); reads
+  withheld or dropped during trimming are never cited. Explicit model
+  citations are checked against that delivered-content record and unverified
+  entries are dropped; if a small model omits the block, the delivered-content
+  record itself is shown. Under a tight budget, stale history groups are
+  dropped first (preserving the system prompt, explorer context, and current
+  question), followed by withholding tool bodies or dropping oldest
+  assistant/tool groups whole.
 - **Privacy & limits:** sessions are ephemeral (never written to Git or
   browser storage), responses are non-streaming with cancel/timeout/step
   limits, and repository contents are treated as untrusted data rather than

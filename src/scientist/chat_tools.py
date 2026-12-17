@@ -308,7 +308,6 @@ class ChatToolExecutor:
         self.default_commit = default_commit
         self.used_tool_chars = 0
         self.consulted: dict[tuple[str, str, str], ConsultedFile] = {}
-        self._pending_consulted: dict[tuple[str, str, str], ConsultedFile] = {}
         self.records: list[ToolExecution] = []
         self._titles: dict[str, str] | None = None
 
@@ -316,13 +315,67 @@ class ChatToolExecutor:
     def remaining_tool_chars(self) -> int:
         return max(0, self.max_total_tool_chars - self.used_tool_chars)
 
-    def commit_pending_consultations(self) -> None:
-        """Mark staged reads as consulted once sent in an outgoing request."""
-        for key, record in self._pending_consulted.items():
-            previous = self.consulted.get(key)
+    def sync_delivered_consultations(self, messages: list[dict[str, Any]]) -> None:
+        """Rebuild consulted files from the actual outgoing provider messages.
+
+        Tool outputs replaced with withheld markers or dropped as part of a
+        trimmed assistant/tool group are absent from *messages* and therefore
+        are not registered as delivered evidence for the upcoming request.
+        """
+        delivered: dict[tuple[str, str, str], ConsultedFile] = {}
+        for message in messages:
+            if message.get("role") != "tool" or message.get("name") != "read_file":
+                continue
+            raw = message.get("content")
+            if not isinstance(raw, str) or not raw:
+                continue
+            try:
+                payload = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(payload, dict) or payload.get("withheld"):
+                continue
+            record = self._consulted_from_payload(payload)
+            if record is None:
+                continue
+            key = (record.experiment_id, record.commit, record.path)
+            previous = delivered.get(key)
             if previous is None or record.status == "full":
-                self.consulted[key] = record
-        self._pending_consulted.clear()
+                delivered[key] = record
+        self.consulted = delivered
+
+    @staticmethod
+    def _consulted_from_payload(payload: dict[str, Any]) -> ConsultedFile | None:
+        experiment_id = payload.get("experiment_id")
+        commit = payload.get("commit")
+        path = payload.get("path")
+        content = payload.get("content")
+        if not (
+            isinstance(experiment_id, str)
+            and isinstance(commit, str)
+            and isinstance(path, str)
+            and isinstance(content, str)
+            and content
+        ):
+            return None
+        full = bool(payload.get("complete"))
+        detail = (
+            "entire file"
+            if full
+            else (
+                f"lines {payload['start_line']}-{payload['end_line']} of "
+                f"{payload['total_lines']} "
+                f"({'budget-truncated' if payload.get('budget_truncated') else 'line range'})"
+            )
+        )
+        return ConsultedFile(
+            experiment_id=experiment_id,
+            commit=commit,
+            path=path,
+            title=payload.get("title", ""),
+            status="full" if full else "partial",
+            detail=detail,
+        )
 
     def _title_for(self, experiment_id: str) -> str:
         if self._titles is None:
@@ -397,9 +450,8 @@ class ChatToolExecutor:
     def _fit_to_budget(self, execution: ToolExecution) -> None:
         """Charge one tool payload against the shared cumulative tool budget.
 
-        Citations are recorded only here, once we know the content actually
-        fits in the message delivered to the model (full vs. partial), and
-        never for withheld payloads.
+        Withheld payloads are marked as failed. Delivered evidence records are
+        derived separately from the actual outgoing request messages.
         """
         remaining = self.remaining_tool_chars
         serialized = json.dumps(execution.payload, ensure_ascii=False)
@@ -413,36 +465,6 @@ class ChatToolExecutor:
         self.used_tool_chars += len(serialized)
         if execution.withheld:
             execution.ok = False
-            return
-        if (
-            execution.name == "read_file"
-            and execution.ok
-            and execution.experiment_id
-            and execution.commit
-            and execution.path
-            and execution.payload.get("content")
-        ):
-            payload = execution.payload
-            full = bool(payload.get("complete"))
-            detail = (
-                "entire file"
-                if full
-                else (
-                    f"lines {payload['start_line']}-{payload['end_line']} of "
-                    f"{payload['total_lines']} "
-                    f"({'budget-truncated' if payload.get('budget_truncated') else 'line range'})"
-                )
-            )
-            self._pending_consulted[(execution.experiment_id, execution.commit, execution.path)] = (
-                ConsultedFile(
-                    experiment_id=execution.experiment_id,
-                    commit=execution.commit,
-                    path=execution.path,
-                    title=payload.get("title", ""),
-                    status="full" if full else "partial",
-                    detail=detail,
-                )
-            )
 
     def _shrink_payload(self, execution: ToolExecution, remaining: int) -> dict[str, Any]:
         payload = execution.payload

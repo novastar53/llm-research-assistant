@@ -429,6 +429,7 @@ def run_chat(
         {"role": "user", "content": f"<explorer_context>\n{context}\n</explorer_context>"},
         *_history_messages(request, history_budget),
     ]
+    current_question = messages[-1]
     active_provider = provider or OpenAICompatibleProvider(
         config.base_url,
         config.model,
@@ -463,15 +464,18 @@ def run_chat(
         steps = step
         allow_tools = step < config.max_steps
         if allow_tools and not _enforce_request_budget(
-            messages, TOOL_SCHEMAS, config.max_context_chars
+            messages, TOOL_SCHEMAS, config.max_context_chars, current_question=current_question
         ):
             allow_tools = False
             warnings.append("context budget reached; requesting a tool-free summary")
         if not _enforce_request_budget(
-            messages, None if not allow_tools else TOOL_SCHEMAS, config.max_context_chars
+            messages,
+            None if not allow_tools else TOOL_SCHEMAS,
+            config.max_context_chars,
+            current_question=current_question,
         ):
             raise ChatError("system and explorer context exceed the configured context budget")
-        executor.commit_pending_consultations()
+        executor.sync_delivered_consultations(messages)
         reply = active_provider.complete(
             messages,
             TOOL_SCHEMAS if allow_tools else None,
@@ -534,9 +538,11 @@ def run_chat(
                 ),
             }
         )
-        if not _enforce_request_budget(messages, None, config.max_context_chars):
+        if not _enforce_request_budget(
+            messages, None, config.max_context_chars, current_question=current_question
+        ):
             raise ChatError("final synthesis request exceeds the configured context budget")
-        executor.commit_pending_consultations()
+        executor.sync_delivered_consultations(messages)
         final_reply = active_provider.complete(
             messages, None, tool_choice="none", timeout=remaining_seconds, cancel_event=cancel
         )
@@ -576,26 +582,94 @@ def _outgoing_context_chars(
     return total
 
 
+def _message_groups(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Partition messages into atomic units preserving assistant/tool pairing."""
+    groups: list[list[dict[str, Any]]] = []
+    for message in messages:
+        role = message.get("role")
+        if role == "assistant" and message.get("tool_calls"):
+            groups.append([message])
+        elif role == "tool":
+            if (
+                groups
+                and groups[-1][0].get("role") == "assistant"
+                and groups[-1][0].get("tool_calls")
+            ):
+                groups[-1].append(message)
+            # Orphan tool messages without a preceding tool_call are never kept.
+        else:
+            groups.append([message])
+    return groups
+
+
 def _enforce_request_budget(
-    messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, max_chars: int
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+    max_chars: int,
+    *,
+    current_question: dict[str, Any] | None = None,
 ) -> bool:
     """Trim an outgoing request to fit *max_chars* without breaking tool pairing.
 
-    Oldest tool outputs are replaced first with a tiny withheld marker (keeping
-    every tool_call_id paired), then oldest history turns are dropped.
+    Trimming order (preserving system prompt, explorer context, and current
+    user question):
+    1. Drop oldest history groups (before the current question).
+    2. Replace oldest tool outputs with tiny withheld markers (keeping every
+       tool_call_id paired).
+    3. Drop oldest current-turn assistant/tool groups whole (assistant
+       tool_calls together with their paired tool responses).
     """
-    if _outgoing_context_chars(messages, tools) <= max_chars:
+    total = _outgoing_context_chars(messages, tools)
+    if total <= max_chars:
         return True
-    for message in messages:
-        if message.get("role") == "tool" and len(message.get("content", "")) > 64:
-            message["content"] = '{"error":"context_budget_exceeded","withheld":true}'
-            if _outgoing_context_chars(messages, tools) <= max_chars:
-                return True
-    while len(messages) > 2 and _outgoing_context_chars(messages, tools) > max_chars:
-        if messages[0].get("role") == "system":
-            del messages[1]
-        else:
-            del messages[0]
+
+    if current_question is None:
+        for msg in reversed(messages[2:]):
+            if msg.get("role") == "user":
+                current_question = msg
+                break
+    groups = _message_groups(messages[2:])
+    current_idx = next(
+        (idx for idx, group in enumerate(groups) if any(msg is current_question for msg in group)),
+        len(groups),
+    )
+
+    # 1. Drop stale history groups before the current question.
+    drop_ids: set[int] = set()
+    for group in groups[:current_idx]:
+        if total <= max_chars:
+            break
+        for msg in group:
+            drop_ids.add(id(msg))
+            total -= _message_cost(msg)
+    if drop_ids:
+        messages[:] = [msg for msg in messages if id(msg) not in drop_ids]
+    groups = groups[current_idx:]
+    if total <= max_chars:
+        return True
+
+    # 2. Withhold oldest tool bodies in the current turn.
+    for group in groups:
+        for message in group:
+            if message.get("role") == "tool" and len(message.get("content", "")) > 64:
+                withheld = '{"error":"context_budget_exceeded","withheld":true}'
+                total -= len(message["content"]) - len(withheld)
+                message["content"] = withheld
+    if total <= max_chars:
+        return True
+
+    # 3. Drop oldest current-turn assistant/tool groups whole, keeping the
+    # current question's group and the latest group.
+    for idx, group in enumerate(groups):
+        if idx == len(groups) - 1 or total <= max_chars:
+            break
+        if any(msg is current_question for msg in group):
+            continue
+        for msg in group:
+            drop_ids.add(id(msg))
+            total -= _message_cost(msg)
+    if drop_ids:
+        messages[:] = [msg for msg in messages if id(msg) not in drop_ids]
     return _outgoing_context_chars(messages, tools) <= max_chars
 
 
