@@ -75,30 +75,35 @@ Raw per-question answers and aggregate metrics are written to
 ## Recorded baseline: `qwen2.5:3b`
 
 Full run on Ollama 0.40.23 (MacBook Pro Mac15,7, Apple Silicon, 18 GB RAM);
-raw per-question answers in [`results/qwen2.5_3b.json`](results/qwen2.5_3b.json):
+GGUF `Q4_K_M`, 3.1B parameters, 32,768 context length, digest
+`357c53fb659c5076de1d65ccb0b397446227b71a42be9d1603d46168015c9e4b`. Raw
+per-question answers, full `ChatResponse` payloads, fixture commits, and
+inference configuration are in
+[`results/qwen2.5_3b.json`](results/qwen2.5_3b.json):
 
 | Metric | Result |
 | --- | --- |
-| Correctness (all expected facts) | **57.1%** (20 / 35); mean fact score 65.7% |
-| Completion rate | **100%** (35 / 35 non-empty, no step-limit exhaustion) |
-| Citation precision / recall | 21.0% / 22.9% (4 dropped citations) |
-| Tool-call validity | 60.6% (many failures are guessed missing paths or wrong argument types) |
-| Latency | mean 13.52 s · median 10.39 s · p95 25.27 s · range 2.28–60.16 s · total 473.0 s |
-| Token usage | 184,952 prompt + 21,231 completion = **206,183 total** (~5,891 / question) |
-| Memory / disk | Model 1,840.5 MiB on disk; Ollama RSS 2,044.4 MiB before → **2,235.7 MiB peak** |
+| Typed correctness (all checks) | **54.3%** (19 / 35); mean fact score 57.1% |
+| Response rate / task completion rate | **100%** (35 / 35 non-empty, no errors) / **54.3%** (19 / 35) |
+| Citation precision / recall (exact commit SHA) | 30.0% / 29.5% (6 dropped citations) |
+| Tool-use coverage / tool validity | **100%** / **62.5%** mean over tool-using turns (51.1% micro) |
+| Latency | mean 13.03 s · median 9.62 s · p95 31.88 s · range 2.28–47.99 s · total 456.1 s |
+| Token usage | 177,605 prompt + 19,914 completion = **197,519 total** (~5,643 / question) |
+| Memory / disk | Model 1,840.5 MiB on disk; sampled Ollama RSS 2,025.2 MiB before → **2,284.9 MiB peak sample** |
 
-| Category | Correctness | Citation recall | Tool validity | Mean latency |
-| --- | --- | --- | --- | --- |
-| `numerical_evidence` | 16.7% | 16.7% | 28.1% | 19.92 s |
-| `historical_revisions` | 66.7% | 16.7% | 38.9% | 12.56 s |
-| `sibling_comparisons` | 33.3% | 16.7% | 69.6% | 18.25 s |
-| `repo_wide_synthesis` | 66.7% | 33.3% | 100% | 10.43 s |
-| `literature_discovery` | 83.3% | 33.3% | 100% | 9.28 s |
-| `missing_evidence` | 80.0% | 20.0% | 20.0% | 10.07 s |
+| Category | Correctness | Task completion | Citation recall | Tool use coverage | Tool validity | Mean latency |
+| --- | --- | --- | --- | --- | --- | --- |
+| `numerical_evidence` | 16.7% | 16.7% | 16.7% | 100% | 29.2% | 11.76 s |
+| `historical_revisions` | 50.0% | 50.0% | 33.3% | 100% | 45.0% | 12.24 s |
+| `sibling_comparisons` | 33.3% | 33.3% | 0.0% | 100% | 57.1% | 22.10 s |
+| `repo_wide_synthesis` | 66.7% | 66.7% | 22.2% | 100% | 100% | 11.18 s |
+| `literature_discovery` | 83.3% | 83.3% | 50.0% | 100% | 100% | 8.05 s |
+| `missing_evidence` | 80.0% | 80.0% | 60.0% | 100% | 40.0% | 12.83 s |
 
-**Takeaways:** `qwen2.5:3b` handles single-file lookups, manifest inspection,
-literature-label lookups, and explicit missing-evidence checks well, but often
-guesses result filenames instead of calling `list_files` first, stops early on
-multi-experiment numerical comparisons, or reports numbers from memory without
-emitting the trailing `sources` block. Larger local tool-calling models can be
-benchmarked with the same command (`--model <tag>`) for comparison.
+**Takeaways:** `qwen2.5:3b` handles single-file lookups, literature-label
+lookups, and explicit missing-evidence checks well, but often guesses result
+filenames instead of calling `list_files` first, stops early on
+multi-experiment numerical comparisons, or confuses sibling citations. With
+the parent branch advanced past the pinned child revision, it still sometimes
+conflates pinned commits with current HEAD. Larger local tool-calling models
+can be benchmarked with the same command (`--model <tag>`) for comparison.
