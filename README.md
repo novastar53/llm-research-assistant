@@ -115,7 +115,8 @@ verified source opens that exact committed file in the historical file view.
 - **Privacy boundary:** redirects are disabled and environment proxies are
   bypassed for loopback inference; provider responses are size-capped and
   error bodies are redacted before display. `POST /api/chat` requires
-  `application/json` and rejects cross-origin / cross-site browser requests.
+  `application/json`, an allowlisted `Host`, and matching same-origin headers
+  in middleware, blocking cross-site and DNS-rebinding request forgery.
 - **Tools:** the model can only call four validated read-only tools —
   `get_graph`, `search_experiments` (keyword search over titles, descriptions,
   and the first 32 KiB of `experiment.md`, `blog.md`, `references.md`),

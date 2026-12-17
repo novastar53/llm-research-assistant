@@ -308,12 +308,21 @@ class ChatToolExecutor:
         self.default_commit = default_commit
         self.used_tool_chars = 0
         self.consulted: dict[tuple[str, str, str], ConsultedFile] = {}
+        self._pending_consulted: dict[tuple[str, str, str], ConsultedFile] = {}
         self.records: list[ToolExecution] = []
         self._titles: dict[str, str] | None = None
 
     @property
     def remaining_tool_chars(self) -> int:
         return max(0, self.max_total_tool_chars - self.used_tool_chars)
+
+    def commit_pending_consultations(self) -> None:
+        """Mark staged reads as consulted once sent in an outgoing request."""
+        for key, record in self._pending_consulted.items():
+            previous = self.consulted.get(key)
+            if previous is None or record.status == "full":
+                self.consulted[key] = record
+        self._pending_consulted.clear()
 
     def _title_for(self, experiment_id: str) -> str:
         if self._titles is None:
@@ -414,17 +423,17 @@ class ChatToolExecutor:
             and execution.payload.get("content")
         ):
             payload = execution.payload
-            full = payload["start_line"] == 1 and payload["end_line"] >= payload["total_lines"]
+            full = bool(payload.get("complete"))
             detail = (
                 "entire file"
                 if full
                 else (
                     f"lines {payload['start_line']}-{payload['end_line']} of "
-                    f"{payload['total_lines']}"
-                    + (" (budget-truncated)" if payload.get("budget_truncated") else "")
+                    f"{payload['total_lines']} "
+                    f"({'budget-truncated' if payload.get('budget_truncated') else 'line range'})"
                 )
             )
-            self.consulted[(execution.experiment_id, execution.commit, execution.path)] = (
+            self._pending_consulted[(execution.experiment_id, execution.commit, execution.path)] = (
                 ConsultedFile(
                     experiment_id=execution.experiment_id,
                     commit=execution.commit,
@@ -448,10 +457,10 @@ class ChatToolExecutor:
                 return _withheld_payload(remaining)
             content = payload["content"][:keep]
             payload["content"] = content
+            payload["complete"] = False
             payload["truncated"] = True
             payload["budget_truncated"] = True
-            lines = content.splitlines(keepends=True)
-            payload["end_line"] = payload["start_line"] - 1 + len(lines)
+            payload["end_line"] = payload["start_line"] - 1 + len(content.splitlines())
             return payload
         for list_key in ("nodes", "hits", "files"):
             if list_key in payload and isinstance(payload[list_key], list):
@@ -628,11 +637,12 @@ class ChatToolExecutor:
             )
         page = "".join(lines[start_idx : start_idx + args.max_lines])
         budget = min(self.max_tool_chars, self.remaining_tool_chars)
-        truncated = len(page) > budget or start_idx + args.max_lines < total_lines
         selected = page[:budget]
-        end_line = start_idx + selected.count("\n") if selected else start_idx
-        if selected and not selected.endswith("\n") and end_line < total_lines:
-            end_line += 1
+        complete_page = len(selected) == len(page)
+        complete_file = (
+            complete_page and start_idx == 0 and start_idx + args.max_lines >= total_lines
+        )
+        end_line = start_idx + len(selected.splitlines())
         title = self._title_for(args.experiment_id)
         return ToolExecution(
             call_id=call_id,
@@ -649,8 +659,9 @@ class ChatToolExecutor:
                 "start_line": args.start_line,
                 "end_line": end_line,
                 "total_lines": total_lines,
-                "truncated": truncated,
-                "budget_truncated": len(selected) < len(page),
+                "complete": complete_file,
+                "truncated": not complete_file,
+                "budget_truncated": not complete_page,
                 "untrusted_repository_data": True,
                 "content": selected,
             },

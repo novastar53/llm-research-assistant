@@ -273,8 +273,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             from .api import create_app
 
             chat_config = _chat_config_from_args(args)
+            allowed = frozenset({"127.0.0.1", "localhost", "::1", args.host.lower()})
             app = create_app(
-                args.repo, chat_config=chat_config
+                args.repo, chat_config=chat_config, allowed_hosts=allowed
             )  # raises early on an invalid repository
             uvicorn.run(app, host=args.host, port=args.port)
         else:  # pragma: no cover - argparse enforces the command set

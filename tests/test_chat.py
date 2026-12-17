@@ -1077,3 +1077,133 @@ def test_provider_timeout_raises_chat_timeout(monkeypatch: pytest.MonkeyPatch) -
     )
     with pytest.raises(ChatTimeoutError):
         provider.complete([{"role": "user", "content": "hi"}])
+
+
+def test_outgoing_budget_includes_tool_schemas_and_final_synthesis(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    big = advance_branch(path, "experiments/double-q", "big.txt", "abcdefghij" * 700)
+    assert big
+    repo = ResearchRepository(path)
+    provider = FakeProvider(
+        [
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call("read_file", {"experiment_id": "double-q", "path": "big.txt"}, "b1"),
+                    tool_call("read_file", {"experiment_id": "double-q", "path": "big.txt"}, "b2"),
+                ],
+            ),
+            ProviderReply(content=None, tool_calls=[tool_call("get_graph", {}, "g2")]),
+            ProviderReply(content="Final bounded synthesis."),
+        ]
+    )
+    limit = 8000
+    result = run_chat(
+        repo,
+        ChatConfig(model="fake", max_steps=2, max_context_chars=limit, max_total_tool_chars=20_000),
+        ChatRequest(messages=[{"role": "user", "content": "read big"}]),
+        provider=provider,
+    )
+    assert result.incomplete is True
+    assert len(provider.calls) == 3
+    for call in provider.calls:
+        cost = sum(
+            len(m.get("content") or "") + len(json.dumps(m.get("tool_calls") or ""))
+            for m in call["messages"]
+        ) + (len(json.dumps(call["tools"])) if call["tools"] else 0)
+        assert cost <= limit, cost
+    # Final synthesis call drops tool schemas and still fits within the limit.
+    assert provider.calls[2]["tools"] is None
+
+
+def test_unterminated_last_line_truncation_is_partial(chat_repo: tuple[Path, str, str]) -> None:
+    path, _, _ = chat_repo
+    advance_branch(path, "experiments/double-q", "tail.txt", "alpha\nbeta\n" + "gamma-tail-" * 20)
+    repo = ResearchRepository(path)
+    provider = FakeProvider(
+        [
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call("read_file", {"experiment_id": "double-q", "path": "tail.txt"})
+                ],
+            ),
+            ProviderReply(content="Cut inside the final line."),
+        ]
+    )
+    result = run_chat(
+        repo,
+        ChatConfig(model="fake", max_tool_chars=200),
+        ChatRequest(messages=[{"role": "user", "content": "tail?"}]),
+        provider=provider,
+    )
+    # end_line reaches the last line (3), but the line itself was cut mid-line.
+    assert [(s.path, s.status, s.truncated) for s in result.sources] == [
+        ("tail.txt", "partial", True)
+    ]
+
+    executor = ChatToolExecutor(repo, max_tool_chars=200)
+    execution = executor.execute(
+        "read_file", '{"experiment_id": "double-q", "path": "tail.txt"}', "1"
+    )
+    assert execution.payload["end_line"] == execution.payload["total_lines"] == 3
+    assert execution.payload["complete"] is False
+    assert executor.consulted == {}
+    executor.commit_pending_consultations()
+    assert next(iter(executor.consulted.values())).status == "partial"
+
+
+def test_consulted_only_committed_when_sent_in_provider_request(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    repo = ResearchRepository(path)
+    executor = ChatToolExecutor(repo)
+    executor.execute("read_file", '{"experiment_id": "double-q", "path": "experiment.md"}', "1")
+    assert executor.consulted == {}
+    executor.commit_pending_consultations()
+    assert len(executor.consulted) == 1
+
+    cancel = threading.Event()
+
+    def cancel_after_tool(step: int, messages: list[dict[str, Any]]) -> ProviderReply:
+        cancel.set()
+        return ProviderReply(
+            content=None,
+            tool_calls=[
+                tool_call("read_file", {"experiment_id": "double-q", "path": "experiment.md"})
+            ],
+        )
+
+    with pytest.raises(ChatCancelledError):
+        run_chat(
+            repo,
+            ChatConfig(model="fake"),
+            ChatRequest(messages=[{"role": "user", "content": "read"}]),
+            provider=FakeProvider(cancel_after_tool),
+            cancel_event=cancel,
+        )
+
+
+def test_chat_endpoint_enforces_allowed_hosts_against_dns_rebinding(repo: Path) -> None:
+    add_experiment(repo, "baseline")
+    provider = FakeProvider(lambda step, messages: ProviderReply(content="ok"))
+    client = TestClient(
+        create_app(repo, chat_config=ChatConfig(model="fake"), chat_provider=provider)
+    )
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+    rebinding = client.post(
+        "/api/chat",
+        json=body,
+        headers={"Host": "evil.example:8000", "Origin": "http://evil.example:8000"},
+    )
+    assert rebinding.status_code == 403
+    assert len(provider.calls) == 0
+
+    for origin in ("http://localhost:5173", "http://127.0.0.1:8000"):
+        response = client.post(
+            "/api/chat", json=body, headers={"Host": origin.split("//")[1], "Origin": origin}
+        )
+        assert response.status_code == 200

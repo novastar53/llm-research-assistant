@@ -450,7 +450,6 @@ def run_chat(
         MAX_TOTAL_TIMEOUT_SECONDS, config.timeout_seconds * (config.max_steps + 1)
     )
     usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    message_chars = sum(_message_cost(message) for message in messages)
     steps = 0
     warnings: list[str] = []
     reply = None
@@ -462,12 +461,17 @@ def run_chat(
         if remaining_seconds <= 0:
             raise ChatTimeoutError("chat turn exceeded its overall time budget")
         steps = step
-        allow_tools = (
-            step < config.max_steps
-            and message_chars + executor.used_tool_chars < config.max_context_chars - 2048
-        )
-        if not allow_tools and step < config.max_steps:
+        allow_tools = step < config.max_steps
+        if allow_tools and not _enforce_request_budget(
+            messages, TOOL_SCHEMAS, config.max_context_chars
+        ):
+            allow_tools = False
             warnings.append("context budget reached; requesting a tool-free summary")
+        if not _enforce_request_budget(
+            messages, None if not allow_tools else TOOL_SCHEMAS, config.max_context_chars
+        ):
+            raise ChatError("system and explorer context exceed the configured context budget")
+        executor.commit_pending_consultations()
         reply = active_provider.complete(
             messages,
             TOOL_SCHEMAS if allow_tools else None,
@@ -497,7 +501,6 @@ def run_chat(
         # Every assistant tool_call_id must be paired with a tool response
         # before any subsequent message, even when tools are no longer allowed.
         messages.append(reply.raw_message)
-        message_chars += _message_cost(reply.raw_message)
         if not allow_tools:
             for skipped in reply.tool_calls:
                 messages.append(_skipped_call_message(skipped, "step_limit_reached"))
@@ -512,13 +515,9 @@ def run_chat(
             if cancel.is_set():
                 raise ChatCancelledError("chat request was cancelled")
             execution = executor.execute(call.name, call.arguments, call.id)
-            tool_message = execution.message()
-            messages.append(tool_message)
-            message_chars += _message_cost(tool_message)
+            messages.append(execution.message())
         for skipped in reply.tool_calls[MAX_CALLS_PER_STEP:]:
-            skipped_message = _skipped_call_message(skipped, "step_call_cap_exceeded")
-            messages.append(skipped_message)
-            message_chars += _message_cost(skipped_message)
+            messages.append(_skipped_call_message(skipped, "step_call_cap_exceeded"))
 
     # Budget exhausted while the model still wanted tools: ask once for a
     # tool-free summary with the remaining deadline, marked incomplete.
@@ -535,6 +534,9 @@ def run_chat(
                 ),
             }
         )
+        if not _enforce_request_budget(messages, None, config.max_context_chars):
+            raise ChatError("final synthesis request exceeds the configured context budget")
+        executor.commit_pending_consultations()
         final_reply = active_provider.complete(
             messages, None, tool_choice="none", timeout=remaining_seconds, cancel_event=cancel
         )
@@ -563,6 +565,38 @@ def run_chat(
         warnings=warnings or [f"tool step limit ({config.max_steps}) reached"],
         usage=ChatUsage(**usage_totals, reported=bool(usage_totals["total_tokens"])),
     )
+
+
+def _outgoing_context_chars(
+    messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+) -> int:
+    total = sum(_message_cost(message) for message in messages)
+    if tools is not None:
+        total += len(json.dumps(tools, ensure_ascii=False))
+    return total
+
+
+def _enforce_request_budget(
+    messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, max_chars: int
+) -> bool:
+    """Trim an outgoing request to fit *max_chars* without breaking tool pairing.
+
+    Oldest tool outputs are replaced first with a tiny withheld marker (keeping
+    every tool_call_id paired), then oldest history turns are dropped.
+    """
+    if _outgoing_context_chars(messages, tools) <= max_chars:
+        return True
+    for message in messages:
+        if message.get("role") == "tool" and len(message.get("content", "")) > 64:
+            message["content"] = '{"error":"context_budget_exceeded","withheld":true}'
+            if _outgoing_context_chars(messages, tools) <= max_chars:
+                return True
+    while len(messages) > 2 and _outgoing_context_chars(messages, tools) > max_chars:
+        if messages[0].get("role") == "system":
+            del messages[1]
+        else:
+            del messages[0]
+    return _outgoing_context_chars(messages, tools) <= max_chars
 
 
 def _message_cost(message: dict[str, Any]) -> int:

@@ -67,8 +67,11 @@ def _error_body(code: str, message: str) -> dict[str, dict[str, str]]:
     return {"error": {"code": code, "message": message}}
 
 
-def _chat_request_guard(request: Request) -> JSONResponse | None:
-    """Block cross-site/simple-request forgery of local inference POSTs.
+DEFAULT_ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "testserver"})
+
+
+def _chat_request_guard(request: Request, allowed_hosts: frozenset[str]) -> JSONResponse | None:
+    """Block cross-site, simple-request, and DNS-rebinding chat POSTs.
 
     Runs in middleware before FastAPI parses the request body, because a
     CORS-safelisted ``text/plain`` POST would otherwise be parsed as JSON.
@@ -79,15 +82,20 @@ def _chat_request_guard(request: Request) -> JSONResponse | None:
             _error_body("unsupported_content", "chat requires Content-Type: application/json"),
             status_code=415,
         )
+    host_name = (urlsplit(f"//{request.headers.get('host', '')}").hostname or "").lower()
+    if host_name not in allowed_hosts:
+        return JSONResponse(
+            _error_body("forbidden", f"host {host_name!r} is not allowed for chat requests"),
+            status_code=403,
+        )
     if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
         return JSONResponse(
             _error_body("forbidden", "cross-site chat requests are not allowed"), status_code=403
         )
     origin = request.headers.get("origin")
     if origin:
-        origin_host = urlsplit(origin).netloc.lower()
-        host = request.headers.get("host", "").lower()
-        if not origin_host or origin_host != host:
+        origin_name = (urlsplit(origin).hostname or "").lower()
+        if origin_name not in allowed_hosts or origin_name != host_name:
             return JSONResponse(
                 _error_body("forbidden", "cross-origin chat requests are not allowed"),
                 status_code=403,
@@ -101,6 +109,7 @@ def create_app(
     static_dir: str | Path | None = None,
     chat_config: ChatConfig | None = None,
     chat_provider: ChatProvider | None = None,
+    allowed_hosts: frozenset[str] | set[str] | None = None,
 ) -> FastAPI:
     """Build the app around one research repository.
 
@@ -117,12 +126,17 @@ def create_app(
     app = FastAPI(title="LLM Scientist Explorer")
     app.state.repo = repo
     app.state.chat_config = chat_config
+    hosts = (
+        DEFAULT_ALLOWED_HOSTS
+        if allowed_hosts is None
+        else frozenset(host.lower() for host in allowed_hosts)
+    )
     dist = Path(static_dir) if static_dir is not None else _default_static_dir()
 
     @app.middleware("http")
     async def explorer_guard(request: Request, call_next: Any) -> Any:
         if request.method == "POST" and request.url.path == "/api/chat":
-            rejected = _chat_request_guard(request)
+            rejected = _chat_request_guard(request, hosts)
             if rejected is not None:
                 rejected.headers["Cache-Control"] = "no-store"
                 return rejected

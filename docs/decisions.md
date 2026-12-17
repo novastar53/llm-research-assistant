@@ -165,7 +165,12 @@ agent framework, vector database, or Git mutations in Phase 1.
   `/api/chat` enforces `application/json` plus same-origin checks in
   middleware before body parsing. One cumulative budget covers history,
   graph/search/listing outputs, file reads, and assistant tool-call messages,
-  and every provider call receives the remaining overall deadline.
+  and every provider call receives the remaining overall deadline. Every
+  outgoing request (including the final synthesis call) is measured directly
+  — messages plus tool schemas — and trimmed without breaking tool pairing.
+  Consultations are staged until an outgoing request actually includes them,
+  and completeness uses exact character coverage so cuts inside an
+  unterminated final line are marked partial.
 - **Deferred read-only rex listing.** `rex inspect` can block on network
   calls to workers; Phase 1 keeps chat turns Git-local so cancellation and
   timeouts stay predictable.
