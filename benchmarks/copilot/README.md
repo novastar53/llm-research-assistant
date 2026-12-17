@@ -10,7 +10,11 @@ behavior is hardcoded in `src/scientist/`.
 1. `fixture.py` builds a deterministic disposable diamond Git repository in a
    temporary directory (`baseline` -> `double-q`, `gaussian` -> `joint-study`)
    with known returns, overestimation biases, pinned parent commits, and
-   arXiv bibliography entries. Nothing is written to any real repository.
+   arXiv bibliography entries. After `double-q` and `gaussian` are created
+   (pinning `baseline` at 182.4 return / 0.41 bias), `experiments/baseline` is
+   advanced with a revised 5-seed sweep (190.0 return / 5.8 std / 0.38 bias) so
+   historical-revision questions distinguish pinned evidence from current HEAD.
+   Nothing is written to any real repository.
 2. `run_eval.py` runs the 35 questions in `questions.json` through
    `scientist.chat.run_chat` against the configured OpenAI-compatible local
    endpoint (default: Ollama `http://127.0.0.1:11434/v1`).
@@ -18,7 +22,7 @@ behavior is hardcoded in `src/scientist/`.
 | Category | Questions | Focus |
 | --- | --- | --- |
 | `numerical_evidence` | 6 | Returns, biases, deltas read from journals and `results/summary.json` |
-| `historical_revisions` | 6 | Manifest-only initial commits, pinned parent commits vs. HEAD, merge lineage |
+| `historical_revisions` | 6 | Manifest-only initial commits, pinned parent commits vs. advanced HEAD, merge lineage |
 | `sibling_comparisons` | 6 | Comparing `double-q` and `gaussian` from shared parent `baseline` |
 | `repo_wide_synthesis` | 6 | Cross-branch progression, frontier nodes, open follow-ups, scope limits |
 | `literature_discovery` | 6 | Finding arXiv IDs, authors, years, reference labels, and read-vs-cited limits |
@@ -26,18 +30,33 @@ behavior is hardcoded in `src/scientist/`.
 
 ## Metrics
 
-- **Correctness:** fraction of questions containing every expected ground-truth
-  fact (plus mean fact-level recall).
-- **Completion rate:** fraction of turns finishing with a non-empty answer and
-  `incomplete == false` (no step-budget exhaustion or errors).
-- **Citation accuracy:** mean precision and recall of verified `(experiment_id,
-  path)` sources against the expected evidence, plus dropped-citation counts.
-- **Tool-call validity:** fraction of tool calls accepted by schema and path
-  validation (`ok == true`).
+- **Typed correctness:** each question defines deterministic `numeric` (digit
+  boundaries, rejecting substring false positives such as `14.7` or `214.75`),
+  `text` (case-insensitive word boundaries), or `regex` checks. A question is
+  `correct` only when every typed check passes.
+- **Response rate vs. task completion:** `response_rate` measures non-empty
+  answers without transport/API errors; `task_completion_rate` additionally
+  requires `incomplete == false` and all typed checks passing.
+- **Citation accuracy:** mean precision and recall of verified
+  `(experiment_id, commit, path)` citations using the **exact 40-character
+  commit SHA** on both expected and observed sources, plus dropped-citation
+  counts. Questions answerable from `get_graph` or file listings also declare
+  `expected_tools` so graph/manifest and missing-file checks are not unfairly
+  penalized for skipping a redundant file read.
+- **Tool-call validity and coverage:** `tool_validity` (fraction of calls with
+  `ok == true`) is reported as `null` (undefined) for questions with no tool
+  calls and averaged only over tool-using questions, alongside
+  `tool_use_coverage` and micro-averaged `tool_call_micro_validity`.
 - **Latency:** per-question wall time (mean, median, p95, min, max, total).
 - **Token usage:** prompt, completion, and total tokens reported by the provider.
-- **Memory:** resident set size (MiB) of local `ollama` processes before and at
-  peak during the run, plus model disk footprint from Ollama's `/api/show`.
+- **Sampled memory:** resident set size (MiB) of local `ollama` processes
+  sampled before and after each question (not continuous; brief inter-question
+  peaks may be missed), plus model disk footprint, digest, quantization, and
+  parameter details from Ollama's `/api/tags` and `/api/show`.
+- **Reproducibility:** the report records model digest, quantization,
+  context length, Ollama version, inference parameters (`temperature`,
+  `max_output_tokens`, `max_steps`, timeouts, context budgets), and the full
+  raw `ChatResponse` per question.
 
 ## Usage
 

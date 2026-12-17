@@ -1,11 +1,13 @@
 """Deterministic disposable diamond repository for copilot evaluation.
 
 Ground truth:
-- baseline (vanilla DQN): return 182.4 +/- 6.1, overestimation bias 0.41
+- baseline (vanilla DQN):
   - initial commit has only experiment.json (no experiment.md or results/)
-- double-q (Double DQN, pins baseline HEAD): return 214.7, bias 0.18
+  - pinned commit (pinned by double-q and gaussian): return 182.4 +/- 6.1, bias 0.41
+  - current HEAD (advanced after children were created): return 190.0 +/- 5.8, bias 0.38
+- double-q (Double DQN, pins baseline at 182.4/0.41): return 214.7, bias 0.18
   - open follow-up: combine with Gaussian noise
-- gaussian (Gaussian noise, pins baseline HEAD): return 198.2, bias 0.35
+- gaussian (Gaussian noise, pins baseline at 182.4/0.41): return 198.2, bias 0.35
   - open follow-up: combine with Double DQN
 - joint-study (merges double-q + gaussian, base double-q): return 241.9, bias 0.12
 - arXiv:1509.06461v3 (Double DQN) cited by baseline and double-q; joint-study
@@ -167,8 +169,35 @@ def build_fixture(root: Path) -> FixtureInfo:
     )
     _git(repo, "checkout", "--quiet", "main")
 
+    # Advance the parent branch after both children pinned it, so historical
+    # revision questions can distinguish pinned evidence from current HEAD.
+    _git(repo, "checkout", "--quiet", "experiments/baseline")
+    baseline_pinned = _git(repo, "rev-parse", "HEAD")
+    _write_and_commit(
+        repo,
+        {
+            "results/summary.json": (
+                '{"mean_return": 190.0, "std_return": 5.8, "overestimation_bias": 0.38, '
+                '"seeds": 5}\n'
+            ),
+            "experiment.md": (
+                "# 1. Motivation\nDQN overestimates Q-values.\n"
+                "# 5. Results\nMean return 182.4 +/- 6.1; overestimation bias 0.41.\n"
+                "## Revised 5-seed sweep (HEAD)\n"
+                "Mean return 190.0 +/- 5.8; overestimation bias 0.38 across 5 seeds. "
+                "Children created earlier pin the prior 182.4 / 0.41 commit.\n"
+                "# 7. Conclusion\nBaseline established at 182.4 (190.0 in revised sweep).\n"
+                "# 9. Follow-up experiments\nTest Double DQN and Gaussian noise separately.\n"
+            ),
+            "blog.md": "# Blog\nVanilla DQN reaches 182.4 (190.0 in the revised 5-seed sweep).\n",
+        },
+        "baseline revised 5-seed sweep",
+    )
+    _git(repo, "checkout", "--quiet", "main")
+
     graph = scientist.get_graph()
     commits = {node.manifest.id + "_head": node.commit for node in graph.nodes}
     commits["baseline_initial"] = initial_baseline
+    commits["baseline_pinned"] = baseline_pinned
     (root / "fixture.json").write_text(json.dumps(commits, indent=2) + "\n", encoding="utf-8")
     return FixtureInfo(repo_path=repo, commits=commits)

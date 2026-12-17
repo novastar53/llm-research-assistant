@@ -2,9 +2,10 @@
 """Reusable local-model evaluation suite for the Phase 1 read-only copilot.
 
 Builds a deterministic disposable diamond repository, runs 35 questions
-spanning six categories through ``run_chat``, and scores correctness,
-completion rate, citation accuracy, tool-call validity, latency, token usage,
-and Ollama process memory. No benchmark-specific logic lives in the app.
+spanning six categories through ``run_chat``, and scores typed correctness
+checks, task completion vs. response rate, commit-qualified citation accuracy,
+tool-call validity and coverage, latency, token usage, and sampled Ollama
+process memory. No benchmark-specific logic lives in the app.
 
 Usage:
     uv run python benchmarks/copilot/run_eval.py --model qwen2.5:3b
@@ -15,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import re
 import statistics
 import subprocess
 import tempfile
@@ -31,9 +33,14 @@ from scientist.repository import ResearchRepository
 
 HERE = Path(__file__).resolve().parent
 
+RSS_SAMPLING_NOTE = (
+    "Sampled via ps//proc before and after each question (not continuous); "
+    "short-lived peaks between samples may be missed."
+)
 
-def _ollama_rss_mb() -> float | None:
-    """Best-effort resident memory (MiB) of local Ollama processes."""
+
+def _sample_ollama_rss_mb() -> float | None:
+    """Best-effort sampled resident memory (MiB) of local Ollama processes."""
     try:
         if platform.system() == "Linux":
             total = 0
@@ -60,60 +67,131 @@ def _ollama_rss_mb() -> float | None:
         return None
 
 
-def _model_disk_mb(endpoint: str, model: str) -> float | None:
-    """Query Ollama's native /api/tags endpoint for the model's disk size."""
+def _ollama_api(endpoint: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     base = endpoint.rstrip("/")
     if base.endswith("/v1"):
         base = base[:-3]
-    try:
-        with urllib.request.urlopen(f"{base}/api/tags", timeout=5) as resp:
-            data = json.load(resp)
-        for entry in data.get("models", []):
-            if entry.get("name") == model or entry.get("model") == model:
-                size = entry.get("size")
-                return round(size / (1024 * 1024), 1) if isinstance(size, int) else None
-        return None
-    except (OSError, ValueError, urllib.error.URLError):
-        return None
-
-
-def _score_item(item: dict[str, Any], response: Any) -> dict[str, Any]:
-    answer = response.answer.lower()
-    facts = item["expected_facts"]
-    matched = [fact for fact in facts if fact.lower() in answer]
-    fact_score = len(matched) / len(facts) if facts else 1.0
-
-    expected = {(s["experiment_id"], s["path"]) for s in item["expected_sources"]}
-    cited = {(s.experiment_id, s.path) for s in response.sources}
-    citation_precision = (
-        len(cited & expected) / len(cited) if cited else (1.0 if not expected else 0.0)
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}{path}",
+        data=data,
+        headers={"Content-Type": "application/json"} if data is not None else {},
+        method="POST" if data is not None else "GET",
     )
-    citation_recall = len(cited & expected) / len(expected) if expected else 1.0
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            decoded = json.load(resp)
+            return decoded if isinstance(decoded, dict) else {}
+    except (OSError, ValueError, urllib.error.URLError):
+        return {}
+
+
+def _model_metadata(endpoint: str, model: str) -> dict[str, Any]:
+    """Collect model digest, quantization, and parameter details from Ollama."""
+    tags = _ollama_api(endpoint, "/api/tags").get("models", [])
+    entry = next((m for m in tags if m.get("name") == model or m.get("model") == model), {})
+    show = _ollama_api(endpoint, "/api/show", {"name": model})
+    details = show.get("details") or entry.get("details") or {}
+    info = show.get("model_info") or {}
+    size = entry.get("size")
+    return {
+        "digest": entry.get("digest"),
+        "size_disk_mb": round(size / (1024 * 1024), 1) if isinstance(size, int) else None,
+        "format": details.get("format"),
+        "family": details.get("family"),
+        "parameter_size": details.get("parameter_size"),
+        "quantization": details.get("quantization_level"),
+        "context_length": details.get("context_length")
+        or info.get("qwen2.context_length")
+        or info.get(f"{details.get('family', '')}.context_length"),
+        "capabilities": show.get("capabilities") or entry.get("capabilities"),
+    }
+
+
+def _check_answer(check: dict[str, Any], answer: str) -> bool:
+    """Evaluate one typed deterministic check against the model's answer."""
+    kind = check["type"]
+    value = check["value"]
+    if kind == "numeric":
+        # Reject 14.7, 214.75, or 214.7.1 while allowing sentence-ending periods.
+        pattern = rf"(?<!\d){re.escape(str(value))}(?!\d|\.\d)"
+        return re.search(pattern, answer) is not None
+    if kind == "text":
+        pattern = rf"(?<!\w){re.escape(str(value))}(?!\w)"
+        return re.search(pattern, answer, flags=re.IGNORECASE) is not None
+    if kind == "regex":
+        return re.search(str(value), answer) is not None
+    raise ValueError(f"unknown check type: {kind!r}")
+
+
+def _resolve_source(source: dict[str, Any], commits: dict[str, str]) -> tuple[str, str, str]:
+    commit_key = source["commit"]
+    exp_id = source["experiment_id"]
+    commit = commits[f"{exp_id}_head"] if commit_key == "head" else commits[commit_key]
+    return (exp_id, commit, source["path"])
+
+
+def _score_item(
+    item: dict[str, Any], response: Any, commits: dict[str, str] | None = None
+) -> dict[str, Any]:
+    commits = commits or {}
+    answer = response.answer
+    responded = bool(answer.strip())
+    checks = item.get("checks") or [
+        {"type": "text", "value": fact} for fact in item.get("expected_facts", [])
+    ]
+    check_results = [_check_answer(check, answer) for check in checks]
+    correct = responded and all(check_results)
+    fact_score = sum(check_results) / len(checks) if checks else 1.0
+
+    # Citation identities include the exact 40-character commit SHA.
+    required_groups: list[set[tuple[str, str, str]]] = []
+    for source in item.get("expected_sources", []):
+        alternatives = source.get("any_of", [source])
+        required_groups.append({_resolve_source(s, commits) for s in alternatives})
+    acceptable = set().union(*required_groups) if required_groups else set()
+    cited = {(s.experiment_id, s.commit, s.path) for s in response.sources}
+    matched_groups = sum(1 for group in required_groups if cited & group)
+    citation_precision = (
+        len(cited & acceptable) / len(cited) if cited else (1.0 if not acceptable else 0.0)
+    )
+    citation_recall = matched_groups / len(required_groups) if required_groups else 1.0
 
     calls = response.tool_calls
     valid_calls = sum(1 for call in calls if call.ok)
-    tool_validity = valid_calls / len(calls) if calls else 1.0
+    # Undefined when no tools were called; reported alongside tool-use coverage.
+    tool_validity = round(valid_calls / len(calls), 3) if calls else None
+    tool_groups = item.get("expected_tools") or []
+    tool_evidence_met = all(any(c.ok and c.name in group for c in calls) for group in tool_groups)
 
     return {
         "id": item["id"],
         "category": item["category"],
-        "correct": fact_score == 1.0,
+        "responded": responded,
+        "correct": correct,
+        "task_completed": responded and not response.incomplete and correct,
         "fact_score": round(fact_score, 3),
-        "matched_facts": matched,
-        "missing_facts": [f for f in facts if f not in matched],
-        "completed": not response.incomplete and bool(response.answer.strip()),
+        "check_results": check_results,
+        "matched_facts": [c["value"] for c, ok in zip(checks, check_results, strict=True) if ok],
+        "missing_facts": [
+            c["value"] for c, ok in zip(checks, check_results, strict=True) if not ok
+        ],
         "incomplete": response.incomplete,
         "steps": response.steps,
         "citation_precision": round(citation_precision, 3),
         "citation_recall": round(citation_recall, 3),
-        "cited_sources": sorted([f"{e}:{p}" for e, p in cited]),
+        "cited_sources": sorted([f"{e}@{sha}:{p}" for e, sha, p in cited]),
         "dropped_citations": len(response.dropped_sources),
+        "used_tools": bool(calls),
         "tool_calls": len(calls),
-        "tool_validity": round(tool_validity, 3),
+        "valid_tool_calls": valid_calls,
+        "tool_validity": tool_validity,
+        "tool_evidence_met": tool_evidence_met,
         "failed_tools": [c.name for c in calls if not c.ok],
         "usage": response.usage.model_dump() if response.usage else None,
         "warnings": response.warnings,
-        "answer": response.answer,
+        "answer": answer,
+        "raw_response": response.model_dump(mode="json"),
     }
 
 
@@ -121,15 +199,23 @@ def _summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     latencies = sorted(r["latency_s"] for r in results)
     p95_index = min(len(latencies) - 1, max(0, int(len(latencies) * 0.95) - 1))
     usages = [r["usage"] for r in results if r["usage"] and r["usage"]["reported"]]
+    defined_validity = [r["tool_validity"] for r in results if r["tool_validity"] is not None]
+    total_calls = sum(r["tool_calls"] for r in results)
+    total_valid_calls = sum(r["valid_tool_calls"] for r in results)
+
     by_category: dict[str, dict[str, Any]] = {}
     for category in sorted({r["category"] for r in results}):
         subset = [r for r in results if r["category"] == category]
+        cat_validity = [r["tool_validity"] for r in subset if r["tool_validity"] is not None]
         by_category[category] = {
             "n": len(subset),
             "correctness": round(sum(r["correct"] for r in subset) / len(subset), 3),
-            "completion_rate": round(sum(r["completed"] for r in subset) / len(subset), 3),
+            "task_completion_rate": round(
+                sum(r["task_completed"] for r in subset) / len(subset), 3
+            ),
             "citation_recall": round(sum(r["citation_recall"] for r in subset) / len(subset), 3),
-            "tool_validity": round(sum(r["tool_validity"] for r in subset) / len(subset), 3),
+            "tool_use_coverage": round(sum(r["used_tools"] for r in subset) / len(subset), 3),
+            "tool_validity": (round(statistics.mean(cat_validity), 3) if cat_validity else None),
             "mean_latency_s": round(statistics.mean(r["latency_s"] for r in subset), 2),
         }
     n = len(results)
@@ -137,10 +223,18 @@ def _summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
         "n": n,
         "correctness": round(sum(r["correct"] for r in results) / n, 3),
         "mean_fact_score": round(statistics.mean(r["fact_score"] for r in results), 3),
-        "completion_rate": round(sum(r["completed"] for r in results) / n, 3),
+        "response_rate": round(sum(r["responded"] for r in results) / n, 3),
+        "task_completion_rate": round(sum(r["task_completed"] for r in results) / n, 3),
         "citation_precision": round(statistics.mean(r["citation_precision"] for r in results), 3),
         "citation_recall": round(statistics.mean(r["citation_recall"] for r in results), 3),
-        "tool_validity": round(statistics.mean(r["tool_validity"] for r in results), 3),
+        "tool_use_coverage": round(sum(r["used_tools"] for r in results) / n, 3),
+        "tool_validity": (
+            round(statistics.mean(defined_validity), 3) if defined_validity else None
+        ),
+        "tool_call_micro_validity": (
+            round(total_valid_calls / total_calls, 3) if total_calls else None
+        ),
+        "tool_evidence_met_rate": round(sum(r["tool_evidence_met"] for r in results) / n, 3),
         "dropped_citations": sum(r["dropped_citations"] for r in results),
         "latency_s": {
             "mean": round(statistics.mean(latencies), 2),
@@ -183,7 +277,7 @@ def main() -> int:
         config.base_url, config.model, timeout_seconds=config.timeout_seconds
     )
 
-    rss_before = _ollama_rss_mb()
+    rss_before = _sample_ollama_rss_mb()
     peak_rss = rss_before or 0.0
     results: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="copilot-eval-") as tmp:
@@ -203,25 +297,30 @@ def main() -> int:
             start = time.monotonic()
             try:
                 response = run_chat(repo, config, request, provider=provider)
-                scored = _score_item(item, response)
+                scored = _score_item(item, response, fixture.commits)
             except Exception as exc:  # keep the suite running on a failed item
                 scored = {
                     "id": item["id"],
                     "category": item["category"],
+                    "responded": False,
                     "correct": False,
+                    "task_completed": False,
                     "fact_score": 0.0,
-                    "completed": False,
                     "citation_precision": 0.0,
                     "citation_recall": 0.0,
+                    "used_tools": False,
                     "tool_calls": 0,
-                    "tool_validity": 0.0,
+                    "valid_tool_calls": 0,
+                    "tool_validity": None,
+                    "tool_evidence_met": False,
                     "dropped_citations": 0,
                     "usage": None,
                     "error": f"{type(exc).__name__}: {exc}",
                     "answer": "",
+                    "raw_response": None,
                 }
             scored["latency_s"] = round(time.monotonic() - start, 2)
-            rss = _ollama_rss_mb()
+            rss = _sample_ollama_rss_mb()
             if rss is not None:
                 peak_rss = max(peak_rss, rss)
             scored["ollama_rss_mb"] = rss
@@ -240,9 +339,23 @@ def main() -> int:
         "ollama_version": subprocess.run(
             ["ollama", "--version"], capture_output=True, text=True, check=False
         ).stdout.strip(),
-        "model_disk_mb": _model_disk_mb(args.endpoint, args.model),
-        "ollama_rss_mb": {"before": rss_before, "peak": peak_rss or None},
+        "model_metadata": _model_metadata(args.endpoint, args.model),
+        "inference_config": {
+            "temperature": config.temperature,
+            "max_output_tokens": config.max_output_tokens,
+            "max_steps": config.max_steps,
+            "timeout_seconds": config.timeout_seconds,
+            "max_context_chars": config.max_context_chars,
+            "max_tool_chars": config.max_tool_chars,
+            "max_total_tool_chars": config.max_total_tool_chars,
+        },
+        "sampled_ollama_rss_mb": {
+            "note": RSS_SAMPLING_NOTE,
+            "before": rss_before,
+            "peak_sampled": peak_rss or None,
+        },
         "summary": summary,
+        "fixture_commits": fixture.commits,
         "results": results,
     }
     output = (

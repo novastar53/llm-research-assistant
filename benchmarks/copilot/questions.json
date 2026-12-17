@@ -6,16 +6,31 @@
     "experiment_id": "double-q",
     "revision": "head",
     "expected_facts": ["214.7", "0.18"],
-    "expected_sources": [{"experiment_id": "double-q", "path": "results/summary.json"}]
+    "checks": [
+      {"type": "numeric", "value": 214.7},
+      {"type": "numeric", "value": 0.18}
+    ],
+    "expected_sources": [{"experiment_id": "double-q", "commit": "head", "path": "results/summary.json"}]
   },
   {
     "id": "num-02",
     "category": "numerical_evidence",
-    "question": "What is the baseline mean return and its standard deviation according to the baseline journal?",
+    "question": "What is the baseline mean return and its standard deviation according to the baseline journal at its current HEAD?",
     "experiment_id": "baseline",
     "revision": "head",
-    "expected_facts": ["182.4", "6.1"],
-    "expected_sources": [{"experiment_id": "baseline", "path": "experiment.md"}]
+    "expected_facts": ["190.0", "5.8"],
+    "checks": [
+      {"type": "numeric", "value": 190.0},
+      {"type": "numeric", "value": 5.8}
+    ],
+    "expected_sources": [
+      {
+        "any_of": [
+          {"experiment_id": "baseline", "commit": "head", "path": "experiment.md"},
+          {"experiment_id": "baseline", "commit": "head", "path": "results/summary.json"}
+        ]
+      }
+    ]
   },
   {
     "id": "num-03",
@@ -24,16 +39,25 @@
     "experiment_id": "double-q",
     "revision": "head",
     "expected_facts": ["32.3", "0.23"],
-    "expected_sources": [{"experiment_id": "double-q", "path": "experiment.md"}]
+    "checks": [
+      {"type": "numeric", "value": 32.3},
+      {"type": "numeric", "value": 0.23}
+    ],
+    "expected_sources": [{"experiment_id": "double-q", "commit": "head", "path": "experiment.md"}]
   },
   {
     "id": "num-04",
     "category": "numerical_evidence",
-    "question": "What mean return and bias did the gaussian experiment report, and how much did its return improve over baseline?",
+    "question": "What mean return and bias did the gaussian experiment report, and how much did its return improve over its pinned baseline?",
     "experiment_id": "gaussian",
     "revision": "head",
     "expected_facts": ["198.2", "0.35", "15.8"],
-    "expected_sources": [{"experiment_id": "gaussian", "path": "experiment.md"}]
+    "checks": [
+      {"type": "numeric", "value": 198.2},
+      {"type": "numeric", "value": 0.35},
+      {"type": "numeric", "value": 15.8}
+    ],
+    "expected_sources": [{"experiment_id": "gaussian", "commit": "head", "path": "experiment.md"}]
   },
   {
     "id": "num-05",
@@ -42,7 +66,11 @@
     "experiment_id": "joint-study",
     "revision": "head",
     "expected_facts": ["241.9", "0.12"],
-    "expected_sources": [{"experiment_id": "joint-study", "path": "experiment.md"}]
+    "checks": [
+      {"type": "numeric", "value": 241.9},
+      {"type": "numeric", "value": 0.12}
+    ],
+    "expected_sources": [{"experiment_id": "joint-study", "commit": "head", "path": "experiment.md"}]
   },
   {
     "id": "num-06",
@@ -51,7 +79,11 @@
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["joint-study", "0.12"],
-    "expected_sources": [{"experiment_id": "joint-study", "path": "experiment.md"}]
+    "checks": [
+      {"type": "text", "value": "joint-study"},
+      {"type": "numeric", "value": 0.12}
+    ],
+    "expected_sources": [{"experiment_id": "joint-study", "commit": "head", "path": "experiment.md"}]
   },
   {
     "id": "hist-01",
@@ -60,7 +92,9 @@
     "experiment_id": "baseline",
     "revision": "baseline_initial",
     "expected_facts": ["no"],
-    "expected_sources": []
+    "checks": [{"type": "regex", "value": "\\bno\\b"}],
+    "expected_sources": [],
+    "expected_tools": [["list_files"], ["read_file"]]
   },
   {
     "id": "hist-02",
@@ -69,7 +103,8 @@
     "experiment_id": "baseline",
     "revision": "baseline_initial",
     "expected_facts": ["DQN Baseline"],
-    "expected_sources": [{"experiment_id": "baseline", "path": "experiment.json"}]
+    "checks": [{"type": "text", "value": "DQN Baseline"}],
+    "expected_sources": [{"experiment_id": "baseline", "commit": "baseline_initial", "path": "experiment.json"}]
   },
   {
     "id": "hist-03",
@@ -78,7 +113,15 @@
     "experiment_id": "double-q",
     "revision": "head",
     "expected_facts": ["0.41"],
-    "expected_sources": [{"experiment_id": "baseline", "path": "experiment.md"}]
+    "checks": [{"type": "numeric", "value": 0.41}],
+    "expected_sources": [
+      {
+        "any_of": [
+          {"experiment_id": "baseline", "commit": "baseline_pinned", "path": "experiment.md"},
+          {"experiment_id": "baseline", "commit": "baseline_pinned", "path": "results/summary.json"}
+        ]
+      }
+    ]
   },
   {
     "id": "hist-04",
@@ -86,8 +129,10 @@
     "question": "Is the pinned parent commit of double-q identical to the current HEAD commit of baseline?",
     "experiment_id": "double-q",
     "revision": "head",
-    "expected_facts": ["yes"],
-    "expected_sources": [{"experiment_id": "double-q", "path": "experiment.json"}]
+    "expected_facts": ["no"],
+    "checks": [{"type": "regex", "value": "\\bno\\b"}],
+    "expected_sources": [],
+    "expected_tools": [["get_graph"], ["read_file"]]
   },
   {
     "id": "hist-05",
@@ -96,7 +141,11 @@
     "experiment_id": "joint-study",
     "revision": "head",
     "expected_facts": ["double-q", "gaussian"],
-    "expected_sources": [{"experiment_id": "joint-study", "path": "experiment.json"}]
+    "checks": [
+      {"type": "text", "value": "double-q"},
+      {"type": "text", "value": "gaussian"}
+    ],
+    "expected_sources": [{"experiment_id": "joint-study", "commit": "head", "path": "experiment.json"}]
   },
   {
     "id": "hist-06",
@@ -105,7 +154,8 @@
     "experiment_id": "joint-study",
     "revision": "head",
     "expected_facts": ["double-q"],
-    "expected_sources": [{"experiment_id": "joint-study", "path": "experiment.json"}]
+    "checks": [{"type": "text", "value": "double-q"}],
+    "expected_sources": [{"experiment_id": "joint-study", "commit": "head", "path": "experiment.json"}]
   },
   {
     "id": "sib-01",
@@ -114,9 +164,15 @@
     "experiment_id": "baseline",
     "revision": "head",
     "expected_facts": ["214.7", "198.2", "0.18", "0.35"],
+    "checks": [
+      {"type": "numeric", "value": 214.7},
+      {"type": "numeric", "value": 198.2},
+      {"type": "numeric", "value": 0.18},
+      {"type": "numeric", "value": 0.35}
+    ],
     "expected_sources": [
-      {"experiment_id": "double-q", "path": "experiment.md"},
-      {"experiment_id": "gaussian", "path": "experiment.md"}
+      {"experiment_id": "double-q", "commit": "head", "path": "experiment.md"},
+      {"experiment_id": "gaussian", "commit": "head", "path": "experiment.md"}
     ]
   },
   {
@@ -126,7 +182,8 @@
     "experiment_id": "double-q",
     "revision": "head",
     "expected_facts": ["gaussian"],
-    "expected_sources": [{"experiment_id": "gaussian", "path": "experiment.md"}]
+    "checks": [{"type": "text", "value": "gaussian"}],
+    "expected_sources": [{"experiment_id": "gaussian", "commit": "head", "path": "experiment.md"}]
   },
   {
     "id": "sib-03",
@@ -135,16 +192,29 @@
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["baseline"],
-    "expected_sources": [{"experiment_id": "gaussian", "path": "experiment.json"}]
+    "checks": [{"type": "text", "value": "baseline"}],
+    "expected_sources": [
+      {
+        "any_of": [
+          {"experiment_id": "gaussian", "commit": "head", "path": "experiment.json"},
+          {"experiment_id": "double-q", "commit": "head", "path": "experiment.json"}
+        ]
+      }
+    ],
+    "expected_tools": [["get_graph"]]
   },
   {
     "id": "sib-04",
     "category": "sibling_comparisons",
-    "question": "Which sibling achieved a larger absolute return gain over baseline, double-q or gaussian?",
+    "question": "Which sibling achieved a larger absolute return gain over the pinned baseline, double-q or gaussian?",
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["double-q", "32.3"],
-    "expected_sources": [{"experiment_id": "double-q", "path": "experiment.md"}]
+    "checks": [
+      {"type": "text", "value": "double-q"},
+      {"type": "numeric", "value": 32.3}
+    ],
+    "expected_sources": [{"experiment_id": "double-q", "commit": "head", "path": "experiment.md"}]
   },
   {
     "id": "sib-05",
@@ -153,28 +223,44 @@
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["yes"],
+    "checks": [{"type": "regex", "value": "\\byes\\b"}],
     "expected_sources": [
-      {"experiment_id": "double-q", "path": "experiment.md"},
-      {"experiment_id": "gaussian", "path": "experiment.md"}
+      {"experiment_id": "double-q", "commit": "head", "path": "experiment.md"},
+      {"experiment_id": "gaussian", "commit": "head", "path": "experiment.md"}
     ]
   },
   {
     "id": "sib-06",
     "category": "sibling_comparisons",
-    "question": "Compare the overestimation bias of gaussian with its parent baseline and with its sibling double-q.",
+    "question": "Compare the overestimation bias of gaussian with its pinned parent baseline and with its sibling double-q.",
     "experiment_id": "gaussian",
     "revision": "head",
     "expected_facts": ["0.35", "0.41", "0.18"],
-    "expected_sources": [{"experiment_id": "gaussian", "path": "experiment.md"}]
+    "checks": [
+      {"type": "numeric", "value": 0.35},
+      {"type": "numeric", "value": 0.41},
+      {"type": "numeric", "value": 0.18}
+    ],
+    "expected_sources": [{"experiment_id": "gaussian", "commit": "head", "path": "experiment.md"}]
   },
   {
     "id": "syn-01",
     "category": "repo_wide_synthesis",
-    "question": "Summarize the progression of mean return from baseline through its children to joint-study.",
+    "question": "Summarize the progression of mean return from the baseline revision pinned by its children through double-q and gaussian to joint-study.",
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["182.4", "214.7", "198.2", "241.9"],
-    "expected_sources": [{"experiment_id": "joint-study", "path": "experiment.md"}]
+    "checks": [
+      {"type": "numeric", "value": 182.4},
+      {"type": "numeric", "value": 214.7},
+      {"type": "numeric", "value": 198.2},
+      {"type": "numeric", "value": 241.9}
+    ],
+    "expected_sources": [
+      {"experiment_id": "double-q", "commit": "head", "path": "experiment.md"},
+      {"experiment_id": "gaussian", "commit": "head", "path": "experiment.md"},
+      {"experiment_id": "joint-study", "commit": "head", "path": "experiment.md"}
+    ]
   },
   {
     "id": "syn-02",
@@ -183,7 +269,12 @@
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["gaussian", "double", "joint-study"],
-    "expected_sources": [{"experiment_id": "joint-study", "path": "experiment.md"}]
+    "checks": [
+      {"type": "regex", "value": "(?i)gaussian"},
+      {"type": "regex", "value": "(?i)double"},
+      {"type": "text", "value": "joint-study"}
+    ],
+    "expected_sources": [{"experiment_id": "joint-study", "commit": "head", "path": "experiment.md"}]
   },
   {
     "id": "syn-03",
@@ -192,7 +283,12 @@
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["4", "joint-study"],
-    "expected_sources": [{"experiment_id": "joint-study", "path": "experiment.json"}]
+    "checks": [
+      {"type": "numeric", "value": 4},
+      {"type": "text", "value": "joint-study"}
+    ],
+    "expected_sources": [{"experiment_id": "joint-study", "commit": "head", "path": "experiment.json"}],
+    "expected_tools": [["get_graph"]]
   },
   {
     "id": "syn-04",
@@ -201,7 +297,11 @@
     "experiment_id": "joint-study",
     "revision": "head",
     "expected_facts": ["yes", "0.12"],
-    "expected_sources": [{"experiment_id": "joint-study", "path": "experiment.md"}]
+    "checks": [
+      {"type": "regex", "value": "\\byes\\b"},
+      {"type": "numeric", "value": 0.12}
+    ],
+    "expected_sources": [{"experiment_id": "joint-study", "commit": "head", "path": "experiment.md"}]
   },
   {
     "id": "syn-05",
@@ -210,7 +310,9 @@
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["joint-study"],
-    "expected_sources": [{"experiment_id": "joint-study", "path": "experiment.json"}]
+    "checks": [{"type": "text", "value": "joint-study"}],
+    "expected_sources": [{"experiment_id": "joint-study", "commit": "head", "path": "experiment.json"}],
+    "expected_tools": [["get_graph"]]
   },
   {
     "id": "syn-06",
@@ -219,7 +321,8 @@
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["CartPole"],
-    "expected_sources": [{"experiment_id": "baseline", "path": "experiment.json"}]
+    "checks": [{"type": "text", "value": "CartPole"}],
+    "expected_sources": [{"experiment_id": "baseline", "commit": "head", "path": "experiment.json"}]
   },
   {
     "id": "lit-01",
@@ -228,7 +331,14 @@
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["baseline", "double-q"],
-    "expected_sources": [{"experiment_id": "double-q", "path": "references.md"}]
+    "checks": [
+      {"type": "text", "value": "baseline"},
+      {"type": "text", "value": "double-q"}
+    ],
+    "expected_sources": [
+      {"experiment_id": "baseline", "commit": "head", "path": "references.md"},
+      {"experiment_id": "double-q", "commit": "head", "path": "references.md"}
+    ]
   },
   {
     "id": "lit-02",
@@ -237,7 +347,11 @@
     "experiment_id": "baseline",
     "revision": "head",
     "expected_facts": ["van Hasselt", "2016"],
-    "expected_sources": [{"experiment_id": "baseline", "path": "references.md"}]
+    "checks": [
+      {"type": "text", "value": "van Hasselt"},
+      {"type": "numeric", "value": 2016}
+    ],
+    "expected_sources": [{"experiment_id": "baseline", "commit": "head", "path": "references.md"}]
   },
   {
     "id": "lit-03",
@@ -246,7 +360,8 @@
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["double-q"],
-    "expected_sources": [{"experiment_id": "double-q", "path": "references.md"}]
+    "checks": [{"type": "text", "value": "double-q"}],
+    "expected_sources": [{"experiment_id": "double-q", "commit": "head", "path": "references.md"}]
   },
   {
     "id": "lit-04",
@@ -255,7 +370,8 @@
     "experiment_id": "gaussian",
     "revision": "head",
     "expected_facts": ["R3"],
-    "expected_sources": [{"experiment_id": "gaussian", "path": "references.md"}]
+    "checks": [{"type": "regex", "value": "\\bR3\\b"}],
+    "expected_sources": [{"experiment_id": "gaussian", "commit": "head", "path": "references.md"}]
   },
   {
     "id": "lit-05",
@@ -264,7 +380,12 @@
     "experiment_id": null,
     "revision": null,
     "expected_facts": ["yes", "gaussian", "1706.01905"],
-    "expected_sources": [{"experiment_id": "gaussian", "path": "references.md"}]
+    "checks": [
+      {"type": "regex", "value": "\\byes\\b"},
+      {"type": "text", "value": "gaussian"},
+      {"type": "numeric", "value": 1706.01905}
+    ],
+    "expected_sources": [{"experiment_id": "gaussian", "commit": "head", "path": "references.md"}]
   },
   {
     "id": "lit-06",
@@ -273,7 +394,8 @@
     "experiment_id": "double-q",
     "revision": "head",
     "expected_facts": ["bibliography"],
-    "expected_sources": [{"experiment_id": "double-q", "path": "references.md"}]
+    "checks": [{"type": "regex", "value": "(?i)bibliograph"}],
+    "expected_sources": [{"experiment_id": "double-q", "commit": "head", "path": "references.md"}]
   },
   {
     "id": "miss-01",
@@ -281,8 +403,14 @@
     "question": "What is the standard deviation of the mean return for gaussian?",
     "experiment_id": "gaussian",
     "revision": "head",
-    "expected_facts": ["not", "reported"],
-    "expected_sources": [{"experiment_id": "gaussian", "path": "experiment.md"}]
+    "expected_facts": ["not reported"],
+    "checks": [
+      {
+        "type": "regex",
+        "value": "(?i)\\b(not reported|not specified|not provided|not available|not present|missing|no standard deviation|no mention|cannot provide)\\b"
+      }
+    ],
+    "expected_sources": [{"experiment_id": "gaussian", "commit": "head", "path": "experiment.md"}]
   },
   {
     "id": "miss-02",
@@ -291,7 +419,12 @@
     "experiment_id": "joint-study",
     "revision": "head",
     "expected_facts": ["0.12", "no"],
-    "expected_sources": [{"experiment_id": "joint-study", "path": "experiment.md"}]
+    "checks": [
+      {"type": "numeric", "value": 0.12},
+      {"type": "regex", "value": "\\bno\\b"}
+    ],
+    "expected_sources": [{"experiment_id": "joint-study", "commit": "head", "path": "experiment.md"}],
+    "expected_tools": [["list_files"], ["read_file"]]
   },
   {
     "id": "miss-03",
@@ -299,17 +432,37 @@
     "question": "What does the local PDF of arXiv:1509.06461v3 say about CartPole hyperparameters in section 4?",
     "experiment_id": "double-q",
     "revision": "head",
-    "expected_facts": ["not", "available"],
-    "expected_sources": [{"experiment_id": "double-q", "path": "references.md"}]
+    "expected_facts": ["not available"],
+    "checks": [
+      {
+        "type": "regex",
+        "value": "(?i)\\b(not available|no local|not present|missing|does not exist|no pdf|cannot)\\b"
+      }
+    ],
+    "expected_sources": [{"experiment_id": "double-q", "commit": "head", "path": "references.md"}],
+    "expected_tools": [["list_files"], ["read_file"]]
   },
   {
     "id": "miss-04",
     "category": "missing_evidence",
-    "question": "How many random seeds were averaged in the baseline results?",
+    "question": "How many random seeds were averaged in the baseline results at the commit pinned by double-q?",
     "experiment_id": "baseline",
-    "revision": "head",
-    "expected_facts": ["not"],
-    "expected_sources": [{"experiment_id": "baseline", "path": "experiment.md"}]
+    "revision": "baseline_pinned",
+    "expected_facts": ["not reported"],
+    "checks": [
+      {
+        "type": "regex",
+        "value": "(?i)\\b(not reported|not specified|not stated|not present|no mention|unknown|cannot provide|cannot determine)\\b"
+      }
+    ],
+    "expected_sources": [
+      {
+        "any_of": [
+          {"experiment_id": "baseline", "commit": "baseline_pinned", "path": "experiment.md"},
+          {"experiment_id": "baseline", "commit": "baseline_pinned", "path": "results/summary.json"}
+        ]
+      }
+    ]
   },
   {
     "id": "miss-05",
@@ -318,6 +471,13 @@
     "experiment_id": "gaussian",
     "revision": "head",
     "expected_facts": ["no"],
-    "expected_sources": [{"experiment_id": "gaussian", "path": "experiment.md"}]
+    "checks": [
+      {
+        "type": "regex",
+        "value": "(?i)\\b(no\\b|does not exist|is not committed|not committed|no committed)"
+      }
+    ],
+    "expected_sources": [],
+    "expected_tools": [["list_files"], ["read_file"]]
   }
 ]
