@@ -1087,6 +1087,64 @@ def test_final_step_tool_calls_paired_before_summary(chat_repo: tuple[Path, str,
     assert summary_messages[-1]["role"] == "user"
 
 
+def test_openai_adapter_parses_xml_style_tool_calls() -> None:
+    content = (
+        "Let me check that file.\n"
+        "<tool_call>\n<function=read_file>\n"
+        "<parameter=experiment_id>\n01\n</parameter>\n"
+        "<parameter=path>\nexperiment.md\n</parameter>\n"
+        "<parameter=max_lines>\n50\n</parameter>\n"
+        "</function>\n</tool_call>"
+    )
+    reply = OpenAICompatibleProvider._parse_reply(
+        {"choices": [{"message": {"role": "assistant", "content": content}}]}
+    )
+    assert reply.content == "Let me check that file."
+    assert len(reply.tool_calls) == 1
+    assert reply.tool_calls[0].name == "read_file"
+    assert json.loads(reply.tool_calls[0].arguments) == {
+        "experiment_id": "01",
+        "path": "experiment.md",
+        "max_lines": 50,
+    }
+    assert reply.raw_message["tool_calls"][0]["id"] == reply.tool_calls[0].id
+    assert reply.raw_message["content"] == "Let me check that file."
+
+
+def test_run_chat_executes_xml_tool_calls_with_valid_pairing(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    repo = ResearchRepository(path)
+    xml = (
+        "<tool_call>\n<function=read_file>\n"
+        "<parameter=experiment_id>\ndouble-q\n</parameter>\n"
+        "<parameter=path>\nresults.json\n</parameter>\n"
+        "</function>\n</tool_call>"
+    )
+    parsed = OpenAICompatibleProvider._parse_reply(
+        {"choices": [{"message": {"role": "assistant", "content": xml}}]}
+    )
+    provider = FakeProvider(
+        [
+            parsed,
+            ProviderReply(content="The mean return is 12.5."),
+        ]
+    )
+    result = run_chat(
+        repo,
+        ChatConfig(model="fake"),
+        ChatRequest(messages=[{"role": "user", "content": "return?"}]),
+        provider=provider,
+    )
+    assert result.answer == "The mean return is 12.5."
+    assert [(c.name, c.ok) for c in result.tool_calls] == [("read_file", True)]
+    second_messages = provider.calls[1]["messages"]
+    assistant = next(m for m in second_messages if m.get("tool_calls"))
+    tool_resp = next(m for m in second_messages if m["role"] == "tool")
+    assert tool_resp["tool_call_id"] == assistant["tool_calls"][0]["id"]
+
+
 def test_openai_adapter_rejects_malformed_tool_payloads() -> None:
     with pytest.raises(ChatProviderError, match="tool call"):
         OpenAICompatibleProvider._parse_reply(

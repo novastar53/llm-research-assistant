@@ -24,6 +24,11 @@ _MAX_ERROR_DETAIL_CHARS = 500
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _BEARER_PATTERN = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_XML_TOOL_BLOCK = re.compile(
+    r"<tool_call>\s*<function=([A-Za-z0-9_]+)>(.*?)</function>\s*</tool_call>",
+    re.DOTALL,
+)
+_XML_PARAM = re.compile(r"<parameter=([A-Za-z0-9_]+)>\s*(.*?)\s*</parameter>", re.DOTALL)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -106,6 +111,31 @@ def _sanitize_error_detail(detail: str, api_key: str | None) -> str:
         cleaned = cleaned.replace(api_key, "[redacted]")
     cleaned = _BEARER_PATTERN.sub("Bearer [redacted]", cleaned)
     return cleaned.strip()[:_MAX_ERROR_DETAIL_CHARS]
+
+
+def _extract_xml_tool_calls(content: str) -> tuple[str | None, list[ToolCall]]:
+    """Convert well-formed XML-style tool calls into structured ToolCall entries."""
+    tool_calls: list[ToolCall] = []
+    for index, match in enumerate(_XML_TOOL_BLOCK.finditer(content)):
+        name, body = match.group(1), match.group(2)
+        params: dict[str, Any] = {}
+        for param in _XML_PARAM.finditer(body):
+            raw_value = param.group(2).strip()
+            try:
+                params[param.group(1)] = json.loads(raw_value)
+            except json.JSONDecodeError:
+                params[param.group(1)] = raw_value
+        tool_calls.append(
+            ToolCall(
+                id=f"xml_call_{index}",
+                name=name,
+                arguments=json.dumps(params, ensure_ascii=False),
+            )
+        )
+    if not tool_calls:
+        return content, []
+    cleaned = _XML_TOOL_BLOCK.sub("", content).strip()
+    return cleaned or None, tool_calls
 
 
 class OpenAICompatibleProvider:
@@ -279,6 +309,24 @@ class OpenAICompatibleProvider:
                 if not isinstance(call_id, str) or not call_id:
                     call_id = f"call_{index}"
                 tool_calls.append(ToolCall(id=call_id, name=function["name"], arguments=arguments))
+
+        if not tool_calls and content and "<tool_call>" in content:
+            # Some llama.cpp builds only parse JSON tool calls and leave XML-style
+            # <function=...><parameter=...> blocks in content (e.g. Sabi-Noema).
+            content, tool_calls = _extract_xml_tool_calls(content)
+            if tool_calls:
+                message = {
+                    **message,
+                    "content": content,
+                    "tool_calls": [
+                        {
+                            "type": "function",
+                            "id": call.id,
+                            "function": {"name": call.name, "arguments": call.arguments},
+                        }
+                        for call in tool_calls
+                    ],
+                }
 
         finish_reason = choice.get("finish_reason")
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
