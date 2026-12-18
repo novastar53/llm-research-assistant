@@ -3,13 +3,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, isAbortError, isImagePath, toApiError } from './api'
 import { buildFileTree, directoryPaths } from './fileTree'
 import { isMarkdownPath, renderMarkdown } from './markdown'
-import type { Revision } from './state'
-import type { ApiError, FileEntry, FileListing, TextFile } from './types'
+import type { FileRequest, Revision } from './state'
+import type { ApiError, FileEntry, FileKind, FileListing, TextFile } from './types'
 import type { FileTreeNode } from './fileTree'
 
 interface FilePanelProps {
   experimentId: string
   revision: Revision
+  requestedFile?: FileRequest | null
 }
 
 interface FileTreeListProps {
@@ -85,7 +86,7 @@ function FileTreeList({
  * resets whenever the node or revision changes, so stale content can never
  * be shown under a new revision.
  */
-export function FilePanel({ experimentId, revision }: FilePanelProps) {
+export function FilePanel({ experimentId, revision, requestedFile }: FilePanelProps) {
   const commit = revision.kind === 'pinned' ? revision.commit : null
   const [listing, setListing] = useState<FileListing | null>(null)
   const [listingError, setListingError] = useState<ApiError | null>(null)
@@ -118,13 +119,13 @@ export function FilePanel({ experimentId, revision }: FilePanelProps) {
   // new preview starts) is aborted so a stale response can never land.
   useEffect(() => () => previewAbort.current?.abort(), [])
 
-  const openFile = (entry: FileEntry) => {
-    if (entry.kind !== 'file') {
+  const openPath = (path: string, kind: FileKind = 'file') => {
+    if (kind !== 'file') {
       setPreview(null)
       setImagePreview(null)
       setPreviewError({
         code: 'unsupported_content',
-        message: `${entry.path} is a ${entry.kind}; only regular files can be previewed`,
+        message: `${path} is a ${kind}; only regular files can be previewed`,
       })
       return
     }
@@ -132,23 +133,36 @@ export function FilePanel({ experimentId, revision }: FilePanelProps) {
     setPreview(null)
     setImagePreview(null)
     setPreviewError(null)
-    if (isImagePath(entry.path)) {
+    if (isImagePath(path)) {
       // the browser fetches the bytes from the same-origin raw endpoint
       setImagePreview({
-        path: entry.path,
-        url: api.rawFileUrl(experimentId, entry.path, commit),
+        path,
+        url: api.rawFileUrl(experimentId, path, commit),
       })
       return
     }
     const controller = new AbortController()
     previewAbort.current = controller
     api
-      .file(experimentId, entry.path, commit, controller.signal)
+      .file(experimentId, path, commit, controller.signal)
       .then(setPreview)
       .catch((error: unknown) => {
         if (!isAbortError(error)) setPreviewError(toApiError(error))
       })
   }
+
+  const openFile = (entry: FileEntry) => {
+    openPath(entry.path, entry.kind)
+  }
+
+  // Copilot source links open the exact committed file at the pinned revision
+  // through the same validated text/image preview path as manual clicks.
+  useEffect(() => {
+    if (requestedFile && requestedFile.commit === commit) {
+      openPath(requestedFile.path)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedFile, experimentId, commit])
 
   const toggleDirectory = (path: string) => {
     setExpandedDirectories((current) => {

@@ -62,3 +62,69 @@ export interface ApiError {
   code: string
   message: string
 }
+
+export type ChatDestination = 'local' | 'hosted' | 'disabled'
+
+export interface ChatStatus {
+  enabled: boolean
+  model: string | null
+  base_url: string | null
+  destination: ChatDestination
+  allow_hosted: boolean
+  max_steps: number
+  error: string | null
+}
+
+export interface ChatTurn {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export interface ChatSource {
+  experiment_id: string
+  commit: string
+  path: string
+  title: string
+  status: 'full' | 'partial'
+  detail: string
+  truncated: boolean
+}
+
+export interface DroppedSource {
+  experiment_id: string
+  commit: string
+  path: string
+  reason: string
+}
+
+export interface ChatToolCallInfo {
+  name: string
+  ok: boolean
+  experiment_id: string | null
+  commit: string | null
+  path: string | null
+}
+
+export interface ChatUsage {
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  reported: boolean
+}
+
+export interface ChatRequest {
+  messages: ChatTurn[]
+  experiment_id: string | null
+  commit: string | null
+}
+
+export interface ChatResponse {
+  answer: string
+  sources: ChatSource[]
+  dropped_sources: DroppedSource[]
+  tool_calls: ChatToolCallInfo[]
+  steps: number
+  incomplete: boolean
+  warnings: string[]
+  usage: ChatUsage | null
+}

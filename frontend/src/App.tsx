@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 
 import { api, isAbortError, toApiError } from './api'
+import { ChatPanel } from './ChatPanel'
 import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
 import { Inspector } from './Inspector'
@@ -15,6 +16,7 @@ export default function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
   const [refreshing, setRefreshing] = useState(false)
   const [sideWidth, setSideWidth] = useState(DEFAULT_SIDE_WIDTH)
+  const [chatOpen, setChatOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [theme, setTheme] = useState<Theme>(
     () => (document.documentElement.dataset.theme as Theme) || 'dark',
@@ -101,6 +103,13 @@ export default function App() {
             {normalizedSearch && <span className="search-box__count" aria-live="polite">{searchMatches.size} match{searchMatches.size === 1 ? '' : 'es'}</span>}
           </label>
           {state.stale && <span className="badge badge--stale">stale (refresh failed)</span>}
+          <button
+            onClick={() => setChatOpen((open) => !open)}
+            aria-expanded={chatOpen}
+            title="Toggle the read-only research copilot"
+          >
+            {chatOpen ? 'Hide Copilot' : 'Copilot'}
+          </button>
           <button onClick={toggleTheme}>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</button>
           <button onClick={onRefresh} disabled={refreshing}>
             {refreshing ? 'Refreshing…' : 'Refresh'}
@@ -168,9 +177,29 @@ export default function App() {
                   onReturnToHead={() => dispatch({ type: 'return_to_head' })}
                   onClose={() => dispatch({ type: 'deselect' })}
                 />
-                <FilePanel experimentId={selected.manifest.id} revision={state.revision} />
+                <FilePanel
+                  experimentId={selected.manifest.id}
+                  revision={state.revision}
+                  requestedFile={state.requestedFile}
+                />
               </div>
             </>
+          )}
+          {chatOpen && (
+            <ChatPanel
+              graph={state.graph}
+              selectedId={state.selectedId}
+              revision={state.revision}
+              onOpenSource={(source) =>
+                dispatch({
+                  type: 'open_source',
+                  id: source.experiment_id,
+                  commit: source.commit,
+                  path: source.path,
+                })
+              }
+              onClose={() => setChatOpen(false)}
+            />
           )}
         </main>
       )}

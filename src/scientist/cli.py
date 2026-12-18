@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 
 from . import runner
+from .chat import DEFAULT_ENDPOINT, ChatConfig
 from .errors import InvalidArgumentError, ScientistError
 from .models import NewExperiment
 from .repository import ResearchRepository
@@ -112,7 +115,87 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_serve.add_argument("--host", default="127.0.0.1", help="bind address (default: loopback)")
     p_serve.add_argument("--port", type=int, default=8000, help="port (default: 8000)")
+    p_serve.add_argument(
+        "--chat",
+        action="store_true",
+        help="enable the read-only LLM copilot (requires --chat-model or SCIENTIST_CHAT_MODEL)",
+    )
+    p_serve.add_argument(
+        "--chat-endpoint",
+        default=None,
+        help="OpenAI-compatible Chat Completions base URL "
+        f"(default: env SCIENTIST_CHAT_ENDPOINT or {DEFAULT_ENDPOINT})",
+    )
+    p_serve.add_argument(
+        "--chat-model",
+        default=None,
+        help="tool-capable model name, e.g. qwen2.5:3b (default: env SCIENTIST_CHAT_MODEL)",
+    )
+    p_serve.add_argument(
+        "--chat-allow-hosted",
+        action="store_true",
+        help="explicitly opt in to sending repository content to a non-loopback endpoint "
+        "(default: env SCIENTIST_CHAT_ALLOW_HOSTED=1)",
+    )
+    p_serve.add_argument(
+        "--chat-timeout",
+        type=float,
+        default=None,
+        help="per-request provider timeout in seconds (default: env SCIENTIST_CHAT_TIMEOUT or 60)",
+    )
+    p_serve.add_argument(
+        "--chat-max-steps",
+        type=int,
+        default=None,
+        help="maximum tool-calling rounds per turn (default: env SCIENTIST_CHAT_MAX_STEPS or 6)",
+    )
     return parser
+
+
+def _env_bool(value: str | None) -> bool:
+    return (value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _chat_config_from_args(
+    args: argparse.Namespace, env: dict[str, Any] | None = None
+) -> ChatConfig | None:
+    environ = os.environ if env is None else env
+    requested = bool(
+        args.chat
+        or args.chat_model
+        or args.chat_endpoint
+        or environ.get("SCIENTIST_CHAT_MODEL")
+        or environ.get("SCIENTIST_CHAT_ENDPOINT")
+    )
+    if not requested:
+        return None
+    model = args.chat_model or environ.get("SCIENTIST_CHAT_MODEL")
+    if not model:
+        raise InvalidArgumentError(
+            "chat requires a model: pass --chat-model MODEL or set SCIENTIST_CHAT_MODEL"
+        )
+    endpoint = args.chat_endpoint or environ.get("SCIENTIST_CHAT_ENDPOINT") or DEFAULT_ENDPOINT
+    try:
+        return ChatConfig(
+            base_url=endpoint,
+            model=model,
+            api_key=environ.get("SCIENTIST_CHAT_API_KEY") or None,
+            allow_hosted=bool(
+                args.chat_allow_hosted or _env_bool(environ.get("SCIENTIST_CHAT_ALLOW_HOSTED"))
+            ),
+            timeout_seconds=(
+                args.chat_timeout
+                if args.chat_timeout is not None
+                else float(environ.get("SCIENTIST_CHAT_TIMEOUT", "60"))
+            ),
+            max_steps=(
+                args.chat_max_steps
+                if args.chat_max_steps is not None
+                else int(environ.get("SCIENTIST_CHAT_MAX_STEPS", "6"))
+            ),
+        )
+    except ValueError as exc:
+        raise InvalidArgumentError(f"invalid chat configuration: {exc}") from exc
 
 
 def _load_specs(path: str) -> list[NewExperiment]:
@@ -189,7 +272,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             from .api import create_app
 
-            app = create_app(args.repo)  # raises early on an invalid repository
+            chat_config = _chat_config_from_args(args)
+            allowed = frozenset({"127.0.0.1", "localhost", "::1", args.host.lower()})
+            app = create_app(
+                args.repo, chat_config=chat_config, allowed_hosts=allowed
+            )  # raises early on an invalid repository
             uvicorn.run(app, host=args.host, port=args.port)
         else:  # pragma: no cover - argparse enforces the command set
             raise ScientistError(f"unknown command: {args.command}")
