@@ -112,6 +112,23 @@ verified source opens that exact committed file in the historical file view.
   - `--chat-allow-hosted` / `SCIENTIST_CHAT_ALLOW_HOSTED=1` (required opt-in
     for any non-loopback endpoint; hosted endpoints must use `https://`, and
     there is no automatic hosted fallback)
+- **Hosted OpenAI-compatible providers:** any OpenAI-compatible
+  `/chat/completions` endpoint that supports function/tool calling can be used
+  by passing its base URL and setting `SCIENTIST_CHAT_API_KEY` in the
+  server environment (never as a CLI flag). For example, with OpenAI:
+
+  ```bash
+  export SCIENTIST_CHAT_API_KEY="sk-..."
+  scientist --repo . serve --chat \
+    --chat-endpoint https://api.openai.com/v1 \
+    --chat-model gpt-4o-mini \
+    --chat-allow-hosted
+  ```
+
+  Non-loopback hosts are refused unless `--chat-allow-hosted` is set and the
+  URL uses `https://`. Repository excerpts and questions are sent to that
+  hosted endpoint when you opt in; redirects and URL-embedded credentials are
+  rejected.
 - **Privacy boundary:** redirects are disabled and environment proxies are
   bypassed for loopback inference; provider responses are size-capped and
   error bodies are redacted before display. `POST /api/chat` requires
@@ -143,6 +160,21 @@ verified source opens that exact committed file in the historical file view.
   when the endpoint is unreachable. Substantial research, coding, and
   execution stay with the external coding agent and rex; approval-gated
   document edits are deferred to a separate Phase 2 review.
+
+### Known copilot limitations
+
+- **Non-streaming answers:** responses appear once the turn completes (or is
+  cancelled), with a 2 MiB provider response cap and overall deadline.
+- **Small local models:** models such as `qwen2.5:3b` can guess missing file
+  paths, stop before finishing multi-step comparisons, or omit the `sources`
+  block (in which case verified delivered reads are shown instead). Always
+  check the cited historical revisions for consequential claims.
+- **Single-user loopback posture:** browser cross-site and DNS-rebinding
+  protections are enforced, but any local process can still call `/api/chat`.
+- **Scope:** read-only Git blobs only (no uncommitted files, PDFs, URL
+  fetching, remote `rex` log streaming, or Phase 2 file edits). A reusable
+  local-model evaluation harness is available in
+  [`benchmarks/copilot/`](benchmarks/copilot/README.md).
 
 See [`docs/decisions.md`](docs/decisions.md) for the architectural rationale.
 
