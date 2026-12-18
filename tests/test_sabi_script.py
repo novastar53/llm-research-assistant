@@ -78,7 +78,7 @@ def test_serve_sabi_maps_env_and_forwards_server_options(tmp_path: Path) -> None
     assert "test-secret" not in proc.stdout + proc.stderr
     assert "endpoint=https://example--sabi-serve.modal.run/v1" in proc.stdout
     assert "model=sabi-noema-1.5" in proc.stdout
-    assert "hosted=1 timeout=180 ctx=20000 tool=4000 total=14000 max_tokens=1024" in proc.stdout
+    assert "hosted=1 timeout=180 ctx=26000 tool=4000 total=20000 max_tokens=1024" in proc.stdout
     expected_argv = f"argv=--repo {tmp_path} serve --chat --chat-allow-hosted --host 127.0.0.1"
     assert f"{expected_argv} --port 8123" in proc.stdout
     assert '"ollama"' in proc.stdout
