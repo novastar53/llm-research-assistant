@@ -155,9 +155,9 @@ verified source opens that exact committed file in the historical file view.
   `SABI_PROXY_KEY.SABI_PROXY_SECRET` to `SCIENTIST_CHAT_API_KEY` (combined
   bearer auth), sets the endpoint to `${SABI_URL%/}/v1` with hosted opt-in and
   a 180 s timeout, and sizes the context/output budgets for Sabi-Noema's
-  shared 8,192-token window (`SCIENTIST_CHAT_MAX_CONTEXT_CHARS=16000`,
+  shared 8,192-token window (`SCIENTIST_CHAT_MAX_CONTEXT_CHARS=20000`,
   `SCIENTIST_CHAT_MAX_TOOL_CHARS=4000`,
-  `SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS=10000`,
+  `SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS=14000`,
   `SCIENTIST_CHAT_MAX_OUTPUT_TOKENS=1024`). All `SCIENTIST_CHAT_*` budget
   settings can be overridden in `.env`. Because Modal scales the L4 container
   to zero after ~60 idle seconds, the first request after an idle period may
