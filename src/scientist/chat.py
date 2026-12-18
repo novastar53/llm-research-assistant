@@ -158,12 +158,36 @@ class ChatTurn(BaseModel):
     content: str = Field(min_length=1, max_length=32_000)
 
 
+PROFILE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+
+
+class ChatProfile(BaseModel):
+    """One startup-configured model profile selectable by ID from the GUI."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(pattern=PROFILE_ID_PATTERN)
+    label: str = Field(min_length=1, max_length=128)
+    config: ChatConfig
+
+
+class ChatProfileInfo(BaseModel):
+    """Public, credential-free description of a configured chat profile."""
+
+    id: str
+    label: str
+    model: str
+    base_url: str
+    destination: Literal["local", "hosted", "disabled"]
+
+
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     messages: list[ChatTurn] = Field(min_length=1, max_length=40)
     experiment_id: str | None = Field(default=None, max_length=64)
     commit: str | None = Field(default=None, max_length=64)
+    profile: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def _last_is_user(self) -> ChatRequest:
@@ -179,6 +203,8 @@ class ChatStatus(BaseModel):
     destination: Literal["local", "hosted", "disabled"] = "disabled"
     allow_hosted: bool = False
     max_steps: int = 6
+    active_profile: str | None = None
+    profiles: list[ChatProfileInfo] = Field(default_factory=list)
     error: str | None = None
 
 
@@ -229,6 +255,7 @@ class ChatResponse(BaseModel):
     incomplete: bool = False
     warnings: list[str] = Field(default_factory=list)
     usage: ChatUsage | None = None
+    model: str | None = None
 
 
 class _CitedSource(BaseModel):
@@ -500,6 +527,7 @@ def run_chat(
                     else warnings
                 ),
                 usage=ChatUsage(**usage_totals, reported=bool(reply.usage)),
+                model=config.model,
             )
 
         # Every assistant tool_call_id must be paired with a tool response
@@ -559,6 +587,7 @@ def run_chat(
             incomplete=True,
             warnings=warnings or [f"tool step limit ({config.max_steps}) reached"],
             usage=ChatUsage(**usage_totals, reported=bool(final_reply.usage)),
+            model=config.model,
         )
 
     return ChatResponse(
@@ -570,6 +599,7 @@ def run_chat(
         incomplete=True,
         warnings=warnings or [f"tool step limit ({config.max_steps}) reached"],
         usage=ChatUsage(**usage_totals, reported=bool(usage_totals["total_tokens"])),
+        model=config.model,
     )
 
 

@@ -607,6 +607,13 @@ button:hover {
   font-size: 0.75rem;
 }
 
+.chat-panel__model-select {
+  max-width: 220px;
+  font-size: 0.75rem;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
 .status-dot {
   display: inline-block;
   width: 8px;

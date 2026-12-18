@@ -24,13 +24,15 @@ from .chat import (
     ChatCancelledError,
     ChatConfig,
     ChatNotConfiguredError,
+    ChatProfile,
+    ChatProfileInfo,
     ChatRequest,
     ChatResponse,
     ChatStatus,
     run_chat,
 )
 from .chat_provider import ChatProvider
-from .errors import ScientistError, UnsupportedContentError
+from .errors import InvalidArgumentError, ScientistError, UnsupportedContentError
 from .models import Experiment, ExperimentGraph, FileListing, TextFile
 from .repository import ResearchRepository
 
@@ -109,6 +111,8 @@ def create_app(
     static_dir: str | Path | None = None,
     chat_config: ChatConfig | None = None,
     chat_provider: ChatProvider | None = None,
+    chat_profiles: list[ChatProfile] | None = None,
+    chat_providers: dict[str, ChatProvider] | None = None,
     allowed_hosts: frozenset[str] | set[str] | None = None,
 ) -> FastAPI:
     """Build the app around one research repository.
@@ -124,8 +128,25 @@ def create_app(
     """
     repo = ResearchRepository(repo_path)
     app = FastAPI(title="LLM Scientist Explorer")
+    if chat_config is not None and chat_profiles is not None:
+        raise ValueError("pass either chat_config or chat_profiles, not both")
+    profiles: dict[str, ChatProfile] = {}
+    if chat_profiles is not None:
+        for profile in chat_profiles:
+            if profile.id in profiles:
+                raise ValueError(f"duplicate chat profile id: {profile.id!r}")
+            profiles[profile.id] = profile
+    elif chat_config is not None and chat_config.model:
+        default_profile = ChatProfile(
+            id="default",
+            label=chat_config.model,
+            config=chat_config,
+        )
+        profiles[default_profile.id] = default_profile
+    default_profile_id = next(iter(profiles), None)
     app.state.repo = repo
     app.state.chat_config = chat_config
+    app.state.chat_profiles = profiles
     hosts = (
         DEFAULT_ALLOWED_HOSTS
         if allowed_hosts is None
@@ -155,31 +176,48 @@ def create_app(
 
     @app.get("/api/chat/status", response_model=ChatStatus)
     def chat_status() -> ChatStatus:
-        if chat_config is None or not chat_config.model:
+        if default_profile_id is None:
             return ChatStatus(enabled=False, error=None)
+        default_cfg = profiles[default_profile_id].config
         return ChatStatus(
             enabled=True,
-            model=chat_config.model,
-            base_url=chat_config.base_url,
-            destination=chat_config.destination,
-            allow_hosted=chat_config.allow_hosted,
-            max_steps=chat_config.max_steps,
+            model=default_cfg.model,
+            base_url=default_cfg.base_url,
+            destination=default_cfg.destination,
+            allow_hosted=default_cfg.allow_hosted,
+            max_steps=default_cfg.max_steps,
+            active_profile=default_profile_id,
+            profiles=[
+                ChatProfileInfo(
+                    id=profile.id,
+                    label=profile.label,
+                    model=profile.config.model or "",
+                    base_url=profile.config.base_url,
+                    destination=profile.config.destination,
+                )
+                for profile in profiles.values()
+            ],
         )
 
     @app.post("/api/chat", response_model=ChatResponse)
     async def post_chat(request: Request, body: ChatRequest) -> ChatResponse:
-        if chat_config is None or not chat_config.model:
-            raise ChatNotConfiguredError(
-                "chat is not configured; restart with scientist serve --chat --chat-model MODEL"
-            )
+        profile_id = body.profile or default_profile_id
+        if profile_id is None or profile_id not in profiles:
+            if not profiles:
+                raise ChatNotConfiguredError(
+                    "chat is not configured; restart with scientist serve --chat --chat-model MODEL"
+                )
+            raise InvalidArgumentError(f"unknown chat profile {body.profile!r}")
+        active_config = profiles[profile_id].config
+        active_provider = (chat_providers or {}).get(profile_id) or chat_provider or None
         cancel_event = threading.Event()
         worker = asyncio.create_task(
             asyncio.to_thread(
                 run_chat,
                 repo,
-                chat_config,
+                active_config,
                 body,
-                provider=chat_provider,
+                provider=active_provider,
                 cancel_event=cancel_event,
             )
         )

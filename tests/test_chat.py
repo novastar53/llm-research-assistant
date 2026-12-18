@@ -21,6 +21,7 @@ from scientist.chat import (
     SYSTEM_PROMPT,
     ChatCancelledError,
     ChatConfig,
+    ChatProfile,
     ChatRequest,
     ChatTimeoutError,
     run_chat,
@@ -33,7 +34,7 @@ from scientist.chat_provider import (
     ToolCall,
 )
 from scientist.chat_tools import MAX_CALLS_PER_STEP, ChatToolExecutor, is_secret_path
-from scientist.cli import _chat_config_from_args, build_parser
+from scientist.cli import _chat_config_from_args, _chat_profiles_from_args, build_parser
 from scientist.repository import ResearchRepository
 
 
@@ -1273,6 +1274,77 @@ def test_consulted_only_committed_when_sent_in_provider_request(
             ChatRequest(messages=[{"role": "user", "content": "read"}]),
             provider=FakeProvider(cancel_after_tool),
             cancel_event=cancel,
+        )
+
+
+def test_chat_profiles_listed_and_selected_without_exposing_keys(repo: Path) -> None:
+    add_experiment(repo, "baseline")
+    sabi_provider = FakeProvider([ProviderReply(content="from sabi")])
+    ollama_provider = FakeProvider([ProviderReply(content="from ollama")])
+    profiles = [
+        ChatProfile(
+            id="default",
+            label="Sabi-Noema 1.5",
+            config=ChatConfig(
+                base_url="https://example.modal.run/v1",
+                model="sabi-noema-1.5",
+                api_key="sabi-secret",
+                allow_hosted=True,
+            ),
+        ),
+        ChatProfile(
+            id="ollama",
+            label="Local Qwen",
+            config=ChatConfig(model="qwen2.5:3b", api_key="ollama-secret"),
+        ),
+    ]
+    client = TestClient(
+        create_app(
+            repo,
+            chat_profiles=profiles,
+            chat_providers={"default": sabi_provider, "ollama": ollama_provider},
+        )
+    )
+    status = client.get("/api/chat/status")
+    assert status.status_code == 200
+    assert "sabi-secret" not in status.text
+    assert "ollama-secret" not in status.text
+    data = status.json()
+    assert data["enabled"] is True
+    assert data["active_profile"] == "default"
+    assert [p["id"] for p in data["profiles"]] == ["default", "ollama"]
+
+    default_resp = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert default_resp.json()["answer"] == "from sabi"
+    assert default_resp.json()["model"] == "sabi-noema-1.5"
+
+    ollama_resp = client.post(
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "hi"}], "profile": "ollama"},
+    )
+    assert ollama_resp.status_code == 200
+    assert ollama_resp.json()["answer"] == "from ollama"
+    assert ollama_resp.json()["model"] == "qwen2.5:3b"
+    assert len(ollama_provider.calls) == 1
+
+    rejected = client.post(
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "hi"}], "profile": "arbitrary"},
+    )
+    assert rejected.status_code == 400
+    assert len(sabi_provider.calls) == 1
+    assert len(ollama_provider.calls) == 1
+
+    # CLI profile construction rejects credentials embedded in JSON.
+    parser = build_parser()
+    with pytest.raises(Exception, match="extra_forbidden"):
+        _chat_profiles_from_args(
+            parser.parse_args(["serve", "--chat", "--chat-model", "sabi-noema-1.5"]),
+            env={
+                "SCIENTIST_CHAT_PROFILES": json.dumps(
+                    {"bad": {"model": "m", "api_key": "should-not-be-allowed"}}
+                )
+            },
         )
 
 

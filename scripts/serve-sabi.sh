@@ -120,6 +120,11 @@ export SCIENTIST_CHAT_MAX_CONTEXT_CHARS="${SCIENTIST_CHAT_MAX_CONTEXT_CHARS:-200
 export SCIENTIST_CHAT_MAX_TOOL_CHARS="${SCIENTIST_CHAT_MAX_TOOL_CHARS:-4000}"
 export SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS="${SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS:-14000}"
 
+# Register a local Ollama profile alongside Sabi-Noema for in-GUI switching.
+if [[ -z "${SCIENTIST_CHAT_PROFILES:-}" && "${SABI_DISABLE_LOCAL_PROFILE:-0}" != "1" ]]; then
+  export SCIENTIST_CHAT_PROFILES="{\"ollama\":{\"label\":\"${LOCAL_CHAT_MODEL:-qwen2.5:3b} (local Ollama)\",\"base_url\":\"http://127.0.0.1:11434/v1\",\"model\":\"${LOCAL_CHAT_MODEL:-qwen2.5:3b}\",\"timeout_seconds\":60,\"max_context_chars\":120000}}"
+fi
+
 echo "Starting explorer with Sabi-Noema (${SCIENTIST_CHAT_MODEL}) at ${SCIENTIST_CHAT_ENDPOINT}" >&2
 
 if [[ -z "${SCIENTIST_BIN:-}" ]]; then

@@ -162,6 +162,17 @@ verified source opens that exact committed file in the historical file view.
   settings can be overridden in `.env`. Because Modal scales the L4 container
   to zero after ~60 idle seconds, the first request after an idle period may
   take tens of seconds while the 15.5 GiB weights load.
+
+  **Switching models in the GUI:** `serve-sabi.sh` also registers a local
+  Ollama profile (`qwen2.5:3b`, or `LOCAL_CHAT_MODEL`), so the Copilot header
+  shows a model dropdown to switch between Sabi-Noema (hosted) and Ollama
+  (local) without restarting the server. Your selection is remembered in
+  browser `localStorage` (profile ID only — credentials never leave the
+  backend). Additional startup profiles can be registered with repeatable
+  `--chat-profile ID=MODEL` flags (endpoint via
+  `SCIENTIST_CHAT_PROFILE_<ID>_ENDPOINT`, key via
+  `SCIENTIST_CHAT_API_KEY_<ID>`) or a `SCIENTIST_CHAT_PROFILES` JSON object;
+  requests naming an unregistered profile ID are rejected.
 - **Privacy boundary:** redirects are disabled and environment proxies are
   bypassed for loopback inference; provider responses are size-capped and
   error bodies are redacted before display. `POST /api/chat` requires

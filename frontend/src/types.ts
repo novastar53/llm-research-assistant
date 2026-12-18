@@ -65,6 +65,14 @@ export interface ApiError {
 
 export type ChatDestination = 'local' | 'hosted' | 'disabled'
 
+export interface ChatProfileInfo {
+  id: string
+  label: string
+  model: string
+  base_url: string
+  destination: ChatDestination
+}
+
 export interface ChatStatus {
   enabled: boolean
   model: string | null
@@ -72,6 +80,8 @@ export interface ChatStatus {
   destination: ChatDestination
   allow_hosted: boolean
   max_steps: number
+  active_profile?: string | null
+  profiles?: ChatProfileInfo[]
   error: string | null
 }
 
@@ -116,6 +126,7 @@ export interface ChatRequest {
   messages: ChatTurn[]
   experiment_id: string | null
   commit: string | null
+  profile?: string | null
 }
 
 export interface ChatResponse {
@@ -127,4 +138,5 @@ export interface ChatResponse {
   incomplete: boolean
   warnings: string[]
   usage: ChatUsage | null
+  model?: string | null
 }
