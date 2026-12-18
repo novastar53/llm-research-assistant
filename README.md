@@ -129,6 +129,64 @@ verified source opens that exact committed file in the historical file view.
   URL uses `https://`. Repository excerpts and questions are sent to that
   hosted endpoint when you opt in; redirects and URL-embedded credentials are
   rejected.
+
+- **Sabi-Noema on Modal:** with a Modal deployment of
+  [Sabi-Noema-1.5](https://huggingface.co/sabicap/sabi-noema-1.5-GGUF) behind
+  [Modal proxy authentication](https://modal.com/docs/guide/webhook-proxy-auth),
+  put the proxy token in a gitignored `.env` file at the research assistant's
+  installation root (the directory containing `scripts/serve-sabi.sh`):
+
+  ```dotenv
+  SABI_URL=https://<workspace>--sabi-noema-15-serve.modal.run
+  SABI_PROXY_KEY=<modal-proxy-token-id>
+  SABI_PROXY_SECRET=<modal-proxy-token-secret>
+  # Optional overrides:
+  # SABI_MODEL=sabi-noema-1.5
+  ```
+
+  Then start the explorer with the reusable script, passing any normal
+  `serve` options (`--host`, `--port`, etc.):
+
+  ```bash
+  ./scripts/serve-sabi.sh --repo /path/to/experiments --host 127.0.0.1 --port 8000
+  ```
+
+  For security, `.env` is auto-loaded only from the research assistant's
+  installation directory — never from the current working directory or the
+  target experiment repository, so an untrusted checkout cannot override
+  `SABI_URL` and redirect your credentials. To load a token file from
+  elsewhere (for example, another project's `.env`), pass it explicitly with
+  `--env-file /path/to/.env`.
+
+  The script validates the required variables, maps
+  `SABI_PROXY_KEY.SABI_PROXY_SECRET` to `SCIENTIST_CHAT_API_KEY` (combined
+  bearer auth), sets the endpoint to `${SABI_URL%/}/v1` with hosted opt-in and
+  a 180 s timeout, and sizes the context/output budgets for Sabi-Noema's
+  shared 8,192-token window (`SCIENTIST_CHAT_MAX_CONTEXT_CHARS=26000`,
+  `SCIENTIST_CHAT_MAX_TOOL_CHARS=4000`,
+  `SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS=16000`,
+  `SCIENTIST_CHAT_MAX_OUTPUT_TOKENS=1024`), keeping the cumulative tool
+  budget below the total context limit so delivered file contents are not
+  trimmed to make room for later calls. Once the tool budget is exhausted
+  (or a file range was already read in the turn), the copilot stops calling
+  tools and synthesizes from the evidence already delivered. All `SCIENTIST_CHAT_*` budget
+  settings can be overridden in `.env`. To keep multi-step turns responsive
+  on a single L4, `serve-sabi.sh` disables verbose reasoning by default
+  (`SABI_ENABLE_THINKING=0`; set `1` for deep reasoning) and allows up to
+  `SCIENTIST_CHAT_TURN_TIMEOUT=600` seconds per turn. Because Modal scales the
+  L4 container to zero after ~60 idle seconds, the first request after an idle
+  period may take tens of seconds while the 15.5 GiB weights load.
+
+  **Switching models in the GUI:** `serve-sabi.sh` also registers a local
+  Ollama profile (`qwen2.5:3b`, or `LOCAL_CHAT_MODEL`), so the Copilot header
+  shows a model dropdown to switch between Sabi-Noema (hosted) and Ollama
+  (local) without restarting the server. Your selection is remembered in
+  browser `localStorage` (profile ID only — credentials never leave the
+  backend). Additional startup profiles can be registered with repeatable
+  `--chat-profile ID=MODEL` flags (endpoint via
+  `SCIENTIST_CHAT_PROFILE_<ID>_ENDPOINT`, key via
+  `SCIENTIST_CHAT_API_KEY_<ID>`) or a `SCIENTIST_CHAT_PROFILES` JSON object;
+  requests naming an unregistered profile ID are rejected.
 - **Privacy boundary:** redirects are disabled and environment proxies are
   bypassed for loopback inference; provider responses are size-capped and
   error bodies are redacted before display. `POST /api/chat` requires

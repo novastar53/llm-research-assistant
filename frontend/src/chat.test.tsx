@@ -212,6 +212,7 @@ describe('ChatPanel', () => {
       messages: [{ role: 'user', content: 'What did this establish?' }],
       experiment_id: 'baseline',
       commit: COMMIT_A,
+      profile: null,
     })
     expect(container?.querySelector('.chat-message--assistant strong')?.textContent).toBe('0.50')
     expect(container?.textContent).toContain('120 prompt + 25 completion (145 total) tokens')
@@ -219,6 +220,80 @@ describe('ChatPanel', () => {
     const sourceButton = container!.querySelector<HTMLButtonElement>('.chat-source')!
     await act(async () => click(sourceButton))
     expect(onOpenSource).toHaveBeenCalledWith(source)
+  })
+
+  it('switches between configured model profiles in the GUI', async () => {
+    const multiStatus: ChatStatus = {
+      ...enabledStatus,
+      model: 'sabi-noema-1.5',
+      destination: 'hosted',
+      allow_hosted: true,
+      active_profile: 'default',
+      profiles: [
+        {
+          id: 'default',
+          label: 'Sabi-Noema 1.5',
+          model: 'sabi-noema-1.5',
+          base_url: 'https://example.modal.run/v1',
+          destination: 'hosted',
+        },
+        {
+          id: 'ollama',
+          label: 'Qwen 2.5 3B (local)',
+          model: 'qwen2.5:3b',
+          base_url: 'http://127.0.0.1:11434/v1',
+          destination: 'local',
+        },
+      ],
+    }
+    const response: ChatResponse = {
+      answer: 'Local answer.',
+      sources: [],
+      dropped_sources: [],
+      tool_calls: [],
+      steps: 1,
+      incomplete: false,
+      warnings: [],
+      usage: null,
+      model: 'qwen2.5:3b',
+    }
+    const store = new Map<string, string>()
+    const storageMock = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    }
+    Object.defineProperty(window, 'localStorage', { value: storageMock, configurable: true })
+    const calls: { url: string; init?: RequestInit }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init })
+        return url === '/api/chat/status' ? jsonResponse(multiStatus) : jsonResponse(response)
+      }),
+    )
+    await mount(
+      <ChatPanel graph={graph} selectedId={null} revision={{ kind: 'head' }} onOpenSource={vi.fn()} onClose={vi.fn()} />,
+    )
+    const select = container!.querySelector<HTMLSelectElement>('select[aria-label="Copilot model"]')!
+    expect(select).toBeTruthy()
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['default', 'ollama'])
+
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(select), 'value')?.set
+    await act(async () => {
+      setter?.call(select, 'ollama')
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(storageMock.getItem('scientist.chat.profile')).toBe('ollama')
+
+    await act(async () => setValue(container!.querySelector('textarea')!, 'switch check'))
+    await act(async () => {
+      container!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    const chatCall = calls.find((c) => c.url === '/api/chat')!
+    expect(JSON.parse(String(chatCall.init?.body)).profile).toBe('ollama')
+    expect(container?.textContent).toContain('[qwen2.5:3b]')
   })
 
   it('marks partially delivered sources with a partial badge and detail tooltip', async () => {

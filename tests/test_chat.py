@@ -7,7 +7,7 @@ import json
 import threading
 import urllib.error
 from dataclasses import replace
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ from scientist.chat import (
     SYSTEM_PROMPT,
     ChatCancelledError,
     ChatConfig,
+    ChatProfile,
     ChatRequest,
     ChatTimeoutError,
     run_chat,
@@ -33,7 +34,7 @@ from scientist.chat_provider import (
     ToolCall,
 )
 from scientist.chat_tools import MAX_CALLS_PER_STEP, ChatToolExecutor, is_secret_path
-from scientist.cli import _chat_config_from_args, build_parser
+from scientist.cli import _chat_config_from_args, _chat_profiles_from_args, build_parser
 from scientist.repository import ResearchRepository
 
 
@@ -552,11 +553,42 @@ def test_cli_chat_configuration() -> None:
         parser.parse_args(["serve", "--chat", "--chat-model", "qwen2.5:3b"]), env={}
     )
     assert cfg is not None and cfg.destination == "local"
+    fast_cfg = _chat_config_from_args(
+        parser.parse_args(["serve"]),
+        env={
+            "SCIENTIST_CHAT_MODEL": "sabi-noema-1.5",
+            "SCIENTIST_CHAT_ENABLE_THINKING": "0",
+            "SCIENTIST_CHAT_TURN_TIMEOUT": "600",
+        },
+    )
+    assert fast_cfg is not None
+    assert fast_cfg.enable_thinking is False
+    assert fast_cfg.turn_timeout_seconds == 600
     env_cfg = _chat_config_from_args(
         parser.parse_args(["serve"]),
         env={"SCIENTIST_CHAT_MODEL": "qwen2.5:3b", "SCIENTIST_CHAT_API_KEY": "k"},
     )
     assert env_cfg is not None and env_cfg.api_key == "k"
+    sized = _chat_config_from_args(
+        parser.parse_args(["serve"]),
+        env={
+            "SCIENTIST_CHAT_MODEL": "sabi-noema-1.5",
+            "SCIENTIST_CHAT_ENDPOINT": "https://example.modal.run/v1",
+            "SCIENTIST_CHAT_ALLOW_HOSTED": "1",
+            "SCIENTIST_CHAT_TIMEOUT": "180",
+            "SCIENTIST_CHAT_MAX_CONTEXT_CHARS": "16000",
+            "SCIENTIST_CHAT_MAX_TOOL_CHARS": "4000",
+            "SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS": "10000",
+            "SCIENTIST_CHAT_MAX_OUTPUT_TOKENS": "512",
+        },
+    )
+    assert sized is not None
+    assert sized.destination == "hosted"
+    assert sized.timeout_seconds == 180
+    assert sized.max_context_chars == 16_000
+    assert sized.max_tool_chars == 4_000
+    assert sized.max_total_tool_chars == 10_000
+    assert sized.max_output_tokens == 512
 
 
 def test_api_status_and_errors_never_leak_credentials(chat_repo: tuple[Path, str, str]) -> None:
@@ -1005,7 +1037,7 @@ def test_cumulative_budget_covers_all_tools_and_response_cap(
         def log_message(self, format: str, *args: Any) -> None:
             pass
 
-    server = HTTPServer(("127.0.0.1", 0), BigHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BigHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -1065,6 +1097,64 @@ def test_final_step_tool_calls_paired_before_summary(chat_repo: tuple[Path, str,
     assert all(json.loads(m["content"])["error"] == "step_limit_reached" for m in tool_errors)
     assert summary_messages[-4]["tool_calls"]
     assert summary_messages[-1]["role"] == "user"
+
+
+def test_openai_adapter_parses_xml_style_tool_calls() -> None:
+    content = (
+        "Let me check that file.\n"
+        "<tool_call>\n<function=read_file>\n"
+        "<parameter=experiment_id>\n01\n</parameter>\n"
+        "<parameter=path>\nexperiment.md\n</parameter>\n"
+        "<parameter=max_lines>\n50\n</parameter>\n"
+        "</function>\n</tool_call>"
+    )
+    reply = OpenAICompatibleProvider._parse_reply(
+        {"choices": [{"message": {"role": "assistant", "content": content}}]}
+    )
+    assert reply.content == "Let me check that file."
+    assert len(reply.tool_calls) == 1
+    assert reply.tool_calls[0].name == "read_file"
+    assert json.loads(reply.tool_calls[0].arguments) == {
+        "experiment_id": "01",
+        "path": "experiment.md",
+        "max_lines": 50,
+    }
+    assert reply.raw_message["tool_calls"][0]["id"] == reply.tool_calls[0].id
+    assert reply.raw_message["content"] == "Let me check that file."
+
+
+def test_run_chat_executes_xml_tool_calls_with_valid_pairing(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    repo = ResearchRepository(path)
+    xml = (
+        "<tool_call>\n<function=read_file>\n"
+        "<parameter=experiment_id>\ndouble-q\n</parameter>\n"
+        "<parameter=path>\nresults.json\n</parameter>\n"
+        "</function>\n</tool_call>"
+    )
+    parsed = OpenAICompatibleProvider._parse_reply(
+        {"choices": [{"message": {"role": "assistant", "content": xml}}]}
+    )
+    provider = FakeProvider(
+        [
+            parsed,
+            ProviderReply(content="The mean return is 12.5."),
+        ]
+    )
+    result = run_chat(
+        repo,
+        ChatConfig(model="fake"),
+        ChatRequest(messages=[{"role": "user", "content": "return?"}]),
+        provider=provider,
+    )
+    assert result.answer == "The mean return is 12.5."
+    assert [(c.name, c.ok) for c in result.tool_calls] == [("read_file", True)]
+    second_messages = provider.calls[1]["messages"]
+    assistant = next(m for m in second_messages if m.get("tool_calls"))
+    tool_resp = next(m for m in second_messages if m["role"] == "tool")
+    assert tool_resp["tool_call_id"] == assistant["tool_calls"][0]["id"]
 
 
 def test_openai_adapter_rejects_malformed_tool_payloads() -> None:
@@ -1195,6 +1285,77 @@ def test_consulted_only_committed_when_sent_in_provider_request(
             ChatRequest(messages=[{"role": "user", "content": "read"}]),
             provider=FakeProvider(cancel_after_tool),
             cancel_event=cancel,
+        )
+
+
+def test_chat_profiles_listed_and_selected_without_exposing_keys(repo: Path) -> None:
+    add_experiment(repo, "baseline")
+    sabi_provider = FakeProvider([ProviderReply(content="from sabi")])
+    ollama_provider = FakeProvider([ProviderReply(content="from ollama")])
+    profiles = [
+        ChatProfile(
+            id="default",
+            label="Sabi-Noema 1.5",
+            config=ChatConfig(
+                base_url="https://example.modal.run/v1",
+                model="sabi-noema-1.5",
+                api_key="sabi-secret",
+                allow_hosted=True,
+            ),
+        ),
+        ChatProfile(
+            id="ollama",
+            label="Local Qwen",
+            config=ChatConfig(model="qwen2.5:3b", api_key="ollama-secret"),
+        ),
+    ]
+    client = TestClient(
+        create_app(
+            repo,
+            chat_profiles=profiles,
+            chat_providers={"default": sabi_provider, "ollama": ollama_provider},
+        )
+    )
+    status = client.get("/api/chat/status")
+    assert status.status_code == 200
+    assert "sabi-secret" not in status.text
+    assert "ollama-secret" not in status.text
+    data = status.json()
+    assert data["enabled"] is True
+    assert data["active_profile"] == "default"
+    assert [p["id"] for p in data["profiles"]] == ["default", "ollama"]
+
+    default_resp = client.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert default_resp.json()["answer"] == "from sabi"
+    assert default_resp.json()["model"] == "sabi-noema-1.5"
+
+    ollama_resp = client.post(
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "hi"}], "profile": "ollama"},
+    )
+    assert ollama_resp.status_code == 200
+    assert ollama_resp.json()["answer"] == "from ollama"
+    assert ollama_resp.json()["model"] == "qwen2.5:3b"
+    assert len(ollama_provider.calls) == 1
+
+    rejected = client.post(
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "hi"}], "profile": "arbitrary"},
+    )
+    assert rejected.status_code == 400
+    assert len(sabi_provider.calls) == 1
+    assert len(ollama_provider.calls) == 1
+
+    # CLI profile construction rejects credentials embedded in JSON.
+    parser = build_parser()
+    with pytest.raises(Exception, match="extra_forbidden"):
+        _chat_profiles_from_args(
+            parser.parse_args(["serve", "--chat", "--chat-model", "sabi-noema-1.5"]),
+            env={
+                "SCIENTIST_CHAT_PROFILES": json.dumps(
+                    {"bad": {"model": "m", "api_key": "should-not-be-allowed"}}
+                )
+            },
         )
 
 
@@ -1374,3 +1535,102 @@ def test_trimming_preserves_pinned_context_and_tool_groups(
     # The step-1 group (4 calls) was dropped whole once tool bodies were withheld.
     final_messages = provider.calls[3]["messages"]
     assert all(m.get("tool_call_id") not in {"g1a", "g1b", "l1c", "g1d"} for m in final_messages)
+
+
+def test_withheld_tool_payload_and_early_stop_on_budget_exhaustion(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    advance_branch(
+        path, "experiments/double-q", "notes.txt", "\n".join(f"row {i}" for i in range(80))
+    )
+    repo = ResearchRepository(path)
+
+    # A tight cumulative budget withholds the body and includes a synthesis hint.
+    executor = ChatToolExecutor(repo, max_tool_chars=400, max_total_tool_chars=950)
+    first = executor.execute(
+        "read_file", '{"experiment_id": "double-q", "path": "notes.txt"}', "r1"
+    )
+    assert first.ok is True
+    withheld = executor.execute(
+        "read_file",
+        '{"experiment_id": "double-q", "path": "notes.txt", "start_line": 40}',
+        "r2",
+    )
+    assert withheld.ok is False
+    assert withheld.withheld is True
+    assert withheld.payload["error"] == "context_budget_exceeded"
+    assert withheld.payload["message"] == (
+        "tool output exceeded the remaining context budget; synthesize with what you have"
+    )
+
+    # Once remaining_tool_chars drops below 256, run_chat stops offering tools
+    # on the next step instead of looping until max_steps on withheld retries.
+    provider = FakeProvider(
+        [
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call("read_file", {"experiment_id": "double-q", "path": "notes.txt"}, "c1")
+                ],
+            ),
+            ProviderReply(content="Verified notes.txt lines 1-80.\n\n```sources\n[]\n```"),
+        ]
+    )
+    result = run_chat(
+        repo,
+        ChatConfig(model="fake", max_tool_chars=400, max_total_tool_chars=950, max_steps=6),
+        ChatRequest(messages=[{"role": "user", "content": "read notes"}]),
+        provider=provider,
+    )
+    assert result.steps == 2
+    assert provider.calls[1]["tools"] is None
+    assert provider.calls[1]["tool_choice"] == "none"
+    assert any("tool output budget exhausted" in w for w in result.warnings)
+
+
+def test_duplicate_read_file_returns_stub_without_double_charging(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    advance_branch(
+        path, "experiments/double-q", "notes.txt", "\n".join(f"row {i}" for i in range(100))
+    )
+    repo = ResearchRepository(path)
+    executor = ChatToolExecutor(repo, max_tool_chars=400, max_total_tool_chars=2_000)
+    args = '{"experiment_id": "double-q", "path": "notes.txt"}'
+    first = executor.execute("read_file", args, "r1")
+    used_after_first = executor.used_tool_chars
+    second = executor.execute("read_file", args, "r2")
+
+    assert first.ok is True and second.ok is True
+    assert second.payload["already_read"] is True
+    assert "content" not in second.payload
+    assert executor.used_tool_chars - used_after_first < 300
+    # Distinct line ranges are still read.
+    third = executor.execute(
+        "read_file", '{"experiment_id": "double-q", "path": "notes.txt", "start_line": 51}', "r3"
+    )
+    assert third.ok is True and "already_read" not in third.payload
+
+
+def test_get_graph_omits_redundant_edge_commits_and_truncates_descriptions(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    manifest = json.loads(run_git(path, "show", "experiments/double-q:experiment.json"))
+    manifest["description"] = "d" * 300
+    run_git(path, "checkout", "--quiet", "experiments/double-q")
+    (path / "experiment.json").write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+    run_git(path, "add", "experiment.json")
+    run_git(path, "commit", "--quiet", "-m", "long description")
+    repo = ResearchRepository(path)
+    executor = ChatToolExecutor(repo)
+    result = executor.execute("get_graph", "{}", "g1")
+    assert result.ok is True
+    by_id = {node["id"]: node for node in result.payload["nodes"]}
+    assert len(by_id["double-q"]["description"]) == 240
+    assert by_id["double-q"]["description"].endswith("…")
+    assert all("source_commit" not in edge for edge in result.payload["edges"])
+    pinned = by_id["double-q"]["parents"][0]["commit"]
+    assert len(pinned) == 40

@@ -15,10 +15,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import runner
-from .chat import DEFAULT_ENDPOINT, ChatConfig
+from .chat import DEFAULT_ENDPOINT, ChatConfig, ChatProfile
 from .errors import InvalidArgumentError, ScientistError
 from .models import NewExperiment
 from .repository import ResearchRepository
@@ -149,11 +149,32 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="maximum tool-calling rounds per turn (default: env SCIENTIST_CHAT_MAX_STEPS or 6)",
     )
+    p_serve.add_argument(
+        "--chat-profile",
+        action="append",
+        default=[],
+        metavar="ID=MODEL",
+        help="register an extra selectable model profile (repeatable; endpoint via "
+        "SCIENTIST_CHAT_PROFILE_<ID>_ENDPOINT, API key via SCIENTIST_CHAT_API_KEY_<ID>)",
+    )
     return parser
 
 
 def _env_bool(value: str | None) -> bool:
     return (value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _optional_env_bool(value: str | None) -> bool | None:
+    cleaned = (value or "").strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in ("1", "true", "yes", "on"):
+        return True
+    if cleaned in ("0", "false", "no", "off"):
+        return False
+    raise InvalidArgumentError(
+        f"invalid boolean value for SCIENTIST_CHAT_ENABLE_THINKING: {value!r}"
+    )
 
 
 def _chat_config_from_args(
@@ -193,9 +214,96 @@ def _chat_config_from_args(
                 if args.chat_max_steps is not None
                 else int(environ.get("SCIENTIST_CHAT_MAX_STEPS", "6"))
             ),
+            max_output_tokens=int(environ.get("SCIENTIST_CHAT_MAX_OUTPUT_TOKENS", "1024")),
+            max_tool_chars=int(environ.get("SCIENTIST_CHAT_MAX_TOOL_CHARS", "16000")),
+            max_total_tool_chars=int(environ.get("SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS", "80000")),
+            max_context_chars=int(environ.get("SCIENTIST_CHAT_MAX_CONTEXT_CHARS", "120000")),
+            turn_timeout_seconds=float(environ.get("SCIENTIST_CHAT_TURN_TIMEOUT", "240")),
+            enable_thinking=_optional_env_bool(environ.get("SCIENTIST_CHAT_ENABLE_THINKING")),
         )
     except ValueError as exc:
         raise InvalidArgumentError(f"invalid chat configuration: {exc}") from exc
+
+
+class _ProfileSpec(BaseModel):
+    """Extra profile from SCIENTIST_CHAT_PROFILES; credentials are never accepted in JSON."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = Field(min_length=1, max_length=200)
+    label: str | None = Field(default=None, max_length=128)
+    base_url: str = DEFAULT_ENDPOINT
+    allow_hosted: bool = False
+    timeout_seconds: float = 60.0
+    max_steps: int = 6
+    max_output_tokens: int = 1024
+    max_tool_chars: int = 16_000
+    max_total_tool_chars: int = 80_000
+    max_context_chars: int = 120_000
+    turn_timeout_seconds: float = 240.0
+    enable_thinking: bool | None = None
+
+
+def _chat_profiles_from_args(
+    args: argparse.Namespace, env: dict[str, Any] | None = None
+) -> list[ChatProfile]:
+    environ = os.environ if env is None else env
+    default_cfg = _chat_config_from_args(args, env)
+    if default_cfg is None or not default_cfg.model:
+        return []
+    profiles = [ChatProfile(id="default", label=default_cfg.model, config=default_cfg)]
+    seen = {"default"}
+
+    raw_specs = environ.get("SCIENTIST_CHAT_PROFILES")
+    if raw_specs:
+        try:
+            decoded = json.loads(raw_specs)
+        except json.JSONDecodeError as exc:
+            raise InvalidArgumentError("SCIENTIST_CHAT_PROFILES must be valid JSON") from exc
+        if not isinstance(decoded, dict):
+            raise InvalidArgumentError("SCIENTIST_CHAT_PROFILES must be a JSON object")
+        for profile_id, raw_spec in decoded.items():
+            try:
+                spec = _ProfileSpec.model_validate(raw_spec)
+                config = ChatConfig(
+                    base_url=spec.base_url,
+                    model=spec.model,
+                    api_key=environ.get(f"SCIENTIST_CHAT_API_KEY_{profile_id.upper()}") or None,
+                    allow_hosted=spec.allow_hosted,
+                    timeout_seconds=spec.timeout_seconds,
+                    max_steps=spec.max_steps,
+                    max_output_tokens=spec.max_output_tokens,
+                    max_tool_chars=spec.max_tool_chars,
+                    max_total_tool_chars=spec.max_total_tool_chars,
+                    max_context_chars=spec.max_context_chars,
+                    turn_timeout_seconds=spec.turn_timeout_seconds,
+                    enable_thinking=spec.enable_thinking,
+                )
+                profiles.append(
+                    ChatProfile(id=profile_id, label=spec.label or spec.model, config=config)
+                )
+                seen.add(profile_id)
+            except ValidationError as exc:
+                raise InvalidArgumentError(
+                    f"invalid chat profile {profile_id!r}: {exc.errors(include_url=False)}"
+                ) from exc
+
+    for item in args.chat_profile:
+        profile_id, sep, model = item.partition("=")
+        if not sep or not profile_id or not model:
+            raise InvalidArgumentError("--chat-profile must be in the form ID=MODEL")
+        if profile_id in seen:
+            raise InvalidArgumentError(f"duplicate chat profile id: {profile_id!r}")
+        suffix = profile_id.upper()
+        config = ChatConfig(
+            base_url=environ.get(f"SCIENTIST_CHAT_PROFILE_{suffix}_ENDPOINT") or DEFAULT_ENDPOINT,
+            model=model,
+            api_key=environ.get(f"SCIENTIST_CHAT_API_KEY_{suffix}") or None,
+            allow_hosted=_env_bool(environ.get(f"SCIENTIST_CHAT_PROFILE_{suffix}_ALLOW_HOSTED")),
+        )
+        profiles.append(ChatProfile(id=profile_id, label=model, config=config))
+        seen.add(profile_id)
+    return profiles
 
 
 def _load_specs(path: str) -> list[NewExperiment]:
@@ -272,10 +380,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             from .api import create_app
 
-            chat_config = _chat_config_from_args(args)
+            chat_profiles = _chat_profiles_from_args(args)
             allowed = frozenset({"127.0.0.1", "localhost", "::1", args.host.lower()})
             app = create_app(
-                args.repo, chat_config=chat_config, allowed_hosts=allowed
+                args.repo, chat_profiles=chat_profiles or None, allowed_hosts=allowed
             )  # raises early on an invalid repository
             uvicorn.run(app, host=args.host, port=args.port)
         else:  # pragma: no cover - argparse enforces the command set

@@ -34,7 +34,6 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 MAX_HISTORY_MESSAGES = 12
 MAX_MESSAGE_CHARS = 16_000
-MAX_TOTAL_TIMEOUT_SECONDS = 240.0
 MIN_FINAL_SUMMARY_SECONDS = 1.0
 
 _SOURCES_BLOCK = re.compile(r"```sources[ \t]*\r?\n?(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -100,6 +99,8 @@ class ChatConfig(BaseModel):
     max_total_tool_chars: int = Field(default=80_000, ge=256, le=400_000)
     max_context_chars: int = Field(default=120_000, ge=8_000, le=500_000)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    turn_timeout_seconds: float = Field(default=240.0, gt=0, le=1800)
+    enable_thinking: bool | None = None
 
     @field_validator("base_url")
     @classmethod
@@ -158,12 +159,36 @@ class ChatTurn(BaseModel):
     content: str = Field(min_length=1, max_length=32_000)
 
 
+PROFILE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+
+
+class ChatProfile(BaseModel):
+    """One startup-configured model profile selectable by ID from the GUI."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(pattern=PROFILE_ID_PATTERN)
+    label: str = Field(min_length=1, max_length=128)
+    config: ChatConfig
+
+
+class ChatProfileInfo(BaseModel):
+    """Public, credential-free description of a configured chat profile."""
+
+    id: str
+    label: str
+    model: str
+    base_url: str
+    destination: Literal["local", "hosted", "disabled"]
+
+
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     messages: list[ChatTurn] = Field(min_length=1, max_length=40)
     experiment_id: str | None = Field(default=None, max_length=64)
     commit: str | None = Field(default=None, max_length=64)
+    profile: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def _last_is_user(self) -> ChatRequest:
@@ -179,6 +204,8 @@ class ChatStatus(BaseModel):
     destination: Literal["local", "hosted", "disabled"] = "disabled"
     allow_hosted: bool = False
     max_steps: int = 6
+    active_profile: str | None = None
+    profiles: list[ChatProfileInfo] = Field(default_factory=list)
     error: str | None = None
 
 
@@ -229,6 +256,7 @@ class ChatResponse(BaseModel):
     incomplete: bool = False
     warnings: list[str] = Field(default_factory=list)
     usage: ChatUsage | None = None
+    model: str | None = None
 
 
 class _CitedSource(BaseModel):
@@ -438,6 +466,11 @@ def run_chat(
         timeout_seconds=config.timeout_seconds,
         max_output_tokens=config.max_output_tokens,
         temperature=config.temperature,
+        extra_body=(
+            {"chat_template_kwargs": {"enable_thinking": config.enable_thinking}}
+            if config.enable_thinking is not None
+            else None
+        ),
     )
     executor = ChatToolExecutor(
         repo,
@@ -448,7 +481,7 @@ def run_chat(
     )
     cancel = cancel_event or threading.Event()
     deadline = time.monotonic() + min(
-        MAX_TOTAL_TIMEOUT_SECONDS, config.timeout_seconds * (config.max_steps + 1)
+        config.turn_timeout_seconds, config.timeout_seconds * (config.max_steps + 1)
     )
     usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     steps = 0
@@ -462,7 +495,9 @@ def run_chat(
         if remaining_seconds <= 0:
             raise ChatTimeoutError("chat turn exceeded its overall time budget")
         steps = step
-        allow_tools = step < config.max_steps
+        allow_tools = step < config.max_steps and executor.remaining_tool_chars >= 256
+        if step < config.max_steps and not allow_tools:
+            warnings.append("tool output budget exhausted; requesting a tool-free summary")
         if allow_tools and not _enforce_request_budget(
             messages, TOOL_SCHEMAS, config.max_context_chars, current_question=current_question
         ):
@@ -500,6 +535,7 @@ def run_chat(
                     else warnings
                 ),
                 usage=ChatUsage(**usage_totals, reported=bool(reply.usage)),
+                model=config.model,
             )
 
         # Every assistant tool_call_id must be paired with a tool response
@@ -508,9 +544,12 @@ def run_chat(
         if not allow_tools:
             for skipped in reply.tool_calls:
                 messages.append(_skipped_call_message(skipped, "step_limit_reached"))
-            warnings.append(
-                f"tool step limit ({config.max_steps}) reached; answer may be incomplete"
-            )
+            if step >= config.max_steps:
+                warnings.append(
+                    f"tool step limit ({config.max_steps}) reached; answer may be incomplete"
+                )
+            else:
+                warnings.append("tool output budget exhausted; answer may be incomplete")
             break
 
         if len(reply.tool_calls) > MAX_CALLS_PER_STEP:
@@ -533,8 +572,9 @@ def run_chat(
             {
                 "role": "user",
                 "content": (
-                    "Tool step budget reached. Summarize what you verified so far and state "
-                    "what remains unchecked."
+                    "Tool use has ended (step or output budget reached). Summarize what you "
+                    "verified so far and state what remains unchecked. Do not claim to have "
+                    "read files whose tool output was withheld."
                 ),
             }
         )
@@ -559,6 +599,7 @@ def run_chat(
             incomplete=True,
             warnings=warnings or [f"tool step limit ({config.max_steps}) reached"],
             usage=ChatUsage(**usage_totals, reported=bool(final_reply.usage)),
+            model=config.model,
         )
 
     return ChatResponse(
@@ -570,6 +611,7 @@ def run_chat(
         incomplete=True,
         warnings=warnings or [f"tool step limit ({config.max_steps}) reached"],
         usage=ChatUsage(**usage_totals, reported=bool(usage_totals["total_tokens"])),
+        model=config.model,
     )
 
 

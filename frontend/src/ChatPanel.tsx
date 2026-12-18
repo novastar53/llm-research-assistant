@@ -50,9 +50,34 @@ export function describeContext(graph: Graph, selectedId: string | null, revisio
  * component state (never written to Git or localStorage), and assistant
  * markdown goes through the same sanitized renderer as file previews.
  */
+const PROFILE_STORAGE_KEY = 'scientist.chat.profile'
+
+function readSavedProfile(): string | null {
+  try {
+    const storage = window.localStorage
+    return storage && typeof storage.getItem === 'function'
+      ? storage.getItem(PROFILE_STORAGE_KEY)
+      : null
+  } catch {
+    return null
+  }
+}
+
+function saveProfile(id: string) {
+  try {
+    const storage = window.localStorage
+    if (storage && typeof storage.setItem === 'function') {
+      storage.setItem(PROFILE_STORAGE_KEY, id)
+    }
+  } catch {
+    // storage may be unavailable in private browsing; selection still works in-memory
+  }
+}
+
 export function ChatPanel({ graph, selectedId, revision, onOpenSource, onClose }: ChatPanelProps) {
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [statusError, setStatusError] = useState<ApiError | null>(null)
+  const [selectedProfile, setSelectedProfile] = useState<string | null>(readSavedProfile)
   const [messages, setMessages] = useState<DisplayMessage[]>([])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
@@ -79,6 +104,12 @@ export function ChatPanel({ graph, selectedId, revision, onOpenSource, onClose }
 
   const context = describeContext(graph, selectedId, revision)
   const disabled = Boolean(statusError) || (status !== null && !status.enabled)
+  const profiles = status?.profiles ?? []
+  const activeProfile =
+    profiles.find((p) => p.id === selectedProfile) ??
+    profiles.find((p) => p.id === status?.active_profile) ??
+    profiles[0] ??
+    null
 
   const send = () => {
     const text = input.trim()
@@ -109,6 +140,7 @@ export function ChatPanel({ graph, selectedId, revision, onOpenSource, onClose }
           ],
           experiment_id: context.experimentId,
           commit: context.commit,
+          profile: activeProfile?.id ?? null,
         },
         controller.signal,
       )
@@ -153,9 +185,33 @@ export function ChatPanel({ graph, selectedId, revision, onOpenSource, onClose }
               <span className="badge">checking…</span>
             ) : status.enabled ? (
               <>
-                <span className={`status-dot status-dot--${status.destination}`} aria-hidden="true" />
-                <span className="mono">{status.model}</span>
-                <span className="badge">{status.destination}</span>
+                <span
+                  className={`status-dot status-dot--${activeProfile?.destination ?? status.destination}`}
+                  aria-hidden="true"
+                />
+                {profiles.length > 1 ? (
+                  <select
+                    className="chat-panel__model-select"
+                    aria-label="Copilot model"
+                    value={activeProfile?.id ?? ''}
+                    disabled={loading}
+                    onChange={(event) => {
+                      setSelectedProfile(event.target.value)
+                      saveProfile(event.target.value)
+                    }}
+                  >
+                    {profiles.map((profile) => (
+                      <option key={profile.id} value={profile.id} title={profile.base_url}>
+                        {profile.label} ({profile.destination})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <>
+                    <span className="mono">{status.model}</span>
+                    <span className="badge">{status.destination}</span>
+                  </>
+                )}
               </>
             ) : (
               <span className="badge">not configured</span>
@@ -204,7 +260,11 @@ export function ChatPanel({ graph, selectedId, revision, onOpenSource, onClose }
         {messages.map((msg, index) => (
           <div key={index} className={`chat-message chat-message--${msg.role}`}>
             <div className="chat-message__meta">
-              {msg.role === 'user' ? 'You' : 'Copilot'} <span className="muted">· {msg.contextLabel}</span>
+              {msg.role === 'user' ? 'You' : 'Copilot'}
+              {msg.role === 'assistant' && msg.response?.model && (
+                <span className="mono"> [{msg.response.model}]</span>
+              )}{' '}
+              <span className="muted">· {msg.contextLabel}</span>
             </div>
             {msg.role === 'assistant' ? (
               <div

@@ -94,9 +94,9 @@ def is_secret_path(path: str) -> bool:
 
 
 def _withheld_payload(remaining: int) -> dict[str, Any]:
-    if remaining < 64:
+    if remaining < 160:
         return {}
-    return {"error": "context_budget_exceeded", "withheld": True}
+    return {"error": "context_budget_exceeded", "withheld": True, "message": _BUDGET_MSG}
 
 
 class _StrictArgs(BaseModel):
@@ -138,9 +138,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "get_graph",
             "description": (
-                "Get the experiment graph: node IDs, titles, descriptions, branch HEAD commits, "
-                "and scientific parent->child edges pinned to exact commits. Optionally restrict "
-                "to one experiment's ancestors and/or descendants."
+                "Get the experiment graph: node IDs, titles, descriptions (up to 240 chars), "
+                "branch HEAD commits, and scientific parent->child lineage pinned to exact commits "
+                "in each node's parents. Optionally restrict to one experiment's ancestors "
+                "and/or descendants."
             ),
             "parameters": {
                 "type": "object",
@@ -310,6 +311,7 @@ class ChatToolExecutor:
         self.consulted: dict[tuple[str, str, str], ConsultedFile] = {}
         self.records: list[ToolExecution] = []
         self._titles: dict[str, str] | None = None
+        self._read_ranges: set[tuple[str, str, str, int, int]] = set()
 
     @property
     def remaining_tool_chars(self) -> int:
@@ -435,7 +437,39 @@ class ChatToolExecutor:
                 execution = self._list_files(call_id, args, commit)
             else:
                 commit = args.commit or self._default_commit_for(args.experiment_id)
+                range_key = (
+                    args.experiment_id,
+                    commit or "",
+                    args.path,
+                    args.start_line,
+                    args.max_lines,
+                )
+                if range_key in self._read_ranges:
+                    execution = ToolExecution(
+                        call_id=call_id,
+                        name=name,
+                        ok=True,
+                        experiment_id=args.experiment_id,
+                        commit=commit,
+                        path=args.path,
+                        payload={
+                            "already_read": True,
+                            "experiment_id": args.experiment_id,
+                            "commit": commit,
+                            "path": args.path,
+                            "start_line": args.start_line,
+                            "message": (
+                                "this exact file and line range was already returned earlier "
+                                "in this turn; use that earlier tool output"
+                            ),
+                        },
+                    )
+                    self._fit_to_budget(execution)
+                    self.records.append(execution)
+                    return execution
                 execution = self._read_file(call_id, args, commit)
+                if execution.ok and not execution.withheld:
+                    self._read_ranges.add(range_key)
         except ScientistError as exc:
             execution = self._error(call_id, name, exc.code, exc.message)
         self._fit_to_budget(execution)
@@ -468,7 +502,7 @@ class ChatToolExecutor:
 
     def _shrink_payload(self, execution: ToolExecution, remaining: int) -> dict[str, Any]:
         payload = execution.payload
-        if remaining < 160:
+        if remaining < 176:
             execution.withheld = True
             return _withheld_payload(remaining)
         if execution.name == "read_file":
@@ -531,7 +565,6 @@ class ChatToolExecutor:
             {
                 "source": edge.source,
                 "target": edge.target,
-                "source_commit": edge.source_commit,
                 "relationship": edge.relationship.value,
             }
             for edge in graph.edges
@@ -546,7 +579,8 @@ class ChatToolExecutor:
                     {
                         "id": node.manifest.id,
                         "title": node.manifest.title,
-                        "description": node.manifest.description,
+                        "description": (node.manifest.description or "")[:239]
+                        + ("…" if len(node.manifest.description or "") > 240 else ""),
                         "branch": node.branch,
                         "commit": node.commit,
                         "parents": [p.model_dump(mode="json") for p in node.manifest.parents],
