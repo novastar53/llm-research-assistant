@@ -495,7 +495,9 @@ def run_chat(
         if remaining_seconds <= 0:
             raise ChatTimeoutError("chat turn exceeded its overall time budget")
         steps = step
-        allow_tools = step < config.max_steps
+        allow_tools = step < config.max_steps and executor.remaining_tool_chars >= 256
+        if step < config.max_steps and not allow_tools:
+            warnings.append("tool output budget exhausted; requesting a tool-free summary")
         if allow_tools and not _enforce_request_budget(
             messages, TOOL_SCHEMAS, config.max_context_chars, current_question=current_question
         ):
@@ -542,9 +544,12 @@ def run_chat(
         if not allow_tools:
             for skipped in reply.tool_calls:
                 messages.append(_skipped_call_message(skipped, "step_limit_reached"))
-            warnings.append(
-                f"tool step limit ({config.max_steps}) reached; answer may be incomplete"
-            )
+            if step >= config.max_steps:
+                warnings.append(
+                    f"tool step limit ({config.max_steps}) reached; answer may be incomplete"
+                )
+            else:
+                warnings.append("tool output budget exhausted; answer may be incomplete")
             break
 
         if len(reply.tool_calls) > MAX_CALLS_PER_STEP:
@@ -567,8 +572,9 @@ def run_chat(
             {
                 "role": "user",
                 "content": (
-                    "Tool step budget reached. Summarize what you verified so far and state "
-                    "what remains unchecked."
+                    "Tool use has ended (step or output budget reached). Summarize what you "
+                    "verified so far and state what remains unchecked. Do not claim to have "
+                    "read files whose tool output was withheld."
                 ),
             }
         )

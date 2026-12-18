@@ -119,10 +119,13 @@ export SCIENTIST_CHAT_TURN_TIMEOUT="${SCIENTIST_CHAT_TURN_TIMEOUT:-600}"
 # (set SABI_ENABLE_THINKING=1 to enable deep reasoning traces).
 export SCIENTIST_CHAT_ENABLE_THINKING="${SCIENTIST_CHAT_ENABLE_THINKING:-${SABI_ENABLE_THINKING:-0}}"
 # Sabi-Noema-1.5 serves an 8,192-token context shared between prompt and output.
+# Keep the cumulative tool budget ~10k chars below MAX_CONTEXT_CHARS so the system
+# prompt, tool schemas, explorer context, and assistant calls do not crowd out
+# already-delivered file contents before the final answer.
 export SCIENTIST_CHAT_MAX_OUTPUT_TOKENS="${SCIENTIST_CHAT_MAX_OUTPUT_TOKENS:-1024}"
 export SCIENTIST_CHAT_MAX_CONTEXT_CHARS="${SCIENTIST_CHAT_MAX_CONTEXT_CHARS:-26000}"
 export SCIENTIST_CHAT_MAX_TOOL_CHARS="${SCIENTIST_CHAT_MAX_TOOL_CHARS:-4000}"
-export SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS="${SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS:-20000}"
+export SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS="${SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS:-16000}"
 
 # Register a local Ollama profile alongside Sabi-Noema for in-GUI switching.
 if [[ -z "${SCIENTIST_CHAT_PROFILES:-}" && "${SABI_DISABLE_LOCAL_PROFILE:-0}" != "1" ]]; then

@@ -157,8 +157,12 @@ verified source opens that exact committed file in the historical file view.
   a 180 s timeout, and sizes the context/output budgets for Sabi-Noema's
   shared 8,192-token window (`SCIENTIST_CHAT_MAX_CONTEXT_CHARS=26000`,
   `SCIENTIST_CHAT_MAX_TOOL_CHARS=4000`,
-  `SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS=20000`,
-  `SCIENTIST_CHAT_MAX_OUTPUT_TOKENS=1024`). All `SCIENTIST_CHAT_*` budget
+  `SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS=16000`,
+  `SCIENTIST_CHAT_MAX_OUTPUT_TOKENS=1024`), keeping the cumulative tool
+  budget below the total context limit so delivered file contents are not
+  trimmed to make room for later calls. Once the tool budget is exhausted
+  (or a file range was already read in the turn), the copilot stops calling
+  tools and synthesizes from the evidence already delivered. All `SCIENTIST_CHAT_*` budget
   settings can be overridden in `.env`. To keep multi-step turns responsive
   on a single L4, `serve-sabi.sh` disables verbose reasoning by default
   (`SABI_ENABLE_THINKING=0`; set `1` for deep reasoning) and allows up to

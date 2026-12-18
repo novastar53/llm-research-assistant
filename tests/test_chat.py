@@ -1535,3 +1535,102 @@ def test_trimming_preserves_pinned_context_and_tool_groups(
     # The step-1 group (4 calls) was dropped whole once tool bodies were withheld.
     final_messages = provider.calls[3]["messages"]
     assert all(m.get("tool_call_id") not in {"g1a", "g1b", "l1c", "g1d"} for m in final_messages)
+
+
+def test_withheld_tool_payload_and_early_stop_on_budget_exhaustion(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    advance_branch(
+        path, "experiments/double-q", "notes.txt", "\n".join(f"row {i}" for i in range(80))
+    )
+    repo = ResearchRepository(path)
+
+    # A tight cumulative budget withholds the body and includes a synthesis hint.
+    executor = ChatToolExecutor(repo, max_tool_chars=400, max_total_tool_chars=950)
+    first = executor.execute(
+        "read_file", '{"experiment_id": "double-q", "path": "notes.txt"}', "r1"
+    )
+    assert first.ok is True
+    withheld = executor.execute(
+        "read_file",
+        '{"experiment_id": "double-q", "path": "notes.txt", "start_line": 40}',
+        "r2",
+    )
+    assert withheld.ok is False
+    assert withheld.withheld is True
+    assert withheld.payload["error"] == "context_budget_exceeded"
+    assert withheld.payload["message"] == (
+        "tool output exceeded the remaining context budget; synthesize with what you have"
+    )
+
+    # Once remaining_tool_chars drops below 256, run_chat stops offering tools
+    # on the next step instead of looping until max_steps on withheld retries.
+    provider = FakeProvider(
+        [
+            ProviderReply(
+                content=None,
+                tool_calls=[
+                    tool_call("read_file", {"experiment_id": "double-q", "path": "notes.txt"}, "c1")
+                ],
+            ),
+            ProviderReply(content="Verified notes.txt lines 1-80.\n\n```sources\n[]\n```"),
+        ]
+    )
+    result = run_chat(
+        repo,
+        ChatConfig(model="fake", max_tool_chars=400, max_total_tool_chars=950, max_steps=6),
+        ChatRequest(messages=[{"role": "user", "content": "read notes"}]),
+        provider=provider,
+    )
+    assert result.steps == 2
+    assert provider.calls[1]["tools"] is None
+    assert provider.calls[1]["tool_choice"] == "none"
+    assert any("tool output budget exhausted" in w for w in result.warnings)
+
+
+def test_duplicate_read_file_returns_stub_without_double_charging(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    advance_branch(
+        path, "experiments/double-q", "notes.txt", "\n".join(f"row {i}" for i in range(100))
+    )
+    repo = ResearchRepository(path)
+    executor = ChatToolExecutor(repo, max_tool_chars=400, max_total_tool_chars=2_000)
+    args = '{"experiment_id": "double-q", "path": "notes.txt"}'
+    first = executor.execute("read_file", args, "r1")
+    used_after_first = executor.used_tool_chars
+    second = executor.execute("read_file", args, "r2")
+
+    assert first.ok is True and second.ok is True
+    assert second.payload["already_read"] is True
+    assert "content" not in second.payload
+    assert executor.used_tool_chars - used_after_first < 300
+    # Distinct line ranges are still read.
+    third = executor.execute(
+        "read_file", '{"experiment_id": "double-q", "path": "notes.txt", "start_line": 51}', "r3"
+    )
+    assert third.ok is True and "already_read" not in third.payload
+
+
+def test_get_graph_omits_redundant_edge_commits_and_truncates_descriptions(
+    chat_repo: tuple[Path, str, str],
+) -> None:
+    path, _, _ = chat_repo
+    manifest = json.loads(run_git(path, "show", "experiments/double-q:experiment.json"))
+    manifest["description"] = "d" * 300
+    run_git(path, "checkout", "--quiet", "experiments/double-q")
+    (path / "experiment.json").write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+    run_git(path, "add", "experiment.json")
+    run_git(path, "commit", "--quiet", "-m", "long description")
+    repo = ResearchRepository(path)
+    executor = ChatToolExecutor(repo)
+    result = executor.execute("get_graph", "{}", "g1")
+    assert result.ok is True
+    by_id = {node["id"]: node for node in result.payload["nodes"]}
+    assert len(by_id["double-q"]["description"]) == 240
+    assert by_id["double-q"]["description"].endswith("…")
+    assert all("source_commit" not in edge for edge in result.payload["edges"])
+    pinned = by_id["double-q"]["parents"][0]["commit"]
+    assert len(pinned) == 40
