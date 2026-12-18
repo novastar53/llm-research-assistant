@@ -159,9 +159,12 @@ verified source opens that exact committed file in the historical file view.
   `SCIENTIST_CHAT_MAX_TOOL_CHARS=4000`,
   `SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS=14000`,
   `SCIENTIST_CHAT_MAX_OUTPUT_TOKENS=1024`). All `SCIENTIST_CHAT_*` budget
-  settings can be overridden in `.env`. Because Modal scales the L4 container
-  to zero after ~60 idle seconds, the first request after an idle period may
-  take tens of seconds while the 15.5 GiB weights load.
+  settings can be overridden in `.env`. To keep multi-step turns responsive
+  on a single L4, `serve-sabi.sh` disables verbose reasoning by default
+  (`SABI_ENABLE_THINKING=0`; set `1` for deep reasoning) and allows up to
+  `SCIENTIST_CHAT_TURN_TIMEOUT=600` seconds per turn. Because Modal scales the
+  L4 container to zero after ~60 idle seconds, the first request after an idle
+  period may take tens of seconds while the 15.5 GiB weights load.
 
   **Switching models in the GUI:** `serve-sabi.sh` also registers a local
   Ollama profile (`qwen2.5:3b`, or `LOCAL_CHAT_MODEL`), so the Copilot header

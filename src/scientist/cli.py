@@ -164,6 +164,19 @@ def _env_bool(value: str | None) -> bool:
     return (value or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _optional_env_bool(value: str | None) -> bool | None:
+    cleaned = (value or "").strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in ("1", "true", "yes", "on"):
+        return True
+    if cleaned in ("0", "false", "no", "off"):
+        return False
+    raise InvalidArgumentError(
+        f"invalid boolean value for SCIENTIST_CHAT_ENABLE_THINKING: {value!r}"
+    )
+
+
 def _chat_config_from_args(
     args: argparse.Namespace, env: dict[str, Any] | None = None
 ) -> ChatConfig | None:
@@ -205,6 +218,8 @@ def _chat_config_from_args(
             max_tool_chars=int(environ.get("SCIENTIST_CHAT_MAX_TOOL_CHARS", "16000")),
             max_total_tool_chars=int(environ.get("SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS", "80000")),
             max_context_chars=int(environ.get("SCIENTIST_CHAT_MAX_CONTEXT_CHARS", "120000")),
+            turn_timeout_seconds=float(environ.get("SCIENTIST_CHAT_TURN_TIMEOUT", "240")),
+            enable_thinking=_optional_env_bool(environ.get("SCIENTIST_CHAT_ENABLE_THINKING")),
         )
     except ValueError as exc:
         raise InvalidArgumentError(f"invalid chat configuration: {exc}") from exc
@@ -225,6 +240,8 @@ class _ProfileSpec(BaseModel):
     max_tool_chars: int = 16_000
     max_total_tool_chars: int = 80_000
     max_context_chars: int = 120_000
+    turn_timeout_seconds: float = 240.0
+    enable_thinking: bool | None = None
 
 
 def _chat_profiles_from_args(
@@ -259,6 +276,8 @@ def _chat_profiles_from_args(
                     max_tool_chars=spec.max_tool_chars,
                     max_total_tool_chars=spec.max_total_tool_chars,
                     max_context_chars=spec.max_context_chars,
+                    turn_timeout_seconds=spec.turn_timeout_seconds,
+                    enable_thinking=spec.enable_thinking,
                 )
                 profiles.append(
                     ChatProfile(id=profile_id, label=spec.label or spec.model, config=config)

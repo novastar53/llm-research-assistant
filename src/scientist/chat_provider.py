@@ -155,6 +155,7 @@ class OpenAICompatibleProvider:
         timeout_seconds: float = 60.0,
         max_output_tokens: int = 1024,
         temperature: float = 0.2,
+        extra_body: dict[str, Any] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -163,6 +164,7 @@ class OpenAICompatibleProvider:
         self.timeout_seconds = timeout_seconds
         self.max_output_tokens = max_output_tokens
         self.temperature = temperature
+        self.extra_body = dict(extra_body) if extra_body else {}
         handlers: list[Any] = [_NoRedirectHandler()]
         if destination == "local":
             handlers.append(urllib.request.ProxyHandler({}))
@@ -191,6 +193,9 @@ class OpenAICompatibleProvider:
             payload["tools"] = tools
             if tool_choice is not None:
                 payload["tool_choice"] = tool_choice
+        for key, value in self.extra_body.items():
+            if key not in payload:
+                payload[key] = value
 
         headers = {
             "Content-Type": "application/json",

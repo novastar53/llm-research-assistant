@@ -34,7 +34,6 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 MAX_HISTORY_MESSAGES = 12
 MAX_MESSAGE_CHARS = 16_000
-MAX_TOTAL_TIMEOUT_SECONDS = 240.0
 MIN_FINAL_SUMMARY_SECONDS = 1.0
 
 _SOURCES_BLOCK = re.compile(r"```sources[ \t]*\r?\n?(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -100,6 +99,8 @@ class ChatConfig(BaseModel):
     max_total_tool_chars: int = Field(default=80_000, ge=256, le=400_000)
     max_context_chars: int = Field(default=120_000, ge=8_000, le=500_000)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    turn_timeout_seconds: float = Field(default=240.0, gt=0, le=1800)
+    enable_thinking: bool | None = None
 
     @field_validator("base_url")
     @classmethod
@@ -465,6 +466,11 @@ def run_chat(
         timeout_seconds=config.timeout_seconds,
         max_output_tokens=config.max_output_tokens,
         temperature=config.temperature,
+        extra_body=(
+            {"chat_template_kwargs": {"enable_thinking": config.enable_thinking}}
+            if config.enable_thinking is not None
+            else None
+        ),
     )
     executor = ChatToolExecutor(
         repo,
@@ -475,7 +481,7 @@ def run_chat(
     )
     cancel = cancel_event or threading.Event()
     deadline = time.monotonic() + min(
-        MAX_TOTAL_TIMEOUT_SECONDS, config.timeout_seconds * (config.max_steps + 1)
+        config.turn_timeout_seconds, config.timeout_seconds * (config.max_steps + 1)
     )
     usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     steps = 0

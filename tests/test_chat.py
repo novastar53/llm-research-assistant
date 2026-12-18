@@ -553,6 +553,17 @@ def test_cli_chat_configuration() -> None:
         parser.parse_args(["serve", "--chat", "--chat-model", "qwen2.5:3b"]), env={}
     )
     assert cfg is not None and cfg.destination == "local"
+    fast_cfg = _chat_config_from_args(
+        parser.parse_args(["serve"]),
+        env={
+            "SCIENTIST_CHAT_MODEL": "sabi-noema-1.5",
+            "SCIENTIST_CHAT_ENABLE_THINKING": "0",
+            "SCIENTIST_CHAT_TURN_TIMEOUT": "600",
+        },
+    )
+    assert fast_cfg is not None
+    assert fast_cfg.enable_thinking is False
+    assert fast_cfg.turn_timeout_seconds == 600
     env_cfg = _chat_config_from_args(
         parser.parse_args(["serve"]),
         env={"SCIENTIST_CHAT_MODEL": "qwen2.5:3b", "SCIENTIST_CHAT_API_KEY": "k"},
