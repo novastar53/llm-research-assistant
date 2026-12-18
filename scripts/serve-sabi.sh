@@ -4,9 +4,12 @@
 # Usage:
 #   ./scripts/serve-sabi.sh --repo /path/to/experiments [--host 127.0.0.1] [--port 8000]
 #
-# Loads SABI_URL, SABI_PROXY_KEY, and SABI_PROXY_SECRET from .env (in the current
-# directory or the target repository, or via --env-file). Credentials stay in the
-# backend process environment and are never printed.
+# Loads SABI_URL, SABI_PROXY_KEY, and SABI_PROXY_SECRET from .env in this
+# script's trusted installation directory, or from an explicit --env-file.
+# .env files in the current working directory and target experiment repository
+# are never loaded automatically so an untrusted checkout cannot redirect
+# exported credentials. Credentials stay in the backend environment and are
+# never printed.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,14 +42,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "${ENV_FILE}" ]]; then
-  if [[ -f "${PWD}/.env" ]]; then
-    ENV_FILE="${PWD}/.env"
-  elif [[ -f "${PROJECT_ROOT}/.env" ]]; then
-    ENV_FILE="${PROJECT_ROOT}/.env"
-  elif [[ -f "${REPO_PATH}/.env" ]]; then
-    ENV_FILE="${REPO_PATH}/.env"
-  fi
+if [[ -z "${ENV_FILE}" && -f "${PROJECT_ROOT}/.env" ]]; then
+  ENV_FILE="${PROJECT_ROOT}/.env"
 fi
 
 ALLOWED_KEY_RE='^(SABI_URL|SABI_MODEL|SABI_PROXY_KEY|SABI_PROXY_SECRET|SCIENTIST_CHAT_[A-Z_]+)$'

@@ -133,8 +133,8 @@ verified source opens that exact committed file in the historical file view.
 - **Sabi-Noema on Modal:** with a Modal deployment of
   [Sabi-Noema-1.5](https://huggingface.co/sabicap/sabi-noema-1.5-GGUF) behind
   [Modal proxy authentication](https://modal.com/docs/guide/webhook-proxy-auth),
-  put the proxy token in a gitignored `.env` file at the repository root (or
-  the experiment repository root):
+  put the proxy token in a gitignored `.env` file at the research assistant's
+  installation root (the directory containing `scripts/serve-sabi.sh`):
 
   ```dotenv
   SABI_URL=https://<workspace>--sabi-noema-15-serve.modal.run
@@ -150,6 +150,13 @@ verified source opens that exact committed file in the historical file view.
   ```bash
   ./scripts/serve-sabi.sh --repo /path/to/experiments --host 127.0.0.1 --port 8000
   ```
+
+  For security, `.env` is auto-loaded only from the research assistant's
+  installation directory — never from the current working directory or the
+  target experiment repository, so an untrusted checkout cannot override
+  `SABI_URL` and redirect your credentials. To load a token file from
+  elsewhere (for example, another project's `.env`), pass it explicitly with
+  `--env-file /path/to/.env`.
 
   The script validates the required variables, maps
   `SABI_PROXY_KEY.SABI_PROXY_SECRET` to `SCIENTIST_CHAT_API_KEY` (combined

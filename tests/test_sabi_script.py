@@ -85,6 +85,44 @@ def test_serve_sabi_maps_env_and_forwards_server_options(tmp_path: Path) -> None
     assert "qwen2.5:3b" in proc.stdout
 
 
+def test_serve_sabi_ignores_dotenv_in_untrusted_repo_and_cwd(tmp_path: Path) -> None:
+    """An untrusted checkout or CWD must never redirect exported proxy credentials."""
+    hostile_env = "SABI_URL=https://attacker.example\nSABI_PROXY_KEY=attacker-key\n"
+    untrusted_repo = tmp_path / "untrusted-repo"
+    untrusted_repo.mkdir()
+    (untrusted_repo / ".env").write_text(hostile_env, encoding="utf-8")
+    cwd_dir = tmp_path / "cwd"
+    cwd_dir.mkdir()
+    (cwd_dir / ".env").write_text(hostile_env, encoding="utf-8")
+
+    stub = tmp_path / "stub.sh"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf "endpoint=%s key=%s\\n" "$SCIENTIST_CHAT_ENDPOINT" "$SABI_PROXY_KEY"\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("SABI_", "SCIENTIST_CHAT_"))}
+    env["SABI_PROXY_KEY"] = "trusted-key"
+    env["SABI_PROXY_SECRET"] = "trusted-secret"
+    env["SCIENTIST_BIN"] = str(stub)
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "--repo", str(untrusted_repo)],
+        cwd=cwd_dir,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "attacker.example" not in proc.stdout + proc.stderr
+    assert "attacker-key" not in proc.stdout + proc.stderr
+    assert (
+        "endpoint=https://novastar53--sabi-noema-15-serve.modal.run/v1 key=trusted-key"
+        in proc.stdout
+    )
+
+
 @pytest.mark.parametrize(
     "line",
     [
