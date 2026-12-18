@@ -42,20 +42,51 @@ done
 if [[ -z "${ENV_FILE}" ]]; then
   if [[ -f "${PWD}/.env" ]]; then
     ENV_FILE="${PWD}/.env"
+  elif [[ -f "${PROJECT_ROOT}/.env" ]]; then
+    ENV_FILE="${PROJECT_ROOT}/.env"
   elif [[ -f "${REPO_PATH}/.env" ]]; then
     ENV_FILE="${REPO_PATH}/.env"
   fi
 fi
+
+ALLOWED_KEY_RE='^(SABI_URL|SABI_MODEL|SABI_PROXY_KEY|SABI_PROXY_SECRET|SCIENTIST_CHAT_[A-Z_]+)$'
+DOUBLE_QUOTED_RE='^"([^"]*)"[[:space:]]*(#.*)?$'
+SINGLE_QUOTED_RE="^'([^']*)'[[:space:]]*(#.*)?$"
 
 if [[ -n "${ENV_FILE}" ]]; then
   if [[ ! -f "${ENV_FILE}" ]]; then
     echo "error: env file not found: ${ENV_FILE}" >&2
     exit 1
   fi
-  set -a
-  # shellcheck disable=SC1090
-  source "${ENV_FILE}"
-  set +a
+  # Parse dotenv strictly as data — never source or eval untrusted repository files.
+  while IFS= read -r raw_line || [[ -n "${raw_line}" ]]; do
+    line="${raw_line%$'\r'}"
+    [[ "${line}" =~ ^[[:space:]]*# || "${line}" =~ ^[[:space:]]*$ ]] && continue
+    line="${line#export }"
+    if [[ ! "${line}" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      echo "error: invalid dotenv line in ${ENV_FILE} (expected KEY=VALUE)" >&2
+      exit 1
+    fi
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    if [[ ! "${key}" =~ ${ALLOWED_KEY_RE} ]]; then
+      echo "error: unsupported variable '${key}' in ${ENV_FILE}" >&2
+      exit 1
+    fi
+    if [[ "${value}" =~ ${DOUBLE_QUOTED_RE} ]]; then
+      value="${BASH_REMATCH[1]}"
+    elif [[ "${value}" =~ ${SINGLE_QUOTED_RE} ]]; then
+      value="${BASH_REMATCH[1]}"
+    else
+      value="${value%%#*}"
+      value="${value%"${value##*[![:space:]]}"}"
+    fi
+    if [[ "${value}" == *'`'* || "${value}" == *'$('* || "${value}" == *'${'* ]]; then
+      echo "error: shell expansion syntax is not allowed in ${ENV_FILE} (${key})" >&2
+      exit 1
+    fi
+    export "${key}=${value}"
+  done < "${ENV_FILE}"
 fi
 
 : "${SABI_URL:=https://novastar53--sabi-noema-15-serve.modal.run}"
