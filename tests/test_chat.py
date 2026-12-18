@@ -7,7 +7,7 @@ import json
 import threading
 import urllib.error
 from dataclasses import replace
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -557,6 +557,26 @@ def test_cli_chat_configuration() -> None:
         env={"SCIENTIST_CHAT_MODEL": "qwen2.5:3b", "SCIENTIST_CHAT_API_KEY": "k"},
     )
     assert env_cfg is not None and env_cfg.api_key == "k"
+    sized = _chat_config_from_args(
+        parser.parse_args(["serve"]),
+        env={
+            "SCIENTIST_CHAT_MODEL": "sabi-noema-1.5",
+            "SCIENTIST_CHAT_ENDPOINT": "https://example.modal.run/v1",
+            "SCIENTIST_CHAT_ALLOW_HOSTED": "1",
+            "SCIENTIST_CHAT_TIMEOUT": "180",
+            "SCIENTIST_CHAT_MAX_CONTEXT_CHARS": "16000",
+            "SCIENTIST_CHAT_MAX_TOOL_CHARS": "4000",
+            "SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS": "10000",
+            "SCIENTIST_CHAT_MAX_OUTPUT_TOKENS": "512",
+        },
+    )
+    assert sized is not None
+    assert sized.destination == "hosted"
+    assert sized.timeout_seconds == 180
+    assert sized.max_context_chars == 16_000
+    assert sized.max_tool_chars == 4_000
+    assert sized.max_total_tool_chars == 10_000
+    assert sized.max_output_tokens == 512
 
 
 def test_api_status_and_errors_never_leak_credentials(chat_repo: tuple[Path, str, str]) -> None:
@@ -1005,7 +1025,7 @@ def test_cumulative_budget_covers_all_tools_and_response_cap(
         def log_message(self, format: str, *args: Any) -> None:
             pass
 
-    server = HTTPServer(("127.0.0.1", 0), BigHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BigHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

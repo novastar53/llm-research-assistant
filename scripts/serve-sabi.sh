@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Start the Scientist explorer with the read-only copilot backed by Sabi-Noema on Modal.
+#
+# Usage:
+#   ./scripts/serve-sabi.sh --repo /path/to/experiments [--host 127.0.0.1] [--port 8000]
+#
+# Loads SABI_URL, SABI_PROXY_KEY, and SABI_PROXY_SECRET from .env (in the current
+# directory or the target repository, or via --env-file). Credentials stay in the
+# backend process environment and are never printed.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+REPO_PATH="."
+ENV_FILE=""
+EXTRA_ARGS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --repo)
+      [[ $# -ge 2 ]] || { echo "error: --repo requires a path" >&2; exit 2; }
+      REPO_PATH="$2"
+      shift 2
+      ;;
+    --repo=*)
+      REPO_PATH="${1#*=}"
+      shift
+      ;;
+    --env-file)
+      [[ $# -ge 2 ]] || { echo "error: --env-file requires a path" >&2; exit 2; }
+      ENV_FILE="$2"
+      shift 2
+      ;;
+    *)
+      EXTRA_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [[ -z "${ENV_FILE}" ]]; then
+  if [[ -f "${PWD}/.env" ]]; then
+    ENV_FILE="${PWD}/.env"
+  elif [[ -f "${REPO_PATH}/.env" ]]; then
+    ENV_FILE="${REPO_PATH}/.env"
+  fi
+fi
+
+if [[ -n "${ENV_FILE}" ]]; then
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    echo "error: env file not found: ${ENV_FILE}" >&2
+    exit 1
+  fi
+  set -a
+  # shellcheck disable=SC1090
+  source "${ENV_FILE}"
+  set +a
+fi
+
+: "${SABI_URL:=https://novastar53--sabi-noema-15-serve.modal.run}"
+: "${SABI_MODEL:=sabi-noema-1.5}"
+
+missing=()
+for var in SABI_PROXY_KEY SABI_PROXY_SECRET; do
+  if [[ -z "${!var:-}" ]]; then
+    missing+=("${var}")
+  fi
+done
+if [[ ${#missing[@]} -gt 0 ]]; then
+  echo "error: missing required environment variables: ${missing[*]}" >&2
+  echo "Set them in a gitignored .env file (or export them) before starting." >&2
+  exit 1
+fi
+
+if [[ "${SABI_URL}" != https://* ]]; then
+  echo "error: SABI_URL must use https://" >&2
+  exit 1
+fi
+
+export SCIENTIST_CHAT_API_KEY="${SABI_PROXY_KEY}.${SABI_PROXY_SECRET}"
+export SCIENTIST_CHAT_ENDPOINT="${SABI_URL%/}/v1"
+export SCIENTIST_CHAT_MODEL="${SABI_MODEL}"
+export SCIENTIST_CHAT_ALLOW_HOSTED=1
+export SCIENTIST_CHAT_TIMEOUT="${SCIENTIST_CHAT_TIMEOUT:-180}"
+# Sabi-Noema-1.5 serves an 8,192-token context shared between prompt and output.
+export SCIENTIST_CHAT_MAX_OUTPUT_TOKENS="${SCIENTIST_CHAT_MAX_OUTPUT_TOKENS:-1024}"
+export SCIENTIST_CHAT_MAX_CONTEXT_CHARS="${SCIENTIST_CHAT_MAX_CONTEXT_CHARS:-16000}"
+export SCIENTIST_CHAT_MAX_TOOL_CHARS="${SCIENTIST_CHAT_MAX_TOOL_CHARS:-4000}"
+export SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS="${SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS:-10000}"
+
+echo "Starting explorer with Sabi-Noema (${SCIENTIST_CHAT_MODEL}) at ${SCIENTIST_CHAT_ENDPOINT}" >&2
+
+if [[ -z "${SCIENTIST_BIN:-}" ]]; then
+  if [[ -x "${PROJECT_ROOT}/.venv/bin/scientist" ]]; then
+    SCIENTIST_BIN="${PROJECT_ROOT}/.venv/bin/scientist"
+  else
+    SCIENTIST_BIN="$(command -v scientist || true)"
+  fi
+fi
+if [[ -z "${SCIENTIST_BIN}" ]]; then
+  echo "error: scientist CLI not found; run 'uv sync' in ${PROJECT_ROOT}" >&2
+  exit 1
+fi
+
+exec "${SCIENTIST_BIN}" --repo "${REPO_PATH}" serve --chat --chat-allow-hosted "${EXTRA_ARGS[@]}"

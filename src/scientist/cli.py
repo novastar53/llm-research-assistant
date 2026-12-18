@@ -193,6 +193,10 @@ def _chat_config_from_args(
                 if args.chat_max_steps is not None
                 else int(environ.get("SCIENTIST_CHAT_MAX_STEPS", "6"))
             ),
+            max_output_tokens=int(environ.get("SCIENTIST_CHAT_MAX_OUTPUT_TOKENS", "1024")),
+            max_tool_chars=int(environ.get("SCIENTIST_CHAT_MAX_TOOL_CHARS", "16000")),
+            max_total_tool_chars=int(environ.get("SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS", "80000")),
+            max_context_chars=int(environ.get("SCIENTIST_CHAT_MAX_CONTEXT_CHARS", "120000")),
         )
     except ValueError as exc:
         raise InvalidArgumentError(f"invalid chat configuration: {exc}") from exc

@@ -129,6 +129,39 @@ verified source opens that exact committed file in the historical file view.
   URL uses `https://`. Repository excerpts and questions are sent to that
   hosted endpoint when you opt in; redirects and URL-embedded credentials are
   rejected.
+
+- **Sabi-Noema on Modal:** with a Modal deployment of
+  [Sabi-Noema-1.5](https://huggingface.co/sabicap/sabi-noema-1.5-GGUF) behind
+  [Modal proxy authentication](https://modal.com/docs/guide/webhook-proxy-auth),
+  put the proxy token in a gitignored `.env` file at the repository root (or
+  the experiment repository root):
+
+  ```dotenv
+  SABI_URL=https://<workspace>--sabi-noema-15-serve.modal.run
+  SABI_PROXY_KEY=<modal-proxy-token-id>
+  SABI_PROXY_SECRET=<modal-proxy-token-secret>
+  # Optional overrides:
+  # SABI_MODEL=sabi-noema-1.5
+  ```
+
+  Then start the explorer with the reusable script, passing any normal
+  `serve` options (`--host`, `--port`, etc.):
+
+  ```bash
+  ./scripts/serve-sabi.sh --repo /path/to/experiments --host 127.0.0.1 --port 8000
+  ```
+
+  The script validates the required variables, maps
+  `SABI_PROXY_KEY.SABI_PROXY_SECRET` to `SCIENTIST_CHAT_API_KEY` (combined
+  bearer auth), sets the endpoint to `${SABI_URL%/}/v1` with hosted opt-in and
+  a 180 s timeout, and sizes the context/output budgets for Sabi-Noema's
+  shared 8,192-token window (`SCIENTIST_CHAT_MAX_CONTEXT_CHARS=16000`,
+  `SCIENTIST_CHAT_MAX_TOOL_CHARS=4000`,
+  `SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS=10000`,
+  `SCIENTIST_CHAT_MAX_OUTPUT_TOKENS=1024`). All `SCIENTIST_CHAT_*` budget
+  settings can be overridden in `.env`. Because Modal scales the L4 container
+  to zero after ~60 idle seconds, the first request after an idle period may
+  take tens of seconds while the 15.5 GiB weights load.
 - **Privacy boundary:** redirects are disabled and environment proxies are
   bypassed for loopback inference; provider responses are size-capped and
   error bodies are redacted before display. `POST /api/chat` requires
