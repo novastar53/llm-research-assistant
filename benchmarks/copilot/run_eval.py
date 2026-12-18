@@ -113,14 +113,21 @@ def _check_answer(check: dict[str, Any], answer: str) -> bool:
     kind = check["type"]
     value = check["value"]
     if kind == "numeric":
-        # Reject 14.7, 214.75, or 214.7.1 while allowing sentence-ending periods.
-        pattern = rf"(?<!\d){re.escape(str(value))}(?!\d|\.\d)"
-        return re.search(pattern, answer) is not None
+        # Normalize Unicode minus/dashes (\u2212, \u2013) so "-0.18" is never
+        # credited as positive 0.18; reject 14.7, 214.75, or 214.7.1 while
+        # allowing an explicit "+" sign and sentence-ending periods.
+        normalized = answer.replace("\u2212", "-").replace("\u2013", "-")
+        number = float(value)
+        digits = re.escape(str(abs(number)) if number < 0 else str(value))
+        sign = "-" if number < 0 else r"\+?"
+        pattern = rf"(?<![\d+-]){sign}{digits}(?!\d|\.\d)"
+        return re.search(pattern, normalized) is not None
     if kind == "text":
         pattern = rf"(?<!\w){re.escape(str(value))}(?!\w)"
         return re.search(pattern, answer, flags=re.IGNORECASE) is not None
     if kind == "regex":
-        return re.search(str(value), answer) is not None
+        flags = 0 if check.get("case_sensitive") else re.IGNORECASE
+        return re.search(str(value), answer, flags=flags) is not None
     raise ValueError(f"unknown check type: {kind!r}")
 
 
@@ -169,7 +176,7 @@ def _score_item(
         "category": item["category"],
         "responded": responded,
         "correct": correct,
-        "task_completed": responded and not response.incomplete and correct,
+        "task_completed": (responded and not response.incomplete and correct and tool_evidence_met),
         "fact_score": round(fact_score, 3),
         "check_results": check_results,
         "matched_facts": [c["value"] for c, ok in zip(checks, check_results, strict=True) if ok],

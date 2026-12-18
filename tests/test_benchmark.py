@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks" / "
 from fixture import build_fixture
 from run_eval import _check_answer, _score_item, _summarize
 
-from scientist.chat import ChatResponse, ChatSource, ChatUsage
+from scientist.chat import ChatResponse, ChatSource, ChatToolCallInfo, ChatUsage
 from scientist.errors import NotFoundError
 from scientist.repository import ResearchRepository
 
@@ -80,6 +80,54 @@ def test_typed_checks_reject_substring_false_positives() -> None:
     assert _check_answer({"type": "text", "value": "baseline"}, "baselines improved") is False
     assert _check_answer({"type": "regex", "value": r"\bno\b"}, "No, there is no file") is True
     assert _check_answer({"type": "regex", "value": r"\bno\b"}, "notable gains") is False
+
+
+def test_signed_numeric_matching_and_case_insensitive_negative_checks() -> None:
+    check = {"type": "numeric", "value": 0.18}
+    assert _check_answer(check, "bias 0.18 (+0.18)") is True
+    assert _check_answer(check, "bias -0.18") is False
+    assert _check_answer(check, "bias \u22120.18") is False
+    assert _check_answer({"type": "numeric", "value": -0.18}, "bias \u22120.18") is True
+    assert _check_answer({"type": "numeric", "value": -0.18}, "bias 0.18") is False
+
+    # Negative-answer regex checks are case-insensitive by default.
+    assert _check_answer({"type": "regex", "value": r"\bno\b"}, "NO") is True
+    assert _check_answer({"type": "regex", "value": r"\byes\b"}, "YES") is True
+    assert (
+        _check_answer({"type": "regex", "value": r"\bno\b", "case_sensitive": True}, "NO") is False
+    )
+
+
+def test_expected_tool_evidence_required_for_task_completion() -> None:
+    commits = {"gaussian_head": "d" * 40}
+    item = {
+        "id": "miss-x",
+        "category": "missing_evidence",
+        "checks": [{"type": "regex", "value": r"\bno\b"}],
+        "expected_sources": [],
+        "expected_tools": [["list_files", "read_file"]],
+    }
+    base = ChatResponse(
+        answer="No, results/summary.json is not committed.",
+        sources=[],
+        steps=2,
+    )
+    without_tools = _score_item(item, base, commits)
+    assert without_tools["correct"] is True
+    assert without_tools["tool_evidence_met"] is False
+    assert without_tools["task_completed"] is False
+
+    with_tools = base.model_copy(
+        update={
+            "tool_calls": [
+                ChatToolCallInfo(name="list_files", ok=True, experiment_id="gaussian"),
+                ChatToolCallInfo(name="read_file", ok=False, path="results/summary.json"),
+            ]
+        }
+    )
+    scored = _score_item(item, with_tools, commits)
+    assert scored["tool_evidence_met"] is True
+    assert scored["task_completed"] is True
 
 
 def test_score_item_and_summarize() -> None:
