@@ -4,6 +4,7 @@ import type {
   ChatResponse,
   ChatStatus,
   Experiment,
+  ExperimentCommit,
   FileListing,
   Graph,
   TextFile,
@@ -78,6 +79,8 @@ export const api = {
   chatStatus: (signal?: AbortSignal): Promise<ChatStatus> => getJson('/api/chat/status', signal),
   chat: (request: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> =>
     postJson('/api/chat', request, signal),
+  commits: (id: string, signal?: AbortSignal): Promise<ExperimentCommit[]> =>
+    getJson(`/api/experiments/${encodeURIComponent(id)}/commits`, signal),
   experiment: (id: string, signal?: AbortSignal): Promise<Experiment> =>
     getJson(`/api/experiments/${encodeURIComponent(id)}`, signal),
   files: (id: string, commit: string | null, signal?: AbortSignal): Promise<FileListing> =>

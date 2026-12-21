@@ -95,7 +95,14 @@ export default function App() {
   return (
     <div className="app">
       <header className="app__header">
-        <h1>Research Explorer</h1>
+        <h1>
+          Research Explorer
+          {state.graph?.repository && (
+            <span className="repository-name" title={state.graph.repository}>
+              {state.graph.repository}
+            </span>
+          )}
+        </h1>
         <div className="app__header-actions">
           <label className="search-box">
             <span className="search-box__label">Search experiments</span>
@@ -169,6 +176,7 @@ export default function App() {
                 style={{ '--side-width': `${sideWidth}px` } as React.CSSProperties}
               >
                 <Inspector
+                  key={selected.manifest.id + selected.commit}
                   graph={state.graph}
                   node={selected}
                   revision={state.revision}

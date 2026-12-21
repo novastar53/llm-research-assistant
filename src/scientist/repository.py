@@ -142,6 +142,31 @@ class ResearchRepository:
 
     # --- committed file inspection (spec section 3.3) ------------------------
 
+    def list_commits(self, experiment_id: str) -> list[dict[str, str]]:
+        """List reachable snapshots with a valid manifest for this experiment."""
+        experiment = self.get_experiment(experiment_id)
+        log = self._git.run_checked(
+            "log",
+            "--date-order",
+            "--no-show-signature",
+            "--format=%H %cI %s",
+            "-z",
+            experiment.commit,
+            "--",
+        )
+        commits = []
+        for record in log.decode("utf-8", errors="replace").split("\0"):
+            if not record:
+                continue
+            commit, timestamp, subject = record.split(" ", 2)
+            try:
+                manifest = self._load_manifest(commit, experiment.branch)
+            except ManifestError:
+                continue
+            if manifest.id == experiment_id:
+                commits.append({"commit": commit, "committed_at": timestamp, "subject": subject})
+        return commits
+
     def resolve_revision(self, experiment_id: str, *, commit: str | None = None) -> str:
         """Resolve the revision to inspect: the captured HEAD, or a validated pin.
 
