@@ -34,7 +34,14 @@ export interface Edge {
   relationship: Relationship
 }
 
+export interface ExperimentCommit {
+  commit: string
+  committed_at: string
+  subject: string
+}
+
 export interface Graph {
+  repository?: string
   nodes: Experiment[]
   edges: Edge[]
 }

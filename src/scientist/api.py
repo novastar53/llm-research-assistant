@@ -39,6 +39,10 @@ from .repository import ResearchRepository
 logger = logging.getLogger(__name__)
 
 
+class ExplorerGraph(ExperimentGraph):
+    repository: str
+
+
 def _default_static_dir() -> Path:
     return Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 
@@ -265,9 +269,16 @@ def create_app(
             status_code=500,
         )
 
-    @app.get("/api/graph", response_model=ExperimentGraph)
-    def get_graph() -> ExperimentGraph:
-        return repo.get_graph()
+    @app.get("/api/graph")
+    def get_graph() -> ExplorerGraph:
+        graph = repo.get_graph()
+        return ExplorerGraph(
+            repository=repo.path.resolve().name, nodes=graph.nodes, edges=graph.edges
+        )
+
+    @app.get("/api/experiments/{experiment_id}/commits")
+    def list_commits(experiment_id: str) -> list[dict[str, str]]:
+        return repo.list_commits(experiment_id)
 
     @app.get("/api/experiments/{experiment_id}", response_model=Experiment)
     def get_experiment(experiment_id: str) -> Experiment:

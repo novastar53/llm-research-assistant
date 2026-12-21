@@ -775,3 +775,42 @@ button:hover {
     border-top: 1px solid var(--border);
   }
 }
+
+.app__header h1 {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 4px 12px;
+}
+
+.repository-name {
+  border-left: 1px solid var(--border);
+  padding-left: 12px;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.commit-picker {
+  display: block;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.commit-picker select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font: inherit;
+  text-overflow: ellipsis;
+}

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import add_experiment, run_git
+from conftest import add_experiment, advance_branch, run_git
 from fastapi.testclient import TestClient
 
 from scientist.api import create_app
@@ -280,3 +280,18 @@ def test_raw_endpoint_path_and_size_guards(
     monkeypatch.setattr("scientist.repository.MAX_BINARY_PREVIEW_BYTES", 8)
     response = client.get("/api/experiments/baseline/file/raw", params={"path": "figure.png"})
     assert response.status_code == 413
+
+
+def test_explorer_history(repo: Path) -> None:
+    add_experiment(repo, "parent")
+    first = add_experiment(repo, "child", base="experiments/parent")
+    latest = advance_branch(repo, "experiments/child", "results.txt", "42")
+    run_git(repo, "checkout", "--quiet", "main")
+    client = TestClient(create_app(repo))
+    assert client.get("/api/graph").json()["repository"] == repo.name
+    history = client.get("/api/experiments/child/commits").json()
+    assert [item["commit"] for item in history] == [latest, first]
+    assert history[0]["subject"] == "add results.txt"
+    assert history[0]["committed_at"] == run_git(repo, "show", "-s", "--format=%cI", latest).strip()
+    assert client.get("/api/experiments/ghost/commits").status_code == 404
+    assert run_git(repo, "branch", "--show-current").strip() == "main"
