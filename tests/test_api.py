@@ -295,3 +295,20 @@ def test_explorer_history(repo: Path) -> None:
     assert history[0]["committed_at"] == run_git(repo, "show", "-s", "--format=%cI", latest).strip()
     assert client.get("/api/experiments/ghost/commits").status_code == 404
     assert run_git(repo, "branch", "--show-current").strip() == "main"
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        ("git@github.com:lab/trials.git", "https://github.com/lab/trials"),
+        ("https://github.com/lab/trials", "https://github.com/lab/trials"),
+        ("https://token@github.com/lab/trials.git", None),
+        ("https://github.com.example.org/lab/trials.git", None),
+        ("/home/private/trials", None),
+    ],
+)
+def test_graph_remote(repo: Path, origin: str, expected: str | None) -> None:
+    run_git(repo, "remote", "add", "origin", origin)
+    response = TestClient(create_app(repo)).get("/api/graph")
+    assert response.json()["github_url"] == expected
+    assert "token@" not in response.text

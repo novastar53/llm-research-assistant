@@ -814,3 +814,22 @@ button:hover {
   font: inherit;
   text-overflow: ellipsis;
 }
+
+.context-bar, .context-chips, .context-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.context-bar {
+  flex-wrap: wrap;
+  padding: 6px 16px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.context-chips { flex: 1 1 180px; overflow-x: auto; }
+.context-chip { gap: 0; white-space: nowrap; }
+.context-chip button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.context-bar textarea { flex-basis: 100%; min-height: 6rem; }

@@ -42,6 +42,7 @@ export interface ExperimentCommit {
 
 export interface Graph {
   repository?: string
+  github_url?: string | null
   nodes: Experiment[]
   edges: Edge[]
 }
