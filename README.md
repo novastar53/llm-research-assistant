@@ -96,6 +96,30 @@ to hidden selections and frames the selected experiments. Collapsing keeps
 selections and pins intact, including for context copying and traversal.
 Click the minimap to recenter, drag to pan, or scroll over it to zoom.
 
+### Track progress and filter experiments
+
+Click a status count to filter the graph. Click it again to clear that status.
+**Filters** combines a tag, incoming relationship, branch (the chosen experiment
+and its scientific descendants), and inclusive local dates of the latest
+commit with the search box. Totals always cover all current branch heads.
+Matching experiments temporarily appear inside collapsed branches. Selection
+and copied context remain independent of these filters. The inspector shows
+metadata from the chosen revision.
+
+Both metadata fields are optional. Existing experiments without a status
+appear as **Unspecified**. Set `proposed`, `in_progress`, `completed`,
+`inconclusive`, `failed`, or `abandoned` in `experiment.json`. Use
+`failed` for an execution or methodology failure. A completed experiment
+with a negative result can still be `completed`. Tags are case-sensitive,
+trimmed strings of 1–64 characters. The explorer reads committed values.
+It never infers progress from files or live runs.
+
+For new experiments, `create`, `extend` and `merge` accept
+`--status proposed --tag pilot --tag compression`. Split specifications
+accept the same JSON fields. Children start with their own metadata.
+Update older Scientist installations before using these new fields because
+older manifest validators reject unknown keys.
+
 ## Execute an experiment with rex
 
 Install the optional [Remote Experiment Runner](https://github.com/novastar53/remote-experiment-runner)
@@ -274,6 +298,8 @@ See [`docs/decisions.md`](docs/decisions.md) for the architectural rationale.
 {
   "id": "joint-study",
   "title": "Joint noise and learning-rate investigation",
+  "status": "proposed",
+  "tags": ["noise", "learning-rate"],
   "description": "Evaluate whether the two factors interact.",
   "parents": [
     {"id": "double-q", "commit": "<full commit object ID>", "relationship": "combines"},

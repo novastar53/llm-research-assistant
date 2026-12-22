@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 
 import { api, isAbortError, toApiError } from './api'
 import { ChatPanel } from './ChatPanel'
+import { defaults, matchesFor, Progress } from './Filters'
 import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
 import { ContextBar } from './ContextBar'
@@ -84,15 +85,11 @@ export default function App() {
   const selected = state.graph?.nodes.find((node) => node.manifest.id === state.selectedId)
   const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
   const normalizedSearch = search.trim().toLocaleLowerCase()
-  const searchMatches = useMemo(() => {
-    const matches = new Set<string>()
-    if (!state.graph || !normalizedSearch) return matches
-    for (const node of state.graph.nodes) {
-      const haystack = [node.manifest.id, node.manifest.title, node.manifest.description, node.branch, ...node.manifest.parents.map((parent) => parent.relationship)].join(' ').toLocaleLowerCase()
-      if (haystack.includes(normalizedSearch)) matches.add(node.manifest.id)
-    }
-    return matches
-  }, [state.graph, normalizedSearch])
+  const [filters, setFilters] = useState(defaults)
+  const active = Boolean(normalizedSearch) || Object.values(filters).some(Boolean)
+  const searchMatches = useMemo(() => state.graph && active
+    ? matchesFor(state.graph, filters, normalizedSearch) : new Set<string>(),
+    [state.graph, active, filters, normalizedSearch])
 
   return (
     <div className="app">
@@ -109,7 +106,6 @@ export default function App() {
           <label className="search-box">
             <span className="search-box__label">Search experiments</span>
             <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search experiments…" aria-label="Search experiments" />
-            {normalizedSearch && <span className="search-box__count" aria-live="polite">{searchMatches.size} match{searchMatches.size === 1 ? '' : 'es'}</span>}
           </label>
           {state.stale && <span className="badge badge--stale">stale (refresh failed)</span>}
           <button
@@ -125,6 +121,11 @@ export default function App() {
           </button>
         </div>
       </header>
+      {state.graph && state.graph.nodes.length > 0 && (
+        <Progress graph={state.graph} filters={filters} change={setFilters}
+          active={active} count={searchMatches.size}
+          reset={() => { setFilters(defaults); setSearch('') }} />
+      )}
       {state.graph && (
         <ContextBar graph={state.graph} selection={state.selection}
           active={state.selectedId} dispatch={dispatch} />
@@ -165,7 +166,7 @@ export default function App() {
             selectedId={state.selectedId}
             theme={theme}
             searchMatches={searchMatches}
-            hasSearch={Boolean(normalizedSearch)}
+            hasSearch={active}
             included={included}
             onTraverse={(ids, focus) => dispatch({ type: 'traverse', ids, focus })}
             onSelect={(id, toggle) => dispatch({ type: toggle ? 'toggle' : 'select', id })}

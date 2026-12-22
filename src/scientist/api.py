@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 class ExplorerGraph(ExperimentGraph):
     repository: str
     github_url: str | None = None
+    commit_dates: dict[str, str]
 
 
 def _github_url(repo: ResearchRepository) -> str | None:
@@ -293,6 +294,7 @@ def create_app(
         return ExplorerGraph(
             repository=repo.path.resolve().name,
             github_url=_github_url(repo),
+            commit_dates=repo.commit_dates(graph),
             nodes=graph.nodes,
             edges=graph.edges,
         )

@@ -102,3 +102,29 @@ def test_cli_merge_help_states_no_code_merge(repo: Path, capsys) -> None:
         main(["merge", "--help"])
     assert exc_info.value.code == 0
     assert "does NOT merge code trees" in capsys.readouterr().out
+
+
+def test_create_and_extend_metadata(repo: Path) -> None:
+    assert (
+        cli(
+            repo,
+            "create",
+            "base",
+            "--title",
+            "Base",
+            "--base",
+            "refs/heads/main",
+            "--status",
+            "completed",
+            "--tag",
+            "pilot",
+            "--tag",
+            "text",
+        )
+        == 0
+    )
+    assert cli(repo, "extend", "base", "next", "--title", "Next", "--status", "proposed") == 0
+    base = json.loads(run_git(repo, "show", "experiments/base:experiment.json"))
+    child = json.loads(run_git(repo, "show", "experiments/next:experiment.json"))
+    assert base["status"] == "completed" and base["tags"] == ["pilot", "text"]
+    assert child["status"] == "proposed" and "tags" not in child

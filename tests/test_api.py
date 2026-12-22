@@ -312,3 +312,20 @@ def test_graph_remote(repo: Path, origin: str, expected: str | None) -> None:
     response = TestClient(create_app(repo)).get("/api/graph")
     assert response.json()["github_url"] == expected
     assert "token@" not in response.text
+
+
+def test_progress_metadata_and_dates(repo: Path) -> None:
+    add_experiment(repo, "trial")
+    client = TestClient(create_app(repo))
+    manifest = client.get("/api/graph").json()["nodes"][0]["manifest"]
+    assert manifest["status"] is None and manifest["tags"] == []
+    manifest.update(status="in_progress", tags=[" compression ", "pilot"])
+    tip = advance_branch(repo, "experiments/trial", "experiment.json", json.dumps(manifest))
+    graph = client.get("/api/graph").json()
+    assert graph["commit_dates"] == {tip: run_git(repo, "show", "-s", "--format=%cI", tip).strip()}
+    current = graph["nodes"][0]["manifest"]
+    assert current["status"] == "in_progress"
+    assert current["tags"] == ["compression", "pilot"]
+    for invalid in ({"status": "unknown"}, {"tags": ["  "]}, {"tags": "text"}):
+        advance_branch(repo, "experiments/trial", "experiment.json", json.dumps(manifest | invalid))
+        assert client.get("/api/graph").status_code == 409
