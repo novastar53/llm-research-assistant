@@ -1,0 +1,80 @@
+import { useEffect, useState } from 'react'
+import { api } from './api'
+import type { ExplorerState } from './state'
+import type { Graph } from './types'
+
+export function changed(graph: Graph, heads: Record<string, string>) {
+  return graph.nodes.length !== Object.keys(heads).length ||
+    graph.nodes.some(node => heads[node.manifest.id] !== node.commit)
+}
+
+export function snapshot({ graph, selection }: ExplorerState) {
+  const heads = new Map(graph?.nodes.map(node => [node.manifest.id, node.commit]))
+  return Array.from(selection, ([id, rev]) => ({
+    id, commit: rev.kind === 'pinned' ? rev.commit : heads.get(id)!,
+  }))
+}
+
+export function useLive(state: ExplorerState, refresh: () => void, busy: boolean) {
+  const [live, setLive] = useState(true)
+  const [offline, setOffline] = useState(false)
+  const [syncError, setSyncError] = useState(false)
+  const { graph, stale } = state
+  const payload = graph ? JSON.stringify(snapshot(state)) : null
+  useEffect(() => {
+    if (!payload) return
+    let active = true
+    let sequence = 0
+    let retry: number | undefined
+    function send() {
+      if (!active || document.hidden || !document.hasFocus()) return
+      window.clearTimeout(retry)
+      const current = ++sequence
+      void api.share(JSON.parse(payload!)).then(() => {
+        if (active && sequence === current) setSyncError(false)
+      }).catch(() => {
+        if (!active || sequence !== current) return
+        setSyncError(true)
+        retry = window.setTimeout(send, 5000)
+      })
+    }
+    send()
+    window.addEventListener('focus', send)
+    document.addEventListener('visibilitychange', send)
+    return () => {
+      active = false
+      window.clearTimeout(retry)
+      window.removeEventListener('focus', send)
+      document.removeEventListener('visibilitychange', send)
+    }
+  }, [payload])
+
+  useEffect(() => {
+    if (!live || busy) return
+    const controller = new AbortController()
+    let checking = false
+    async function check() {
+      if (document.hidden || checking) return
+      if (!graph || stale) return refresh()
+      checking = true
+      try {
+        const heads = await api.heads(controller.signal)
+        if (controller.signal.aborted || document.hidden) return
+        setOffline(false)
+        if (changed(graph, heads)) refresh()
+      } catch {
+        if (!controller.signal.aborted) setOffline(true)
+      } finally {
+        checking = false
+      }
+    }
+    const timer = window.setInterval(check, 5000)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [graph, stale, live, busy, refresh])
+  return { live, setLive, offline, syncError }
+}

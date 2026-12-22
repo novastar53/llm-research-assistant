@@ -7,6 +7,7 @@ import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
 import { ContextBar } from './ContextBar'
 import { Inspector } from './Inspector'
+import { useLive } from './live'
 import { reducer } from './state'
 import { experimentLink, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
 
@@ -23,7 +24,7 @@ export default function App() {
   const [copyError, setCopyError] = useState('')
   const [copied, setCopied] = useState('')
   const opened = useRef(false)
-  const [refreshing, setRefreshing] = useState(false)
+  const [refreshing, setRefreshing] = useState(true)
   const [sideWidth, setSideWidth] = useState(DEFAULT_SIDE_WIDTH)
   const [chatOpen, setChatOpen] = useState(false)
   const [search, setSearch] = useState(saved.search)
@@ -105,7 +106,9 @@ export default function App() {
       }
       setRepositories(names)
     }).catch(() => { /* A single-repository server can still serve the graph. */ })
-    void loadGraph(controller.signal)
+    void loadGraph(controller.signal).finally(() => {
+      if (!controller.signal.aborted) setRefreshing(false)
+    })
     return () => controller.abort()
   }, [loadGraph])
 
@@ -116,6 +119,7 @@ export default function App() {
     return () => controller.abort()
   }, [loadGraph])
 
+  const { live, setLive, offline, syncError } = useLive(state, onRefresh, refreshing)
   const selected = state.graph?.nodes.find((node) => node.manifest.id === state.selectedId)
   const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
   const normalizedSearch = search.trim().toLocaleLowerCase()
@@ -163,6 +167,10 @@ export default function App() {
             <span className="search-box__label">Search experiments</span>
             <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search experiments…" aria-label="Search experiments" />
           </label>
+          <label title="Check local experiment branches every five seconds">
+            <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
+            Live updates
+          </label>
           {state.stale && <span className="badge badge--stale">stale (refresh failed)</span>}
           <button
             onClick={() => setChatOpen((open) => !open)}
@@ -177,6 +185,8 @@ export default function App() {
           </button>
         </div>
       </header>
+      {live && offline && <div role="status">Live updates unavailable. Retrying…</div>}
+      {syncError && <div role="status">Agent selection out of sync. Retrying…</div>}
       {linkError && <div role="alert" className="error">
         Cannot open experiment link. {linkError} <a href={root || '/'}>Open repository</a>
       </div>}

@@ -76,6 +76,13 @@ class ResearchRepository:
             raise InvalidArgumentError(f"Git remote {remote!r} is unavailable; select --remote")
         return result.stdout.decode("utf-8", errors="surrogateescape").rstrip("\n")
 
+    def experiment_heads(self) -> dict[str, str]:
+        """Read branch tips without loading manifests or walking history."""
+        return {
+            ref.removeprefix(EXPERIMENT_PREFIX): oid
+            for ref, oid in self._git.for_each_ref(EXPERIMENT_PREFIX)
+        }
+
     def get_graph(self) -> ExperimentGraph:
         """Discover experiment branches and build the validated DAG.
 

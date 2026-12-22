@@ -76,6 +76,9 @@ function withQuery(base: string, params: string[]): string {
 }
 
 export const api = {
+  heads: (signal: AbortSignal) => getJson<Record<string, string>>('/api/heads', signal),
+  share: (experiments: { id: string; commit: string }[]) =>
+    postJson('/api/selection', { experiments }),
   repositories: (signal?: AbortSignal): Promise<string[]> => getJson('/api/repositories', signal),
   graph: (signal?: AbortSignal): Promise<Graph> => getJson('/api/graph', signal),
   chatStatus: (signal?: AbortSignal): Promise<ChatStatus> => getJson('/api/chat/status', signal),

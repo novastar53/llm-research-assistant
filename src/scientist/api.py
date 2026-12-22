@@ -12,6 +12,7 @@ import asyncio
 import logging
 import re
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .chat import (
@@ -34,10 +36,21 @@ from .chat import (
 )
 from .chat_provider import ChatProvider
 from .errors import InvalidArgumentError, ScientistError, UnsupportedContentError
-from .models import Experiment, ExperimentGraph, FileListing, TextFile
+from .models import HEX_PATTERN, ID_PATTERN, Experiment, ExperimentGraph, FileListing, TextFile
 from .repository import ResearchRepository
 
 logger = logging.getLogger(__name__)
+
+
+class SelectedExperiment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=ID_PATTERN.pattern)
+    commit: str = Field(pattern=HEX_PATTERN.pattern)
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    experiments: list[SelectedExperiment] = Field(max_length=10000)
 
 
 class ExplorerGraph(ExperimentGraph):
@@ -180,8 +193,29 @@ def create_app(
     )
     dist = Path(static_dir) if static_dir is not None else _default_static_dir()
 
+    # One active selection per single-user server. Assign the request order
+    # before parsing so an older, slower request cannot overwrite a newer one.
+    selection: tuple[int, str, Selection, str] | None = None
+    order = 0
+
     @app.middleware("http")
     async def explorer_guard(request: Request, call_next: Any) -> Any:
+        nonlocal order
+        sharing = request.url.path.rstrip("/") == "/api/selection"
+        if sharing:
+            origin = request.headers.get("origin")
+            if (
+                request.url.hostname not in hosts
+                or (origin and origin != f"{request.url.scheme}://{request.url.netloc}")
+                or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"
+            ):
+                return JSONResponse(_error_body("forbidden", "local selection only"), 403)
+            if request.method == "POST":
+                media = request.headers.get("content-type", "").partition(";")[0]
+                if media.strip().lower() != "application/json":
+                    return JSONResponse(_error_body("unsupported_content", "expected JSON"), 415)
+            order += 1
+            request.state.order = order
         if request.method == "POST" and request.url.path == "/api/chat":
             rejected = _chat_request_guard(request, hosts)
             if rejected is not None:
@@ -196,6 +230,7 @@ def create_app(
                     status_code=404,
                     headers={"Cache-Control": "no-store"},
                 )
+            request.state.alias = alias
             request.state.research_repo = repositories[alias]
         response = await call_next(request)
         # Spec requires no-store for /api; static assets get it too so a
@@ -304,6 +339,41 @@ def create_app(
     @app.get("/api/repositories")
     def list_repositories() -> list[str]:
         return list(repositories) if configured else []
+
+    @app.get("/api/heads")
+    def heads(request: Request) -> dict[str, str]:
+        return request.state.research_repo.experiment_heads()
+
+    @app.post("/api/selection")
+    async def share(request: Request, body: Selection) -> dict[str, bool]:
+        nonlocal selection
+        if configured and "repo" not in request.query_params:
+            raise InvalidArgumentError("select a repository alias")
+        if len({item.id for item in body.experiments}) != len(body.experiments):
+            raise InvalidArgumentError("duplicate experiment")
+        if selection is None or request.state.order > selection[0]:
+            updated = datetime.now(UTC).isoformat()
+            selection = (request.state.order, request.state.alias, body, updated)
+        return {"ok": True}
+
+    @app.get("/api/selection")
+    def read_selection(request: Request) -> dict[str, Any]:
+        snapshot = selection
+        if snapshot is None:
+            raise InvalidArgumentError("no Explorer selection has been shared")
+        _, alias, body, updated = snapshot
+        if "repo" in request.query_params and alias != request.state.alias:
+            raise InvalidArgumentError("selection belongs to another repository")
+        repo = repositories[alias]
+        # Recheck against Git at read time. Never silently substitute a newer tip.
+        for item in body.experiments:
+            repo.resolve_revision(item.id, commit=item.commit)
+        return {
+            "repository": alias if configured else repo.path.resolve().name,
+            "alias": alias if configured else None,
+            "updated_at": updated,
+            **body.model_dump(),
+        }
 
     @app.get("/api/graph")
     def get_graph(request: Request) -> ExplorerGraph:

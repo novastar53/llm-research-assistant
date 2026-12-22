@@ -14,6 +14,7 @@ import re
 import sys
 import tomllib
 from collections.abc import Sequence
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -49,6 +50,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("repos", help="print configured repository aliases and paths as JSON")
+    selection = sub.add_parser("selection", help="read the local Explorer selection as JSON")
+    selection.add_argument("--port", type=int, default=8000)
     link = sub.add_parser("link", help="print a commit-pinned Explorer URL")
     link.add_argument("id")
     link.add_argument("--revision", help="full commit ID (default: experiment HEAD)")
@@ -413,9 +416,33 @@ def _link(args: argparse.Namespace, repo: ResearchRepository, alias: str | None)
     return f"{args.base_url.rstrip('/')}{prefix}/experiments/{args.id}?commit={commit}"
 
 
+def _selection(args: argparse.Namespace) -> None:
+    if args.repo is not None or args.repos is not None:
+        raise InvalidArgumentError("run scientist selection without repository flags")
+    if not 1 <= args.port <= 65535:
+        raise InvalidArgumentError("invalid Explorer port")
+    client = HTTPConnection("127.0.0.1", args.port, timeout=10)
+    try:
+        client.request("GET", "/api/selection")
+        response = client.getresponse()
+        data = json.loads(response.read(2_000_000))
+        if response.status != 200:
+            raise InvalidArgumentError(data["error"]["message"])
+        if not isinstance(data["experiments"], list):
+            raise ValueError
+        print(json.dumps(data, indent=2))
+    except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
+        raise InvalidArgumentError(f"cannot read Explorer selection on port {args.port}") from exc
+    finally:
+        client.close()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.command == "selection":
+            _selection(args)
+            return 0
         if args.command == "serve":
             import uvicorn
 
