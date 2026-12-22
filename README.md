@@ -85,6 +85,17 @@ New selections start at HEAD. Use **Copy research context** to copy the
 selected revisions and their recorded parent pins. Search matches remain
 visible alongside the selection.
 
+Use **−** to collapse a branch and **+** to reopen it. The number beside
+**+** counts hidden descendants, excluding shared experiments still visible
+through another branch. **Collapse all** leaves only roots. **Expand all**
+restores every branch. The browser remembers folds by GitHub origin or,
+for local repositories, by repository name.
+
+Search temporarily opens paths to matches. **Fit selected** opens paths
+to hidden selections and frames the selected experiments. Collapsing keeps
+selections and pins intact, including for context copying and traversal.
+Click the minimap to recenter, drag to pan, or scroll over it to zoom.
+
 ## Execute an experiment with rex
 
 Install the optional [Remote Experiment Runner](https://github.com/novastar53/remote-experiment-runner)
