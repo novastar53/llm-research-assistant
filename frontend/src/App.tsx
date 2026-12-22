@@ -166,6 +166,7 @@ export default function App() {
             searchMatches={searchMatches}
             hasSearch={Boolean(normalizedSearch)}
             included={included}
+            onTraverse={(ids, focus) => dispatch({ type: 'traverse', ids, focus })}
             onSelect={(id, toggle) => dispatch({ type: toggle ? 'toggle' : 'select', id })}
           />
           {selected && (
