@@ -160,6 +160,7 @@ export default function App() {
       {state.graph && state.graph.nodes.length > 0 && (
         <main className="app__main">
           <GraphPane
+            key={state.graph.github_url ?? state.graph.repository}
             graph={state.graph}
             selectedId={state.selectedId}
             theme={theme}

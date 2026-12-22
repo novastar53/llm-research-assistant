@@ -835,13 +835,37 @@ button:hover {
 .context-chip button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .context-bar textarea { flex-basis: 100%; min-height: 6rem; }
 
-.traversal-trigger {
-  position: absolute;
-  z-index: 12;
-  top: 12px;
-  left: 12px;
-  background: var(--panel);
+.graph-pane { display: flex; flex-direction: column; }
+.graph-canvas { flex: 1; min-height: 0; }
+.graph-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  font-size: 0.8rem;
+  border-bottom: 1px solid var(--border);
 }
+.graph-actions button:disabled { opacity: 0.5; cursor: default; }
+.branch-toggle {
+  position: absolute;
+  bottom: 4px;
+  left: 6px;
+  padding: 2px 6px;
+  min-width: 26px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.graph-canvas .react-flow__minimap {
+  width: clamp(96px, 14vw, 180px);
+  height: clamp(64px, 10vw, 120px);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.graph-canvas .react-flow__minimap svg { width: 100%; height: 100%; }
 
 .traversal-menu {
   position: fixed;
