@@ -1,6 +1,8 @@
 import { Background, Controls, Handle, MarkerType, Position, ReactFlow } from '@xyflow/react'
 import type { Edge as FlowEdge, Node, NodeProps } from '@xyflow/react'
-import { useMemo } from 'react'
+import { TraversalMenu } from './TraversalMenu'
+import type { MenuPosition } from './TraversalMenu'
+import { useMemo, useState } from 'react'
 
 import { layoutGraph } from './layout'
 import type { Graph } from './types'
@@ -46,10 +48,13 @@ interface GraphPaneProps {
   searchMatches: Set<string>
   hasSearch: boolean
   included: ReadonlySet<string>
+  onTraverse: (ids: ReadonlySet<string>, focus: string | null) => void
   onSelect: (id: string, toggle: boolean) => void
 }
 
-export function GraphPane({ graph, selectedId, included, theme, searchMatches, hasSearch, onSelect }: GraphPaneProps) {
+export function GraphPane({ graph, selectedId, included, theme, searchMatches, hasSearch, onSelect, onTraverse }: GraphPaneProps) {
+  const [menu, setMenu] = useState<MenuPosition | null>(null)
+  const highlighting = included.size > 1
   // dark arrowheads on a dark canvas would vanish; theme the marker only
   const arrowColor = theme === 'dark' ? '#94a3b8' : '#374151'
   const dotColor = theme === 'dark' ? '#39404e' : '#c9cdd4'
@@ -61,11 +66,10 @@ export function GraphPane({ graph, selectedId, included, theme, searchMatches, h
         id: position.id,
         type: 'experiment' as const,
         position: { x: position.x, y: position.y },
-        className: hasSearch
-          ? searchMatches.has(position.id)
-            ? 'react-flow-node--search-match'
-            : 'react-flow-node--search-dimmed'
-          : undefined,
+        className: [
+          position.id === selectedId && 'experiment-active',
+          searchMatches.has(position.id) && 'react-flow-node--search-match',
+        ].filter(Boolean).join(' '),
         style: searchMatches.has(position.id)
           ? { zIndex: 10 }
           : undefined,
@@ -74,43 +78,48 @@ export function GraphPane({ graph, selectedId, included, theme, searchMatches, h
           expId: position.id,
           commit: node?.commit ?? '',
           match: searchMatches.has(position.id),
-          dimmed: hasSearch && !searchMatches.has(position.id),
+          dimmed: (hasSearch || highlighting) && !included.has(position.id)
+            && !searchMatches.has(position.id),
         },
         selected: included.has(position.id),
         ariaLabel: position.id === selectedId ? position.id + " (inspecting)" : position.id,
       }
     })
-  }, [graph, selectedId, included, searchMatches, hasSearch])
+  }, [graph, selectedId, included, searchMatches, hasSearch, highlighting])
 
   const edges = useMemo<FlowEdge[]>(
     () =>
-      graph.edges.map((edge) => ({
-        id: `${edge.source}->${edge.target}`,
-        source: edge.source,
-        target: edge.target,
-        className: hasSearch
-          ? searchMatches.has(edge.source) || searchMatches.has(edge.target)
-            ? 'search-edge--match'
-            : 'search-edge--dimmed'
-          : undefined,
-        // no edge labels: on short vertical drops they render inside the
-        // ~20px inter-card gap and read as missing, which looks inconsistent
-        // next to diagonal edges. Relationships are shown in the inspector
-        // (parents/children lists) and in every manifest instead.
-        type: 'smoothstep' as const,
-        // tight corner radius: the default ~10px arcs graze the tile corners
-        // in the ~10px inter-row channel and read as lines diving behind cards
-        pathOptions: { borderRadius: 3 },
-        // arrowheads only get explicit styling: with defaults they inherit
-        // the faint 1px stroke color and read as "no arrowhead"; stroke and
-        // routing stay untouched.
-        markerEnd: { type: MarkerType.ArrowClosed, color: arrowColor, width: 18, height: 18 },
-      })),
-    [graph, arrowColor, hasSearch, searchMatches],
+      graph.edges.map((edge) => {
+        const internal = included.has(edge.source) && included.has(edge.target)
+        const match = searchMatches.has(edge.source) || searchMatches.has(edge.target)
+        return {
+          id: `${edge.source}->${edge.target}`,
+          source: edge.source,
+          target: edge.target,
+          className: internal ? 'selection-edge' : match ? 'search-edge--match'
+            : (highlighting || hasSearch) ? 'search-edge--dimmed' : undefined,
+          type: 'smoothstep' as const,
+          pathOptions: { borderRadius: 3 },
+          markerEnd: {
+            type: MarkerType.ArrowClosed, width: 18, height: 18,
+            color: internal ? (theme === 'dark' ? '#6ea8fe' : '#2563eb') : arrowColor,
+          },
+        }
+      }),
+    [graph, arrowColor, hasSearch, searchMatches, included, highlighting, theme],
   )
 
   return (
     <div className="graph-pane">
+      <button className="traversal-trigger" aria-haspopup="dialog"
+        onClick={event => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          setMenu({ anchor: selectedId, x: rect.left, y: rect.bottom + 4 })
+        }}>
+        Select ▾
+      </button>
+      {menu && <TraversalMenu {...menu} graph={graph} included={included}
+        apply={onTraverse} close={() => setMenu(null)} />}
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -121,6 +130,10 @@ export function GraphPane({ graph, selectedId, included, theme, searchMatches, h
         fitView
         minZoom={0.2}
         maxZoom={2}
+        onNodeContextMenu={(event, node) => {
+          event.preventDefault()
+          setMenu({ anchor: node.id, x: event.clientX, y: event.clientY })
+        }}
         onNodeClick={(event, node) => onSelect(node.id, event.metaKey || event.ctrlKey)}
       >
         <Background gap={24} color={dotColor} />

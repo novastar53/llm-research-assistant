@@ -70,6 +70,21 @@ their pinned historical revisions, browse committed files, and read text
 previews. Click **Refresh** after creating branches or committing — the
 server re-reads Git on every request and never caches.
 
+## Explore scientific relationships
+
+Right-click an experiment or open **Select** above the graph after clicking a node.
+Choose parents, children, ancestors, descendants, siblings (any shared parent),
+or frontier (reachable descendants with no children). Each action replaces
+the selection and includes the starting experiment. Counts include that
+experiment. Select the entire graph, invert the selection, or clear it from
+the same menu.
+
+The graph follows scientific relationships in the current branch manifests.
+Selected experiments retain their chosen revisions when still included.
+New selections start at HEAD. Use **Copy research context** to copy the
+selected revisions and their recorded parent pins. Search matches remain
+visible alongside the selection.
+
 ## Execute an experiment with rex
 
 Install the optional [Remote Experiment Runner](https://github.com/novastar53/remote-experiment-runner)

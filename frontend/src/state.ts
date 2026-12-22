@@ -40,6 +40,7 @@ export type Action =
   | { type: 'open_source'; id: string; commit: string; path: string }
   | { type: 'return_to_head' }
   | { type: 'toggle'; id: string }
+  | { type: 'traverse'; ids: ReadonlySet<string>; focus: string | null }
   | { type: 'clear' }
   | { type: 'deselect' }
 
@@ -55,6 +56,16 @@ export type Action =
  *   is never shown as if it were fresh.
  */
 export function reducer(state: ExplorerState, action: Action): ExplorerState {
+  if (action.type === 'traverse') {
+    const selection = new Map<string, Revision>()
+    for (const id of action.ids) selection.set(id, state.selection.get(id) ?? { kind: 'head' })
+    const selectedId = action.focus && selection.has(action.focus) ? action.focus : null
+    return {
+      ...state, selection, selectedId,
+      revision: selectedId ? selection.get(selectedId)! : { kind: 'head' },
+      requestedFile: selectedId && selectedId === state.selectedId ? state.requestedFile : null,
+    }
+  }
   if (action.type === 'clear') {
     return { ...state, selectedId: null, selection: new Map(), revision: { kind: 'head' }, requestedFile: null }
   }
@@ -80,7 +91,7 @@ export function reducer(state: ExplorerState, action: Action): ExplorerState {
   return { ...next, selection }
 }
 
-function inspect(state: ExplorerState, action: Exclude<Action, { type: 'toggle' | 'clear' }>): ExplorerState {
+function inspect(state: ExplorerState, action: Exclude<Action, { type: 'toggle' | 'clear' | 'traverse' }>): ExplorerState {
   switch (action.type) {
     case 'select':
       return { ...state, selectedId: action.id, revision: state.selection.get(action.id) ?? { kind: 'head' }, requestedFile: null }

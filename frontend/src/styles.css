@@ -130,6 +130,7 @@ body {
 }
 
 .graph-pane {
+  position: relative;
   flex: 1;
   min-width: 0;
 }
@@ -833,3 +834,45 @@ button:hover {
 .context-chip { gap: 0; white-space: nowrap; }
 .context-chip button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .context-bar textarea { flex-basis: 100%; min-height: 6rem; }
+
+.traversal-trigger {
+  position: absolute;
+  z-index: 12;
+  top: 12px;
+  left: 12px;
+  background: var(--panel);
+}
+
+.traversal-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(260px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  padding: 0;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px #0003;
+}
+
+.traversal-menu::backdrop { background: transparent; }
+.traversal-menu > div { padding: 8px; }
+.traversal-menu strong, .traversal-menu p { display: block; margin: 6px 8px; overflow-wrap: anywhere; }
+.traversal-menu p { color: var(--muted); font-size: 0.8rem; }
+.traversal-menu hr { border: 0; border-top: 1px solid var(--border); }
+.traversal-menu button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  background: transparent;
+  border: 0;
+  padding: 7px 8px;
+}
+.traversal-menu button:enabled:hover { background: var(--accent-soft); }
+.traversal-menu button:disabled { opacity: 0.5; cursor: default; }
+.traversal-menu button span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.selection-edge .react-flow__edge-path { stroke: var(--accent); stroke-width: 2.5; }
+.experiment-active .exp-node { outline: 2px solid var(--accent); outline-offset: 2px; }
