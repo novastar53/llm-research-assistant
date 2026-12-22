@@ -107,6 +107,33 @@ the commit opens HEAD. Single-repository links use `/experiments/<id>`.
 Links require access to a running explorer with the same alias and Git history.
 A loopback address opens on the recipient's own computer.
 
+### Use the same repositories from a coding session
+
+From the assistant checkout, run these commands with the same local configuration
+as the Explorer. No browser chat or model credentials are required.
+
+```bash
+scientist repos
+scientist --repo compression graph
+scientist --repo @compression link 05-linguistic-structure
+```
+
+`repos` prints a JSON mapping of aliases to resolved local paths. An absent
+default configuration returns `{}`. Use `scientist --repos PATH repos` or
+`scientist --repos PATH --repo @compression graph` for a custom file.
+Non-server commands default to the current directory, never the first alias.
+For graph, link, mutations and rex commands, a bare name matching both an
+alias and an existing path fails. Use `@compression` to require the alias
+or `./compression` to require the path. Explicit `--repo PATH serve` remains
+path-only and starts a single-repository server.
+
+`link` validates the experiment and prints its full HEAD commit in the URL.
+Pass `--revision FULL_SHA` for historical evidence and `--base-url URL` to
+override `http://127.0.0.1:8000`. Use an alias with a shared Explorer and
+a path with a single-repository Explorer. Generating a link works offline.
+The session cannot see the browser selection automatically. Paste a link
+or use **Copy research context** to identify selected revisions.
+
 ## Explore scientific relationships
 
 Right-click an experiment or open **Select** above the graph after clicking a node.

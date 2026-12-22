@@ -16,6 +16,7 @@ import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -42,10 +43,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--repo",
         default=None,
-        help="path to the research repository (default: current directory)",
+        help="repository path or configured alias (@name forces alias, ./name forces path)",
     )
+    parser.add_argument("--repos", type=Path, help="Explorer repository configuration file")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    sub.add_parser("repos", help="print configured repository aliases and paths as JSON")
+    link = sub.add_parser("link", help="print a commit-pinned Explorer URL")
+    link.add_argument("id")
+    link.add_argument("--revision", help="full commit ID (default: experiment HEAD)")
+    link.add_argument("--base-url", default="http://127.0.0.1:8000")
     sub.add_parser("graph", help="print the experiment graph as JSON")
 
     p_create = sub.add_parser("create", help="create a root experiment (no scientific parents)")
@@ -121,6 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_serve.add_argument(
         "--repos",
+        default=argparse.SUPPRESS,
         type=Path,
         help="TOML repository allowlist (default: ~/.config/scientist/repos.toml)",
     )
@@ -330,14 +338,12 @@ def _load_specs(path: str) -> list[NewExperiment]:
         raise InvalidArgumentError(f"specs file {path!r} failed validation: {exc}") from exc
 
 
-def _serve_paths(args: argparse.Namespace) -> str | dict[str, Path]:
-    if args.repo is not None:
-        if args.repos is not None:
-            raise InvalidArgumentError("choose either --repo or serve --repos")
-        return args.repo
-    config = args.repos or Path.home() / ".config" / "scientist" / "repos.toml"
-    if args.repos is None and not config.exists():
-        return "."
+def _configured_paths(config: Path | None) -> dict[str, Path]:
+    if config is None:
+        config = Path.home() / ".config" / "scientist" / "repos.toml"
+        if not config.exists():
+            return {}
+    config = config.expanduser()
     try:
         data = tomllib.loads(config.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -358,6 +364,55 @@ def _serve_paths(args: argparse.Namespace) -> str | dict[str, Path]:
     return paths
 
 
+def _serve_paths(args: argparse.Namespace) -> str | dict[str, Path]:
+    if args.repo is not None:
+        if args.repos is not None:
+            raise InvalidArgumentError("choose either --repo or serve --repos")
+        return args.repo
+    return _configured_paths(args.repos) or "."
+
+
+def _target(args: argparse.Namespace) -> tuple[str | Path, str | None]:
+    name = args.repo
+    if not name:
+        if args.repos is not None:
+            raise InvalidArgumentError("select a repository with --repo")
+        return ".", None
+    explicit = name.startswith("@")
+    alias = name[1:] if explicit else name
+    if explicit or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name):
+        paths = _configured_paths(args.repos)
+        if alias in paths:
+            if not explicit and os.path.lexists(name):
+                raise InvalidArgumentError(f"ambiguous repository: use @{name} or ./{name}")
+            return paths[alias], alias
+        if explicit or args.repos is not None:
+            raise InvalidArgumentError(f"unknown repository alias {alias!r}")
+    if args.repos is not None:
+        raise InvalidArgumentError("--repos requires a configured alias")
+    return name, None
+
+
+def _link(args: argparse.Namespace, repo: ResearchRepository, alias: str | None) -> str:
+    try:
+        url = urlsplit(args.base_url)
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username is not None
+            or url.query
+            or url.fragment
+            or url.port == 0
+            or any(c.isspace() for c in args.base_url)
+        ):
+            raise ValueError
+    except ValueError as exc:
+        raise InvalidArgumentError("expected an HTTP(S) Explorer base URL") from exc
+    commit = repo.resolve_revision(args.id, commit=args.revision)
+    prefix = f"/repos/{alias}" if alias else ""
+    return f"{args.base_url.rstrip('/')}{prefix}/experiments/{args.id}?commit={commit}"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
@@ -373,11 +428,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             )  # raises early on an invalid repository
             uvicorn.run(app, host=args.host, port=args.port)
             return 0
+        if args.command == "repos":
+            if args.repo is not None:
+                raise InvalidArgumentError("repos lists all aliases, omit --repo")
+            print(json.dumps(_configured_paths(args.repos), default=str, indent=2))
+            return 0
+        path, alias = _target(args)
         # Replacement refs are local overlays; a worker fetches the original object.
-        repo = ResearchRepository(
-            args.repo or ".", use_replace_refs=args.command not in {"run", "runs"}
-        )
-        if args.command == "graph":
+        repo = ResearchRepository(path, use_replace_refs=args.command not in {"run", "runs"})
+        if args.command == "link":
+            print(_link(args, repo, alias))
+        elif args.command == "graph":
             print(repo.get_graph().model_dump_json(indent=2))
         elif args.command == "create":
             experiment = repo.create_experiment(

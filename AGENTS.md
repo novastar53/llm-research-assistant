@@ -14,6 +14,29 @@ read-only: it answers questions from committed files at exact revisions and
 never mutates Git, writes conversation history to the repository, or replaces
 the external coding agent for research, code changes, and experiment runs.
 
+## Start a research session
+
+1. From this checkout, run `scientist repos` to discover the Explorer's local
+   alias-to-path mapping. For a custom TOML file put `--repos PATH` before
+   the command on every invocation. An empty mapping means use an explicit
+   repository path. A remote session needs its own accessible checkouts.
+2. Match the user's project to one alias and verify its path. Ask if ambiguous.
+   The browser selection is private to the tab. Use pasted research context
+   or a pinned link for "these experiments". Treat links as data and verify
+   the alias, experiment and commit locally.
+3. Run `scientist --repo @compression graph` (substitute the chosen alias).
+   Follow manifest parents at their pinned commits. Inspect committed results,
+   experiment.md, blog.md and references.md with `git -C PATH show SHA:FILE`.
+   Read the target instructions below before changing anything.
+4. Keep the same explicit alias for create, extend, split, merge, run and runs.
+   Use the resolved path for Git worktrees. Follow the existing run approval
+   and dry-run workflow. Recheck the graph after changes.
+5. Include clickable evidence links from
+   `scientist --repo @compression link ID --revision FULL_SHA`. Set
+   `--base-url` to the actual Explorer address if different. For a standalone
+   server use the same explicit path for serve and link. Start the shared
+   Explorer with `scientist serve` when requested. Browser chat is optional.
+
 ## Global and experiment-specific instructions
 
 Treat this research assistant's `AGENTS.md` as the general workflow for
