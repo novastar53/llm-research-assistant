@@ -187,3 +187,16 @@ agent framework, vector database, or Git mutations in Phase 1.
 **Cost:** non-streaming turns wait for the whole tool loop; small local
 models can still guess nonexistent paths or stop early, so verified source
 links remain the ground truth for consequential claims.
+
+## 2026-12-22 — Repository switching and experiment permalinks
+
+The server opens a fixed list of Git repositories at startup. Each API request
+resolves its alias independently so concurrent tabs and chat turns cannot
+change each other's active repository. Single-repository commands and API
+requests without an alias keep their original semantics.
+
+The browser navigates to a separate URL per alias, isolating chat and file
+requests. Session storage holds UI preferences and selected revisions only.
+An explicit experiment URL takes precedence over restored state. Copied links
+pin a full commit and the server validates revision access through the usual
+experiment-specific history checks.

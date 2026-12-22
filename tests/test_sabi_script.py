@@ -184,3 +184,22 @@ def test_serve_sabi_parses_quoted_values_and_comments(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert "https://quoted.modal.run/v1|key#with#hash" in proc.stdout
     assert "secret" not in proc.stdout + proc.stderr
+
+
+def test_serve_sabi_allows_explicit_repository_list(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("SABI_PROXY_KEY=test\nSABI_PROXY_SECRET=dummy\n")
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "--env-file", str(env_file), "--repos", "config.toml"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "SCIENTIST_BIN": "/bin/echo"},
+    )
+    assert proc.stdout.split() == [
+        "serve",
+        "--chat",
+        "--chat-allow-hosted",
+        "--repos",
+        "config.toml",
+    ]

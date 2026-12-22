@@ -222,7 +222,7 @@ scientist --repo /path/to/research serve
 
 ## 5. Read-only web backend
 
-Use FastAPI. Construct a `ResearchRepository` from the repository path supplied at server startup. Do not accept a repository path, arbitrary Git command, remote URL, or filesystem root from an HTTP request. Bind to `127.0.0.1` by default. For the MVP, serve the built frontend from the same origin; use a Vite development proxy for local frontend development if desired. No permissive CORS policy. This is a local trusted-user tool, not a hardened multi-tenant server.
+Use FastAPI. Construct one `ResearchRepository` per allowlisted path at startup. Resolve the optional `repo` query parameter to a configured alias for each request. The first repository remains the default. Do not accept a repository path, arbitrary Git command, remote URL, or filesystem root from an HTTP request. Bind to `127.0.0.1` by default. For the MVP, serve the built frontend from the same origin; use a Vite development proxy for local frontend development if desired. No permissive CORS policy. This is a local trusted-user tool, not a hardened multi-tenant server.
 
 ### 5.1 HTTP API
 

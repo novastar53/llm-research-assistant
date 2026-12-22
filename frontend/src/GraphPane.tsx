@@ -4,6 +4,7 @@ import { TraversalMenu } from './TraversalMenu'
 import type { MenuPosition } from './TraversalMenu'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { restoreViewport, route, sessionKey } from './workspace'
 import { branchIndex, loadBranches } from './branches'
 import { StatusLabel } from './Filters'
 import type { Status } from './Filters'
@@ -69,15 +70,25 @@ interface GraphPaneProps {
 
 export function GraphPane({ graph, selectedId, included, theme, searchMatches, hasSearch, onSelect, onTraverse }: GraphPaneProps) {
   const [menu, setMenu] = useState<MenuPosition | null>(null)
-  const storageKey = 'explorer:branches:' + (graph.github_url ?? graph.repository ?? 'local')
+  const [viewport] = useState(restoreViewport)
+  const storageKey = 'explorer:branches:' + (route.alias ? route.alias + ':' : '') + (graph.github_url ?? graph.repository ?? 'local')
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => loadBranches(storageKey))
   const index = useMemo(() => branchIndex(graph), [graph])
   const effective = useMemo(() => index.reveal(collapsed, searchMatches), [index, collapsed, searchMatches])
   const view = useMemo(() => index.project(effective), [index, effective])
   const flow = useRef<ReactFlowInstance<ExperimentFlowNode> | null>(null)
   const [fit, setFit] = useState<string[] | null>(null)
-  const wasSearching = useRef(false)
+  const followed = useRef(false)
   useEffect(() => {
+    if (followed.current || !route.experiment || selectedId !== route.experiment) return
+    followed.current = true
+    setCollapsed(previous => index.reveal(previous, new Set([selectedId])))
+    setFit([selectedId])
+  }, [index, selectedId])
+  const restoredMatches = useRef(viewport ? searchMatches : null)
+  const wasSearching = useRef(Boolean(viewport && searchMatches.size))
+  useEffect(() => {
+    if (restoredMatches.current === searchMatches) return
     if (searchMatches.size || wasSearching.current) setFit([...searchMatches])
     wasSearching.current = searchMatches.size > 0
   }, [searchMatches])
@@ -202,7 +213,14 @@ export function GraphPane({ graph, selectedId, included, theme, searchMatches, h
           colorMode={theme}
           nodesDraggable={false}
           nodesConnectable={false}
-          fitView
+          fitView={!viewport}
+          defaultViewport={viewport}
+          onMoveEnd={(_, view) => {
+            if (!route.alias) return
+            try {
+              sessionStorage.setItem(sessionKey + ':viewport', JSON.stringify(view))
+            } catch { /* Storage is optional. */ }
+          }}
           minZoom={0.01}
           maxZoom={2}
           onNodeContextMenu={(event, node) => {

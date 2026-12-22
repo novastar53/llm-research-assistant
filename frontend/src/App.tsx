@@ -7,7 +7,8 @@ import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
 import { ContextBar } from './ContextBar'
 import { Inspector } from './Inspector'
-import { initialState, reducer } from './state'
+import { reducer } from './state'
+import { experimentLink, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
 
 const DEFAULT_SIDE_WIDTH = 420
 const MIN_SIDE_WIDTH = 280
@@ -15,11 +16,17 @@ const MIN_SIDE_WIDTH = 280
 type Theme = 'dark' | 'light'
 
 export default function App() {
-  const [state, dispatch] = useReducer(reducer, initialState)
+  const [saved] = useState(restoreSession)
+  const [state, dispatch] = useReducer(reducer, saved.state)
+  const [repositories, setRepositories] = useState<string[]>([])
+  const [linkError, setLinkError] = useState('')
+  const [copyError, setCopyError] = useState('')
+  const [copied, setCopied] = useState('')
+  const opened = useRef(false)
   const [refreshing, setRefreshing] = useState(false)
   const [sideWidth, setSideWidth] = useState(DEFAULT_SIDE_WIDTH)
   const [chatOpen, setChatOpen] = useState(false)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(saved.search)
   const [theme, setTheme] = useState<Theme>(
     () => (document.documentElement.dataset.theme as Theme) || 'dark',
   )
@@ -63,7 +70,26 @@ export default function App() {
 
   const loadGraph = useCallback(async (signal?: AbortSignal) => {
     try {
-      dispatch({ type: 'graph_loaded', graph: await api.graph(signal) })
+      const graph = await api.graph(signal)
+      if (signal?.aborted) return
+      dispatch({ type: 'graph_loaded', graph })
+      if (!opened.current && route.experiment) {
+        const id = route.experiment
+        try {
+          if (!graph.nodes.some(node => node.manifest.id === id)) throw new Error('Unknown experiment.')
+          if (route.commit !== null) {
+            const commit = resolvePin(route.commit, await api.commits(id, signal))
+            if (signal?.aborted) return
+            dispatch({ type: 'select_pinned', id, commit })
+          } else {
+            dispatch({ type: 'select', id })
+          }
+        } catch (error) {
+          if (signal?.aborted) return
+          setLinkError(toApiError(error).message)
+        }
+        opened.current = true
+      }
     } catch (error: unknown) {
       if (!isAbortError(error)) dispatch({ type: 'graph_failed', error: toApiError(error) })
     }
@@ -71,6 +97,14 @@ export default function App() {
 
   useEffect(() => {
     const controller = new AbortController()
+    void api.repositories(controller.signal).then(names => {
+      if (controller.signal.aborted) return
+      if (names.length && !route.alias) {
+        window.location.replace('/repos/' + names[0])
+        return
+      }
+      setRepositories(names)
+    }).catch(() => { /* A single-repository server can still serve the graph. */ })
     void loadGraph(controller.signal)
     return () => controller.abort()
   }, [loadGraph])
@@ -85,7 +119,24 @@ export default function App() {
   const selected = state.graph?.nodes.find((node) => node.manifest.id === state.selectedId)
   const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
   const normalizedSearch = search.trim().toLocaleLowerCase()
-  const [filters, setFilters] = useState(defaults)
+  const [filters, setFilters] = useState(saved.filters)
+  const pin = state.revision.kind === 'pinned' ? state.revision.commit : selected?.commit
+  const link = selected && pin ? experimentLink(selected.manifest.id, pin) : ''
+  useEffect(() => {
+    if (!state.graph || !route.alias) return
+    try {
+      sessionStorage.setItem(sessionKey, JSON.stringify({
+        selection: [...state.selection], selectedId: state.selectedId, search, filters,
+      }))
+    } catch { /* Storage is optional. */ }
+  }, [state.graph, state.selection, state.selectedId, filters, search])
+
+  useEffect(() => {
+    if (opened.current && !linkError && route.experiment) {
+      history.replaceState(null, '', link || root || '/')
+    }
+  }, [link, linkError])
+
   const active = Boolean(normalizedSearch) || Object.values(filters).some(Boolean)
   const searchMatches = useMemo(() => state.graph && active
     ? matchesFor(state.graph, filters, normalizedSearch) : new Set<string>(),
@@ -96,7 +147,12 @@ export default function App() {
       <header className="app__header">
         <h1>
           Research Explorer
-          {state.graph?.repository && (
+          {repositories.length ? (
+            <select aria-label="Research repository" className="repository-picker" value={route.alias}
+              onChange={event => window.location.assign('/repos/' + event.target.value)}>
+              {repositories.map(name => <option key={name} value={name}>{name}</option>)}
+            </select>
+          ) : state.graph?.repository && (
             <span className="repository-name" title={state.graph.repository}>
               {state.graph.repository}
             </span>
@@ -121,6 +177,9 @@ export default function App() {
           </button>
         </div>
       </header>
+      {linkError && <div role="alert" className="error">
+        Cannot open experiment link. {linkError} <a href={root || '/'}>Open repository</a>
+      </div>}
       {state.graph && state.graph.nodes.length > 0 && (
         <Progress graph={state.graph} filters={filters} change={setFilters}
           active={active} count={searchMatches.size}
@@ -185,6 +244,18 @@ export default function App() {
                 className="app__side"
                 style={{ '--side-width': `${sideWidth}px` } as React.CSSProperties}
               >
+                <button className="copy-experiment" onClick={async () => {
+                  const url = new URL(link, window.location.origin).href
+                  try {
+                    await navigator.clipboard.writeText(url)
+                    setCopied(link)
+                    setCopyError('')
+                  } catch {
+                    setCopyError(link)
+                  }
+                }}>{copied === link ? 'Link copied' : 'Copy experiment link'}</button>
+                {copyError === link && <input readOnly aria-label="Experiment link"
+                  value={new URL(link, window.location.origin).href} onFocus={e => e.target.select()} />}
                 <Inspector
                   key={selected.manifest.id + selected.commit}
                   graph={state.graph}

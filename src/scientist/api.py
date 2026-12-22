@@ -1,6 +1,6 @@
 """Read-only FastAPI backend (spec section 5).
 
-The repository path is fixed at server startup; no HTTP request can supply a
+Repository paths are fixed at server startup; no HTTP request can supply a
 path, a Git command or any other mutation. Handlers are synchronous so the
 blocking Git calls run in FastAPI's threadpool. Bind to loopback: this is a
 local trusted-user tool, not a hardened multi-tenant server.
@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .chat import (
@@ -129,7 +129,7 @@ def _chat_request_guard(request: Request, allowed_hosts: frozenset[str]) -> JSON
 
 
 def create_app(
-    repo_path: str | Path,
+    repo_path: str | Path | dict[str, Path],
     *,
     static_dir: str | Path | None = None,
     chat_config: ChatConfig | None = None,
@@ -138,7 +138,7 @@ def create_app(
     chat_providers: dict[str, ChatProvider] | None = None,
     allowed_hosts: frozenset[str] | set[str] | None = None,
 ) -> FastAPI:
-    """Build the app around one research repository.
+    """Build the app around a single path or a startup allowlist of research repositories.
 
     Raises :class:`~scientist.errors.RepositoryError` at startup if the
     configured repository is invalid, so launch failures identify the cause.
@@ -149,7 +149,10 @@ def create_app(
     or has no model, the copilot endpoints report disabled and the explorer
     remains strictly read-only.
     """
-    repo = ResearchRepository(repo_path)
+    configured = isinstance(repo_path, dict)
+    paths = repo_path if isinstance(repo_path, dict) else {"default": repo_path}
+    repositories = {key: ResearchRepository(path) for key, path in paths.items()}
+    default = next(iter(repositories))
     app = FastAPI(title="LLM Scientist Explorer")
     if chat_config is not None and chat_profiles is not None:
         raise ValueError("pass either chat_config or chat_profiles, not both")
@@ -167,7 +170,7 @@ def create_app(
         )
         profiles[default_profile.id] = default_profile
     default_profile_id = next(iter(profiles), None)
-    app.state.repo = repo
+    app.state.repo = repositories[default]
     app.state.chat_config = chat_config
     app.state.chat_profiles = profiles
     hosts = (
@@ -184,6 +187,16 @@ def create_app(
             if rejected is not None:
                 rejected.headers["Cache-Control"] = "no-store"
                 return rejected
+        if request.url.path.startswith("/api/"):
+            aliases = request.query_params.getlist("repo")
+            alias = aliases[0] if aliases else default
+            if len(aliases) > 1 or alias not in repositories:
+                return JSONResponse(
+                    _error_body("not_found", "unknown repository"),
+                    status_code=404,
+                    headers={"Cache-Control": "no-store"},
+                )
+            request.state.research_repo = repositories[alias]
         response = await call_next(request)
         # Spec requires no-store for /api; static assets get it too so a
         # browser can never show a stale SPA build after a rebuild.
@@ -237,7 +250,7 @@ def create_app(
         worker = asyncio.create_task(
             asyncio.to_thread(
                 run_chat,
-                repo,
+                request.state.research_repo,
                 active_config,
                 body,
                 provider=active_provider,
@@ -288,8 +301,13 @@ def create_app(
             status_code=500,
         )
 
+    @app.get("/api/repositories")
+    def list_repositories() -> list[str]:
+        return list(repositories) if configured else []
+
     @app.get("/api/graph")
-    def get_graph() -> ExplorerGraph:
+    def get_graph(request: Request) -> ExplorerGraph:
+        repo: ResearchRepository = request.state.research_repo
         graph = repo.get_graph()
         return ExplorerGraph(
             repository=repo.path.resolve().name,
@@ -300,20 +318,26 @@ def create_app(
         )
 
     @app.get("/api/experiments/{experiment_id}/commits")
-    def list_commits(experiment_id: str) -> list[dict[str, str]]:
+    def list_commits(request: Request, experiment_id: str) -> list[dict[str, str]]:
+        repo: ResearchRepository = request.state.research_repo
         return repo.list_commits(experiment_id)
 
     @app.get("/api/experiments/{experiment_id}", response_model=Experiment)
-    def get_experiment(experiment_id: str) -> Experiment:
+    def get_experiment(request: Request, experiment_id: str) -> Experiment:
+        repo: ResearchRepository = request.state.research_repo
         return repo.get_experiment(experiment_id)
 
     @app.get("/api/experiments/{experiment_id}/files", response_model=FileListing)
-    def list_files(experiment_id: str, commit: str | None = None) -> FileListing:
+    def list_files(request: Request, experiment_id: str, commit: str | None = None) -> FileListing:
+        repo: ResearchRepository = request.state.research_repo
         resolved = repo.resolve_revision(experiment_id, commit=commit)
         return FileListing(commit=resolved, files=repo.list_files(experiment_id, commit=resolved))
 
     @app.get("/api/experiments/{experiment_id}/file", response_model=TextFile)
-    def read_file(experiment_id: str, path: str, commit: str | None = None) -> TextFile:
+    def read_file(
+        request: Request, experiment_id: str, path: str, commit: str | None = None
+    ) -> TextFile:
+        repo: ResearchRepository = request.state.research_repo
         return repo.read_text(experiment_id, path, commit=commit)
 
     #: Raster formats served inline. SVG is deliberately absent: it can carry
@@ -327,7 +351,10 @@ def create_app(
     }
 
     @app.get("/api/experiments/{experiment_id}/file/raw")
-    def read_file_raw(experiment_id: str, path: str, commit: str | None = None) -> Response:
+    def read_file_raw(
+        request: Request, experiment_id: str, path: str, commit: str | None = None
+    ) -> Response:
+        repo: ResearchRepository = request.state.research_repo
         media_type = _IMAGE_MEDIA_TYPES.get(Path(path).suffix.lower())
         if media_type is None:
             raise UnsupportedContentError(
@@ -348,6 +375,26 @@ def create_app(
     # catch-all mount registered earlier would swallow /api/* requests.
     if dist.is_dir():
         from fastapi.staticfiles import StaticFiles
+
+        if configured:
+
+            @app.get("/")
+            def start() -> Response:
+                return RedirectResponse(f"/repos/{default}")
+
+            @app.get("/repos/{alias}")
+            @app.get("/repos/{alias}/experiments/{experiment_id}")
+            def workspace(alias: str, experiment_id: str | None = None) -> Response:
+                if alias not in repositories:
+                    return JSONResponse(
+                        _error_body("not_found", "unknown repository"), status_code=404
+                    )
+                return FileResponse(dist / "index.html")
+        else:
+
+            @app.get("/experiments/{experiment_id}")
+            def experiment_page(experiment_id: str) -> Response:
+                return FileResponse(dist / "index.html")
 
         app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")
 

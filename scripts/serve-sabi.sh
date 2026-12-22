@@ -15,7 +15,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-REPO_PATH="."
+REPO_PATH=""
+MULTI=0
 ENV_FILE=""
 EXTRA_ARGS=()
 
@@ -28,6 +29,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --repo=*)
       REPO_PATH="${1#*=}"
+      shift
+      ;;
+    --repos|--repos=*)
+      MULTI=1
+      EXTRA_ARGS+=("$1")
       shift
       ;;
     --env-file)
@@ -143,4 +149,8 @@ if [[ -z "${SCIENTIST_BIN}" ]]; then
   exit 1
 fi
 
-exec "${SCIENTIST_BIN}" --repo "${REPO_PATH}" serve --chat --chat-allow-hosted "${EXTRA_ARGS[@]}"
+if [[ "$MULTI" == 1 ]]; then
+  [[ -z "$REPO_PATH" ]] || { echo "error: choose either --repo or --repos" >&2; exit 2; }
+  exec "${SCIENTIST_BIN}" serve --chat --chat-allow-hosted "${EXTRA_ARGS[@]}"
+fi
+exec "${SCIENTIST_BIN}" --repo "${REPO_PATH:-.}" serve --chat --chat-allow-hosted "${EXTRA_ARGS[@]}"
