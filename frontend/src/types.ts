@@ -14,11 +14,16 @@ export interface ParentRef {
   relationship: Relationship
 }
 
+export type ExperimentStatus =
+  | 'proposed' | 'in_progress' | 'completed' | 'inconclusive' | 'failed' | 'abandoned'
+
 export interface ExperimentManifest {
   id: string
   title: string
   description: string
   parents: ParentRef[]
+  status?: ExperimentStatus | null
+  tags?: string[]
 }
 
 export interface Experiment {
@@ -42,6 +47,7 @@ export interface ExperimentCommit {
 
 export interface Graph {
   repository?: string
+  commit_dates?: Record<string, string>
   github_url?: string | null
   nodes: Experiment[]
   edges: Edge[]

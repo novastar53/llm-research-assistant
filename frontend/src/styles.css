@@ -900,3 +900,42 @@ button:hover {
 .traversal-menu button span { color: var(--muted); font-variant-numeric: tabular-nums; }
 .selection-edge .react-flow__edge-path { stroke: var(--accent); stroke-width: 2.5; }
 .experiment-active .exp-node { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.progress-strip, .filter-fields, .experiment-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+}
+.progress-strip {
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.progress-strip strong { margin-right: 8px; }
+.progress-strip button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.filter-fields { flex-basis: 100%; gap: 8px 14px; padding: 5px 0; }
+.filter-fields label { display: grid; gap: 4px; color: var(--muted); }
+.filter-fields select, .filter-fields input {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px;
+  font: inherit;
+  max-width: 210px;
+}
+.status-label { display: inline-flex; align-items: center; gap: 5px; }
+.status-label i { width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--muted); }
+.status-label [data-status="proposed"] { background: #eab308; border-color: #ca8a04; }
+.status-label [data-status="in_progress"] { background: #4598ef; border-color: #3986df; }
+.status-label [data-status="completed"] { background: #31bc84; border-color: #209868; }
+.status-label [data-status="inconclusive"] { background: #b589ed; border-color: #9765dd; }
+.status-label [data-status="failed"] { background: #ef6464; border-color: #d74b4b; }
+.status-label [data-status="abandoned"] { background: var(--muted); }
+.exp-node .status-label { position: absolute; left: 12px; bottom: 33px; font-size: 11px; }
+.experiment-progress { margin-top: 6px; overflow-wrap: anywhere; }

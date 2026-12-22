@@ -5,11 +5,13 @@ import type { MenuPosition } from './TraversalMenu'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { branchIndex, loadBranches } from './branches'
+import { StatusLabel } from './Filters'
+import type { Status } from './Filters'
 import { layoutGraph } from './layout'
 import type { Graph } from './types'
 
 export type ExperimentFlowNode = Node<
-  { title: string; expId: string; commit: string; match?: boolean; dimmed?: boolean; hidden?: number; revealed?: boolean; toggle?: () => void },
+  { status: Status; title: string; expId: string; commit: string; match?: boolean; dimmed?: boolean; hidden?: number; revealed?: boolean; toggle?: () => void },
   'experiment'
 >
 
@@ -32,15 +34,16 @@ function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
       <Handle type="target" position={Position.Left} />
       <div className="exp-node__title">{data.title}</div>
       <div className="exp-node__id">{data.expId}</div>
+      <StatusLabel status={data.status} />
       <div className="exp-node__commit" title={`commit ${data.commit}`}>
         {data.commit.slice(0, 12)}
       </div>
       {data.toggle && (
         <button className="branch-toggle nodrag nopan" aria-expanded={data.hidden === undefined || data.revealed}
           disabled={data.revealed}
-          aria-label={data.revealed ? 'Revealed by search: ' + data.expId : data.hidden === undefined ? 'Collapse ' + data.expId
+          aria-label={data.revealed ? 'Revealed by filter: ' + data.expId : data.hidden === undefined ? 'Collapse ' + data.expId
             : `Expand ${data.expId} (${data.hidden} hidden)`}
-          title={data.revealed ? 'Temporarily open for search' : data.hidden === undefined ? 'Collapse descendants' : `Expand branch · ${data.hidden} hidden`}
+          title={data.revealed ? 'Temporarily open for matches' : data.hidden === undefined ? 'Collapse descendants' : `Expand branch · ${data.hidden} hidden`}
           onKeyDown={event => event.stopPropagation()}
           onClick={event => { event.stopPropagation(); data.toggle?.() }}>
           {data.hidden === undefined ? '−' : `+ ${data.hidden}`}
@@ -127,6 +130,7 @@ export function GraphPane({ graph, selectedId, included, theme, searchMatches, h
         data: {
           title: node?.manifest.title ?? position.id,
           expId: position.id,
+          status: node?.manifest.status ?? 'unspecified',
           revealed: collapsed.has(position.id) && !effective.has(position.id),
           hidden: view.counts.get(position.id),
           toggle: index.children.has(position.id) ? () => {
@@ -185,7 +189,7 @@ export function GraphPane({ graph, selectedId, included, theme, searchMatches, h
           Fit selected
         </button>
         <span className="muted">{view.graph.nodes.length} / {graph.nodes.length} visible</span>
-        {effective.size !== collapsed.size && <span>Search reveals branches</span>}
+        {effective.size !== collapsed.size && <span>Showing matches in collapsed branches</span>}
       </div>
       {menu && <TraversalMenu {...menu} graph={graph} included={included}
         apply={onTraverse} close={() => setMenu(null)} />}

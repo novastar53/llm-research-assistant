@@ -142,6 +142,21 @@ class ResearchRepository:
 
     # --- committed file inspection (spec section 3.3) ------------------------
 
+    def commit_dates(self, graph: ExperimentGraph) -> dict[str, str]:
+        """Read committer dates for the captured heads in a single Git process."""
+        if not graph.nodes:
+            return {}
+        revisions = "".join(f"{node.commit}\n" for node in graph.nodes)
+        output = self._git.run_checked(
+            "log",
+            "--no-walk",
+            "--no-show-signature",
+            "--format=%H %cI",
+            "--stdin",
+            input_bytes=revisions.encode("ascii"),
+        )
+        return dict(line.split(" ", 1) for line in output.decode("ascii").splitlines())
+
     def list_commits(self, experiment_id: str) -> list[dict[str, str]]:
         """List reachable snapshots with a valid manifest for this experiment."""
         experiment = self.get_experiment(experiment_id)
@@ -426,9 +441,7 @@ class ResearchRepository:
         self._ensure_ref_available(ref)
         base_commit = self._resolve_base(base)
         self._check_manifest_slot(base_commit)
-        manifest = ExperimentManifest(
-            id=spec.id, title=spec.title, description=spec.description, parents=[]
-        )
+        manifest = ExperimentManifest(**spec.model_dump(), parents=[])
         commit = self._commit_manifest(base_commit, manifest, f"scientist: create {spec.id}")
         self._publish_new_refs([(ref, commit)])
         return self.get_experiment(spec.id)
@@ -602,9 +615,7 @@ class ResearchRepository:
 
     @staticmethod
     def _child_manifest(spec: NewExperiment, parents: list[ParentRef]) -> ExperimentManifest:
-        return ExperimentManifest(
-            id=spec.id, title=spec.title, description=spec.description, parents=parents
-        )
+        return ExperimentManifest(**spec.model_dump(), parents=parents)
 
     def _require_identity(self) -> None:
         """Commit creation needs a configured (or environment-provided) identity."""

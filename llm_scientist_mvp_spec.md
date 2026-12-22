@@ -74,6 +74,8 @@ The hashes above are illustrative placeholders; real manifests must use existing
 | `id` | Required, valid ID, equal to branch suffix. |
 | `title` | Required nonempty string, maximum 200 characters. |
 | `description` | Required string, may be empty; maximum 16,000 characters. |
+| `status` | Optional. One of `proposed`, `in_progress`, `completed`, `inconclusive`, `failed`, `abandoned`. Missing or null means unspecified. |
+| `tags` | Optional array of trimmed, case-sensitive strings of 1–64 characters. Defaults to empty. |
 | `parents` | Required array of parent objects; empty for a root. |
 | `parents[].id` | ID of an existing experiment, different from child ID. No repeated parent ID. |
 | `parents[].commit` | Full lowercase hexadecimal commit object ID in the repository's object format (SHA-1 or SHA-256). |

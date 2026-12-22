@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from . import runner
 from .chat import DEFAULT_ENDPOINT, ChatConfig, ChatProfile
 from .errors import InvalidArgumentError, ScientistError
-from .models import NewExperiment
+from .models import ExperimentStatus, NewExperiment
 from .repository import ResearchRepository
 
 MERGE_EPILOG = """\
@@ -92,6 +92,10 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="the parent whose tree the child inherits; must be one of the parents",
     )
+
+    for command in (p_create, p_extend, p_merge):
+        command.add_argument("--status", choices=list(ExperimentStatus))
+        command.add_argument("--tag", action="append", default=[], help="repeat for each tag")
 
     p_run = sub.add_parser("run", help="start a Git-pinned experiment with rex")
     p_run.add_argument("--host", required=True, help="SSH alias or local")
@@ -328,14 +332,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(repo.get_graph().model_dump_json(indent=2))
         elif args.command == "create":
             experiment = repo.create_experiment(
-                NewExperiment(id=args.id, title=args.title, description=args.description),
+                NewExperiment(
+                    id=args.id,
+                    title=args.title,
+                    description=args.description,
+                    status=args.status,
+                    tags=args.tag,
+                ),
                 base=args.base,
             )
             print(experiment.model_dump_json(indent=2))
         elif args.command == "extend":
             experiment = repo.extend_experiment(
                 args.parent,
-                NewExperiment(id=args.id, title=args.title, description=args.description),
+                NewExperiment(
+                    id=args.id,
+                    title=args.title,
+                    description=args.description,
+                    status=args.status,
+                    tags=args.tag,
+                ),
                 parent_commit=args.parent_commit,
             )
             print(experiment.model_dump_json(indent=2))
@@ -347,7 +363,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "merge":
             experiment = repo.merge_experiments(
                 args.parents,
-                NewExperiment(id=args.id, title=args.title, description=args.description),
+                NewExperiment(
+                    id=args.id,
+                    title=args.title,
+                    description=args.description,
+                    status=args.status,
+                    tags=args.tag,
+                ),
                 base_parent_id=args.base_parent,
             )
             print(experiment.model_dump_json(indent=2))

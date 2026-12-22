@@ -9,8 +9,16 @@ from __future__ import annotations
 import json
 import re
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 # Full lowercase hex object IDs: SHA-1 (40) or SHA-256 (64). The repository
@@ -63,6 +71,18 @@ class ParentRef(BaseModel):
     _validate_commit = field_validator("commit", mode="after")(_check_commit)
 
 
+class ExperimentStatus(StrEnum):
+    PROPOSED = "proposed"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    INCONCLUSIVE = "inconclusive"
+    FAILED = "failed"
+    ABANDONED = "abandoned"
+
+
+Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
 class ExperimentManifest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -71,6 +91,8 @@ class ExperimentManifest(BaseModel):
     description: str = Field(default="", max_length=MAX_DESCRIPTION_LENGTH)
     # Required array; empty for a root experiment.
     parents: list[ParentRef]
+    status: ExperimentStatus | None = None
+    tags: list[Tag] = Field(default_factory=list)
 
     _validate_id = field_validator("id", mode="after")(_check_id)
 
@@ -138,6 +160,9 @@ class NewExperiment(BaseModel):
     title: str = Field(min_length=1, max_length=MAX_TITLE_LENGTH)
     description: str = Field(default="", max_length=MAX_DESCRIPTION_LENGTH)
 
+    status: ExperimentStatus | None = None
+    tags: list[Tag] = Field(default_factory=list)
+
     _validate_id = field_validator("id", mode="after")(_check_id)
 
 
@@ -181,5 +206,7 @@ class FileListing(BaseModel):
 
 def manifest_to_bytes(manifest: ExperimentManifest) -> bytes:
     """Deterministic UTF-8 JSON: indentation, field order, trailing newline."""
-    data = manifest.model_dump(mode="json")
+    data = manifest.model_dump(mode="json", exclude_none=True)
+    if not manifest.tags:
+        del data["tags"]
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import { StatusLabel } from './Filters'
 import { api, isAbortError } from './api'
 import type { Revision } from './state'
 import type { ApiError, Experiment, ExperimentCommit, ExperimentManifest, Graph } from './types'
@@ -96,6 +97,10 @@ export function Inspector({
         <div className="inspector__meta mono">
           {node.branch} @ {shortCommit(pinnedCommit ?? node.commit)}
         </div>
+        {manifest && <div className="experiment-progress">
+          <StatusLabel status={manifest.status ?? 'unspecified'} />
+          {manifest.tags?.map((tag, i) => <span className="badge" key={i}>{tag}</span>)}
+        </div>}
         <label className="commit-picker">
           Commit
           <select
