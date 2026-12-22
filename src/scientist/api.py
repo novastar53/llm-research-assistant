@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,23 @@ logger = logging.getLogger(__name__)
 
 class ExplorerGraph(ExperimentGraph):
     repository: str
+    github_url: str | None = None
+
+
+def _github_url(repo: ResearchRepository) -> str | None:
+    """Expose only canonical GitHub paths, never raw remote URLs or credentials."""
+    try:
+        remote = repo.remote_url("origin")
+    except InvalidArgumentError:
+        return None
+    match = re.fullmatch(
+        r"(?:https://github[.]com/|git@github[.]com:|ssh://git@github[.]com/)"
+        r"([a-zA-Z0-9-]+)/([a-zA-Z0-9_.-]+?)(?:[.]git)?/?",
+        remote,
+    )
+    if not match or match[2] in {".", ".."}:
+        return None
+    return f"https://github.com/{match[1]}/{match[2]}"
 
 
 def _default_static_dir() -> Path:
@@ -273,7 +291,10 @@ def create_app(
     def get_graph() -> ExplorerGraph:
         graph = repo.get_graph()
         return ExplorerGraph(
-            repository=repo.path.resolve().name, nodes=graph.nodes, edges=graph.edges
+            repository=repo.path.resolve().name,
+            github_url=_github_url(repo),
+            nodes=graph.nodes,
+            edges=graph.edges,
         )
 
     @app.get("/api/experiments/{experiment_id}/commits")

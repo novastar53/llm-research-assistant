@@ -45,10 +45,11 @@ interface GraphPaneProps {
   theme: 'dark' | 'light'
   searchMatches: Set<string>
   hasSearch: boolean
-  onSelect: (id: string) => void
+  included: ReadonlySet<string>
+  onSelect: (id: string, toggle: boolean) => void
 }
 
-export function GraphPane({ graph, selectedId, theme, searchMatches, hasSearch, onSelect }: GraphPaneProps) {
+export function GraphPane({ graph, selectedId, included, theme, searchMatches, hasSearch, onSelect }: GraphPaneProps) {
   // dark arrowheads on a dark canvas would vanish; theme the marker only
   const arrowColor = theme === 'dark' ? '#94a3b8' : '#374151'
   const dotColor = theme === 'dark' ? '#39404e' : '#c9cdd4'
@@ -75,10 +76,11 @@ export function GraphPane({ graph, selectedId, theme, searchMatches, hasSearch, 
           match: searchMatches.has(position.id),
           dimmed: hasSearch && !searchMatches.has(position.id),
         },
-        selected: position.id === selectedId,
+        selected: included.has(position.id),
+        ariaLabel: position.id === selectedId ? position.id + " (inspecting)" : position.id,
       }
     })
-  }, [graph, selectedId, searchMatches, hasSearch])
+  }, [graph, selectedId, included, searchMatches, hasSearch])
 
   const edges = useMemo<FlowEdge[]>(
     () =>
@@ -119,7 +121,7 @@ export function GraphPane({ graph, selectedId, theme, searchMatches, hasSearch, 
         fitView
         minZoom={0.2}
         maxZoom={2}
-        onNodeClick={(_, node) => onSelect(node.id)}
+        onNodeClick={(event, node) => onSelect(node.id, event.metaKey || event.ctrlKey)}
       >
         <Background gap={24} color={dotColor} />
         <Controls showInteractive={false} />

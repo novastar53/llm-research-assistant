@@ -4,6 +4,7 @@ import { api, isAbortError, toApiError } from './api'
 import { ChatPanel } from './ChatPanel'
 import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
+import { ContextBar } from './ContextBar'
 import { Inspector } from './Inspector'
 import { initialState, reducer } from './state'
 
@@ -81,6 +82,7 @@ export default function App() {
   }, [loadGraph])
 
   const selected = state.graph?.nodes.find((node) => node.manifest.id === state.selectedId)
+  const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
   const normalizedSearch = search.trim().toLocaleLowerCase()
   const searchMatches = useMemo(() => {
     const matches = new Set<string>()
@@ -123,6 +125,10 @@ export default function App() {
           </button>
         </div>
       </header>
+      {state.graph && (
+        <ContextBar graph={state.graph} selection={state.selection}
+          active={state.selectedId} dispatch={dispatch} />
+      )}
 
       {state.error && !state.stale && (
         <div className="app__error" role="alert">
@@ -159,7 +165,8 @@ export default function App() {
             theme={theme}
             searchMatches={searchMatches}
             hasSearch={Boolean(normalizedSearch)}
-            onSelect={(id) => dispatch({ type: 'select', id })}
+            included={included}
+            onSelect={(id, toggle) => dispatch({ type: toggle ? 'toggle' : 'select', id })}
           />
           {selected && (
             <>
