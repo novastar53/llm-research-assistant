@@ -67,8 +67,8 @@ scientist --repo . serve      # then open http://127.0.0.1:8000
 
 In the browser: click a node to inspect its manifest, navigate to parents at
 their pinned historical revisions, browse committed files, and read text
-previews. Click **Refresh** after creating branches or committing — the
-server re-reads Git on every request and never caches.
+previews. Visible tabs check local experiment branches every five seconds.
+Turn off **Live updates** to use **Refresh** manually.
 
 ## Switch repositories and share experiment links
 
@@ -131,8 +131,30 @@ path-only and starts a single-repository server.
 Pass `--revision FULL_SHA` for historical evidence and `--base-url URL` to
 override `http://127.0.0.1:8000`. Use an alias with a shared Explorer and
 a path with a single-repository Explorer. Generating a link works offline.
-The session cannot see the browser selection automatically. Paste a link
-or use **Copy research context** to identify selected revisions.
+
+### Live updates and agent selection
+
+With the Explorer running, select experiments in the browser. In another
+terminal on the same machine run `scientist selection` (or
+`scientist selection --port 9000` for a custom port). This reads the last
+selection published by a focused tab, even after switching to your terminal.
+The JSON includes the repository, alias (null for standalone), UTC update
+time and experiments with full commit IDs. No model is called.
+
+- One snapshot is held in server memory. Focusing another tab replaces it.
+  Clearing the selection sends an empty list. Closing a tab leaves its last
+  snapshot available. Restarting the server clears it. Refocus a tab to resync.
+- The CLI contacts 127.0.0.1 directly. A separate cloud session needs a pasted
+  link or **Copy research context**. Keep the server on loopback. Other local
+  processes can read or replace the snapshot. Verify the target before acting.
+- Live updates poll `GET /api/heads` only in visible tabs. The graph reloads on
+  tip changes, additions or deletions, keeping existing pins and filters.
+  Hidden tabs check again when visible. The toggle controls graph polling only.
+  Selection sharing works independently, including when polling is off.
+- The UI posts IDs and commits to `POST /api/selection` on focus or selection
+  changes. `GET /api/selection` verifies the snapshot against Git before
+  returning it. Removed or invalid revisions fail instead of falling back to
+  HEAD. No files, Git refs or experiment records are written.
 
 ## Explore scientific relationships
 
