@@ -939,3 +939,15 @@ button:hover {
 .status-label [data-status="abandoned"] { background: var(--muted); }
 .exp-node .status-label { position: absolute; left: 12px; bottom: 33px; font-size: 11px; }
 .experiment-progress { margin-top: 6px; overflow-wrap: anywhere; }
+
+.repository-picker {
+  max-width: min(250px, 45vw);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 0.9rem;
+}
+.copy-experiment { margin-bottom: 8px; font-size: 0.8rem; }

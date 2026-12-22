@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -39,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--repo",
-        default=".",
+        default=None,
         help="path to the research repository (default: current directory)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -116,6 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve = sub.add_parser(
         "serve",
         help="run the read-only web explorer (serves the built frontend when present)",
+    )
+    p_serve.add_argument(
+        "--repos",
+        type=Path,
+        help="TOML repository allowlist (default: ~/.config/scientist/repos.toml)",
     )
     p_serve.add_argument("--host", default="127.0.0.1", help="bind address (default: loopback)")
     p_serve.add_argument("--port", type=int, default=8000, help="port (default: 8000)")
@@ -323,11 +330,53 @@ def _load_specs(path: str) -> list[NewExperiment]:
         raise InvalidArgumentError(f"specs file {path!r} failed validation: {exc}") from exc
 
 
+def _serve_paths(args: argparse.Namespace) -> str | dict[str, Path]:
+    if args.repo is not None:
+        if args.repos is not None:
+            raise InvalidArgumentError("choose either --repo or serve --repos")
+        return args.repo
+    config = args.repos or Path.home() / ".config" / "scientist" / "repos.toml"
+    if args.repos is None and not config.exists():
+        return "."
+    try:
+        data = tomllib.loads(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise InvalidArgumentError(f"cannot read repository configuration {config}: {exc}") from exc
+    entries = data.get("repositories")
+    if not isinstance(entries, dict) or not entries:
+        raise InvalidArgumentError("expected a non-empty [repositories] table")
+    paths = {}
+    for alias, value in entries.items():
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", alias):
+            raise InvalidArgumentError(f"invalid repository alias {alias!r}")
+        if not isinstance(value, str) or not value.strip():
+            raise InvalidArgumentError(f"expected a path for {alias!r}")
+        try:
+            paths[alias] = (config.parent / Path(value).expanduser()).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise InvalidArgumentError(f"invalid path for repository {alias!r}") from exc
+    return paths
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.command == "serve":
+            import uvicorn
+
+            from .api import create_app
+
+            chat_profiles = _chat_profiles_from_args(args)
+            allowed = frozenset({"127.0.0.1", "localhost", "::1", args.host.lower()})
+            app = create_app(
+                _serve_paths(args), chat_profiles=chat_profiles or None, allowed_hosts=allowed
+            )  # raises early on an invalid repository
+            uvicorn.run(app, host=args.host, port=args.port)
+            return 0
         # Replacement refs are local overlays; a worker fetches the original object.
-        repo = ResearchRepository(args.repo, use_replace_refs=args.command not in {"run", "runs"})
+        repo = ResearchRepository(
+            args.repo or ".", use_replace_refs=args.command not in {"run", "runs"}
+        )
         if args.command == "graph":
             print(repo.get_graph().model_dump_json(indent=2))
         elif args.command == "create":
@@ -397,17 +446,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 executable=args.rex,
             )
             print(json.dumps(result, indent=2))
-        elif args.command == "serve":
-            import uvicorn
-
-            from .api import create_app
-
-            chat_profiles = _chat_profiles_from_args(args)
-            allowed = frozenset({"127.0.0.1", "localhost", "::1", args.host.lower()})
-            app = create_app(
-                args.repo, chat_profiles=chat_profiles or None, allowed_hosts=allowed
-            )  # raises early on an invalid repository
-            uvicorn.run(app, host=args.host, port=args.port)
         else:  # pragma: no cover - argparse enforces the command set
             raise ScientistError(f"unknown command: {args.command}")
     except ScientistError as exc:

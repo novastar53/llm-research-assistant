@@ -1,3 +1,4 @@
+import { scoped } from './workspace'
 import type {
   ApiError,
   ChatRequest,
@@ -31,7 +32,7 @@ function toApiError(error: unknown): ApiError {
 }
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(url, { signal })
+  const response = await fetch(scoped(url), { signal })
   if (!response.ok) {
     let body: ApiError = { code: 'http_error', message: response.statusText }
     try {
@@ -46,7 +47,7 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
 }
 
 async function postJson<T>(url: string, payload: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(url, {
+  const response = await fetch(scoped(url), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -75,6 +76,7 @@ function withQuery(base: string, params: string[]): string {
 }
 
 export const api = {
+  repositories: (signal?: AbortSignal): Promise<string[]> => getJson('/api/repositories', signal),
   graph: (signal?: AbortSignal): Promise<Graph> => getJson('/api/graph', signal),
   chatStatus: (signal?: AbortSignal): Promise<ChatStatus> => getJson('/api/chat/status', signal),
   chat: (request: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> =>
@@ -103,10 +105,10 @@ export const api = {
     ),
   /** Same-origin URL serving a committed raster image inline. */
   rawFileUrl: (id: string, path: string, commit: string | null): string =>
-    withQuery(`/api/experiments/${encodeURIComponent(id)}/file/raw`, [
+    scoped(withQuery(`/api/experiments/${encodeURIComponent(id)}/file/raw`, [
       revisionQuery(commit),
       `path=${encodeURIComponent(path)}`,
-    ]),
+    ])),
 }
 
 /** Raster formats the backend serves inline (SVG is never served). */

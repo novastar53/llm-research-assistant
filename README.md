@@ -70,6 +70,43 @@ their pinned historical revisions, browse committed files, and read text
 previews. Click **Refresh** after creating branches or committing — the
 server re-reads Git on every request and never caches.
 
+## Switch repositories and share experiment links
+
+Create `~/.config/scientist/repos.toml` with the local repositories you want
+to expose through this explorer.
+
+```toml
+[repositories]
+interpretability = "~/dev/interp-experiments"
+compression = "~/dev/llm-lossless-compression-experiments"
+```
+
+Run `scientist serve` and select a repository in the header. The first entry
+opens by default. Relative paths resolve from the configuration file's directory.
+Aliases can contain ASCII letters, digits, underscores and hyphens and must
+start with a letter or digit. Restart the server after editing the allowlist.
+Every listed path must be an existing Git repository with a commit.
+
+- Use `scientist serve --repos PATH` to choose another TOML file.
+- Use `scientist --repo PATH serve` to ignore the allowlist. With no configuration
+  file or explicit path, the current directory is used.
+- For Sabi, pass `./scripts/serve-sabi.sh --repos ~/.config/scientist/repos.toml`
+  explicitly. The launcher defaults to the current directory. Hosted chat settings
+  apply to every configured repository. Only include repositories appropriate for
+  the configured provider.
+
+Switching opens a fresh page and starts a fresh chat. Selections, pins, filters,
+search and viewport are saved per alias in this browser tab when storage is
+available. Collapse settings persist across browser sessions. Keep aliases
+stable to avoid reusing preferences or breaking bookmarks.
+
+Select a node and use **Copy experiment link** to capture its full commit.
+A link such as `/repos/compression/experiments/05-linguistic-structure?commit=2e2ab21`
+also accepts an unambiguous prefix of at least seven hex characters. Omitting
+the commit opens HEAD. Single-repository links use `/experiments/<id>`.
+Links require access to a running explorer with the same alias and Git history.
+A loopback address opens on the recipient's own computer.
+
 ## Explore scientific relationships
 
 Right-click an experiment or open **Select** above the graph after clicking a node.
@@ -434,6 +471,11 @@ scientist --repo PATH serve [--host 127.0.0.1] [--port 8000]
 
 ## HTTP API (read-only explorer + optional read-only chat)
 
+`GET /api/repositories` returns configured aliases in order, or an empty list
+in single-repository mode. Supply `?repo=<alias>` to scope graph, experiment,
+file, image and chat requests. Omitting it uses the first repository.
+Unknown or repeated aliases return 404.
+
 | Endpoint | Response |
 | --- | --- |
 | `GET /api/graph` | full `ExperimentGraph` (nodes, manifests, edges) |
@@ -446,7 +488,7 @@ scientist --repo PATH serve [--host 127.0.0.1] [--port 8000]
 
 Errors share one envelope: `{"error": {"code", "message"}}` with statuses
 404 / 400 / 409 / 413 / 415 / 503 / 500. All responses are `Cache-Control:
-no-store`. There are no mutation endpoints; the repository path is fixed at
+no-store`. There are no mutation endpoints; the repository allowlist is fixed at
 server startup and the server binds to loopback by default.
 
 File inspection reads committed blobs only: previews are strict UTF-8 text up
@@ -499,7 +541,7 @@ on authorized workers.
 
 ## Limitations
 
-- Local, single-user, one repository per server process; loopback by
+- Local, single-user, startup-configured repositories; loopback by
   default. Not a hardened multi-tenant service.
 - The split/merge ref transaction protects cooperating local writers, not
   arbitrary concurrent destructive Git operations, and it is not a
