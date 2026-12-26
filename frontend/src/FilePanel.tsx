@@ -11,6 +11,7 @@ interface FilePanelProps {
   experimentId: string
   revision: Revision
   requestedFile?: FileRequest | null
+  onRead?: (listing: FileListing, path: string) => void
 }
 
 interface FileTreeListProps {
@@ -18,15 +19,17 @@ interface FileTreeListProps {
   expandedDirectories: Set<string>
   onToggleDirectory: (path: string) => void
   onOpenFile: (entry: FileEntry) => void
+  onPreview?: (entry: FileEntry) => void
   selectedPath: string | null
   depth?: number
 }
 
-function FileTreeList({
+export function FileTreeList({
   nodes,
   expandedDirectories,
   onToggleDirectory,
   onOpenFile,
+  onPreview,
   selectedPath,
   depth = 0,
 }: FileTreeListProps) {
@@ -54,6 +57,7 @@ function FileTreeList({
                   expandedDirectories={expandedDirectories}
                   onToggleDirectory={onToggleDirectory}
                   onOpenFile={onOpenFile}
+                  onPreview={onPreview}
                   selectedPath={selectedPath}
                   depth={depth + 1}
                 />
@@ -63,14 +67,26 @@ function FileTreeList({
         }
         const { entry } = node
         return (
-          <li key={entry.path} role="treeitem">
+          <li className="file-row" key={entry.path} role="treeitem">
             <button
               className={`file-tree__file${selectedPath === entry.path ? ' file-tree__file--active' : ''}`}
               style={{ paddingLeft }}
+              title={entry.path}
+              disabled={entry.kind !== 'file'}
               onClick={() => onOpenFile(entry)}
             >
               {node.name}
             </button>
+            {onPreview && entry.kind === 'file' && (
+              <button className="quick-look" aria-label={`Quick preview ${entry.path}`}
+                title="Quick preview" onClick={() => onPreview(entry)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.7" aria-hidden="true">
+                  <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </button>
+            )}
             {entry.kind !== 'file' && <span className="badge">{entry.kind}</span>}
           </li>
         )
@@ -86,7 +102,7 @@ function FileTreeList({
  * resets whenever the node or revision changes, so stale content can never
  * be shown under a new revision.
  */
-export function FilePanel({ experimentId, revision, requestedFile }: FilePanelProps) {
+export function FilePanel({ experimentId, revision, requestedFile, onRead }: FilePanelProps) {
   const commit = revision.kind === 'pinned' ? revision.commit : null
   const [listing, setListing] = useState<FileListing | null>(null)
   const [listingError, setListingError] = useState<ApiError | null>(null)
@@ -94,6 +110,7 @@ export function FilePanel({ experimentId, revision, requestedFile }: FilePanelPr
   const [imagePreview, setImagePreview] = useState<{ path: string; url: string } | null>(null)
   const [previewError, setPreviewError] = useState<ApiError | null>(null)
   const [expandedDirectories, setExpandedDirectories] = useState<Set<string>>(() => new Set())
+  const previewHeading = useRef<HTMLHeadingElement>(null)
   const previewAbort = useRef<AbortController | null>(null)
   const tree = useMemo(() => buildFileTree(listing?.files ?? []), [listing])
   const directories = useMemo(() => directoryPaths(tree), [tree])
@@ -108,7 +125,11 @@ export function FilePanel({ experimentId, revision, requestedFile }: FilePanelPr
     setExpandedDirectories(new Set())
     api
       .files(experimentId, commit, controller.signal)
-      .then(setListing)
+      .then(value => {
+        if (controller.signal.aborted) return
+        if (commit && value.commit !== commit) throw new Error('Unexpected file listing revision.')
+        setListing(value)
+      })
       .catch((error: unknown) => {
         if (!isAbortError(error)) setListingError(toApiError(error))
       })
@@ -145,7 +166,7 @@ export function FilePanel({ experimentId, revision, requestedFile }: FilePanelPr
     previewAbort.current = controller
     api
       .file(experimentId, path, commit, controller.signal)
-      .then(setPreview)
+      .then(value => { if (!controller.signal.aborted) setPreview(value) })
       .catch((error: unknown) => {
         if (!isAbortError(error)) setPreviewError(toApiError(error))
       })
@@ -153,6 +174,7 @@ export function FilePanel({ experimentId, revision, requestedFile }: FilePanelPr
 
   const openFile = (entry: FileEntry) => {
     openPath(entry.path, entry.kind)
+    requestAnimationFrame(() => previewHeading.current?.scrollIntoView?.({ block: 'start' }))
   }
 
   // Copilot source links open the exact committed file at the pinned revision
@@ -199,19 +221,23 @@ export function FilePanel({ experimentId, revision, requestedFile }: FilePanelPr
           nodes={tree}
           expandedDirectories={expandedDirectories}
           onToggleDirectory={toggleDirectory}
-          onOpenFile={openFile}
+          onOpenFile={entry => onRead && listing ? onRead(listing, entry.path) : openFile(entry)}
+          onPreview={onRead ? openFile : undefined}
           selectedPath={selectedPath}
         />
       </div>
 
-      <h3>Text preview</h3>
+      <h3 ref={previewHeading}>Quick preview</h3>
+      {selectedPath && listing && onRead && (
+        <button onClick={() => onRead(listing, selectedPath)}>Open reader</button>
+      )}
       {previewError && (
         <p className="error">
           [{previewError.code}] {previewError.message}
         </p>
       )}
       {!preview && !imagePreview && !previewError && (
-        <p className="muted">Select a file to view its content.</p>
+        <p className="muted">Click a filename to read it or use the eye icon to preview it here.</p>
       )}
       {imagePreview && (
         <>

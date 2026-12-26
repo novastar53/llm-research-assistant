@@ -70,6 +70,30 @@ their pinned historical revisions, browse committed files, and read text
 previews. Visible tabs check local experiment branches every five seconds.
 Turn off **Live updates** to use **Refresh** manually.
 
+## Read experiment files
+
+Select an experiment and click a filename to open the reader. The eye
+button previews a file in the sidebar instead. Use **Open reader** to
+expand a preview, including a file opened from a copilot citation.
+
+- **Files** toggles the directory tree. Open files in tabs and switch
+  between them without losing your place. Closing the last tab or pressing
+  **Esc** returns to the graph. Tabs last for the reading session.
+- **Fullscreen** or **F** hides the tree and tab strip. Use **A−** and
+  **A+** or Cmd/Ctrl with minus and plus to resize text. Click the size
+  to reset. The browser remembers the size when local storage is available.
+- Markdown opens rendered with math and tables. **Source** shows the original.
+  Relative PNG, JPEG, GIF and WebP figures must be regular files in the same
+  commit. External images and raw HTML stay blocked.
+- Text files have line numbers and horizontal scrolling. Common source files
+  get basic syntax coloring, with plain text for very long lines or dense
+  files. Open an image to zoom, drag to pan and choose **Fit** to reset.
+
+The reader uses the exact commit shown in its header for every tab. Graph
+polling pauses while reading and resumes after returning. The graph remains
+mounted, preserving selection, filters, folds and viewport. File size and
+type limits are unchanged.
+
 ## Switch repositories and share experiment links
 
 Create `~/.config/scientist/repos.toml` with the local repositories you want

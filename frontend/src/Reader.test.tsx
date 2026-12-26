@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { api } from './api'
+import { FilePanel } from './FilePanel'
+import { Reader } from './Reader'
+import { figureResolver } from './ReaderContent'
+import { renderMarkdown } from './markdown'
+import type { FileListing } from './types'
+
+const commit = 'b'.repeat(40)
+const listing: FileListing = {
+  commit, files: [
+    ...['experiment.md', 'run.py', 'plot 1.png', 'notes/summary.md'].map(path => ({
+      path, size: 32, kind: 'file' as const,
+    })),
+    { path: 'link.png', size: 0, kind: 'symlink' },
+  ],
+}
+const session = { experimentId: 'baseline', repository: 'lab', listing, path: 'experiment.md' }
+const python = 'def run():\n    return "<script>" # hello\n'
+let div: HTMLDivElement
+let root: ReturnType<typeof createRoot>
+const button = (selector: string) => div.querySelector<HTMLButtonElement>(selector)!
+const click = async (selector: string) => act(async () => button(selector).click())
+
+beforeEach(() => {
+  // jsdom does not implement native modal dialogs.
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  HTMLDialogElement.prototype.close = function () { this.open = false }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  div = document.createElement('div')
+  document.body.appendChild(div)
+  root = createRoot(div)
+  vi.spyOn(api, 'files').mockResolvedValue(listing)
+  vi.spyOn(api, 'file').mockImplementation(async (_, path) => ({
+    path, commit, content: path === 'run.py' ? python : '# Results\n\n$x^2$',
+  }))
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  div.remove()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  localStorage.clear()
+})
+
+it('opens the exact listing by default and keeps quick preview separate', async () => {
+  const onRead = vi.fn()
+  await act(async () => root.render(<FilePanel experimentId="baseline"
+    revision={{ kind: 'pinned', commit }} onRead={onRead} />))
+  await click('[title="run.py"]')
+  expect(onRead).toHaveBeenCalledWith(listing, 'run.py')
+  expect(api.file).not.toHaveBeenCalled()
+  await click('[aria-label="Quick preview run.py"]')
+  expect(onRead).toHaveBeenCalledTimes(1)
+  expect(div.querySelector('.file-preview')?.textContent).toBe(python)
+  expect(button('[title="link.png"]').disabled).toBe(true)
+})
+
+it('keeps tabs pinned, de-duplicates files and supports shortcuts', async () => {
+  const close = vi.fn()
+  await act(async () => root.render(<Reader session={session} onClose={close} />))
+  expect(div.querySelector('.reader-prose .katex')).toBeTruthy()
+  await click('.reader-tree [title="run.py"]')
+  await click('.reader-tree [title="run.py"]')
+  expect(div.querySelectorAll('.reader-tab')).toHaveLength(2)
+  expect(div.querySelector('.reader-code code')?.textContent).toBe(python)
+  expect(div.querySelector('.syntax-keyword')?.textContent).toBe('def')
+  expect(div.querySelector('script')).toBeNull()
+  expect(api.file).toHaveBeenLastCalledWith('baseline', 'run.py', commit, expect.anything())
+  await click('[aria-label="Increase text size"]')
+  expect(localStorage.getItem('reader-font-size')).toBe('19')
+  await click('[aria-label="Close run.py"]')
+  expect(div.querySelector('.reader-tab.is-current')?.textContent).toContain('experiment.md')
+  const key = (key: string) => act(async () => {
+    div.querySelector('dialog')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+  })
+  await key('f')
+  expect(div.querySelector('.reader-tree')).toBeNull()
+  await key('Escape')
+  expect(close).toHaveBeenCalledOnce()
+})
+
+it('resolves only committed relative raster images within the same tree', () => {
+  const resolve = figureResolver({ ...session, path: 'notes/summary.md' })
+  for (const path of ['https://outside/plot.png', '//outside', '../link.png', 'bad.svg',
+    '../../plot 1.png', '%2Fplot%201.png', 'data:image/png;base64,AAAA', '%XX', '../missing.png']) {
+    expect(resolve(path)).toBeUndefined()
+  }
+  const html = renderMarkdown('![figure](../plot%201.png) ![remote](https://outside/plot.png)', resolve)
+  div.innerHTML = html
+  expect(div.querySelectorAll('img')).toHaveLength(1)
+  expect(div.querySelector('img')?.getAttribute('src')).toBe(api.rawFileUrl('baseline', 'plot 1.png', commit))
+  expect(html).not.toContain('outside')
+})
+
+it('never renders a different revision under the selected commit', async () => {
+  vi.mocked(api.file).mockResolvedValue({ path: session.path, commit: 'a'.repeat(40), content: 'wrong' })
+  await act(async () => root.render(<Reader session={session} onClose={vi.fn()} />))
+  expect(div.querySelector('[role="alert"]')?.textContent).toContain('Unexpected file revision')
+  expect(div.textContent).not.toContain('wrong')
+})
+
+it('keeps shortcuts working when fullscreen removes the focused tab', async () => {
+  await act(async () => root.render(<Reader session={session} onClose={vi.fn()} />))
+  button('.reader-tab button').focus()
+  const toggle = () => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }))
+  })
+  await toggle()
+  expect(div.querySelector('.reader-tabs')).toBeNull()
+  await toggle()
+  expect(div.querySelector('.reader-tabs')).not.toBeNull()
+})

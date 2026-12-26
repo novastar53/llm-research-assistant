@@ -6,6 +6,7 @@ import { defaults, matchesFor, Progress } from './Filters'
 import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
 import { ContextBar } from './ContextBar'
+import { Reader, type ReaderSession } from './Reader'
 import { Inspector } from './Inspector'
 import { useLive } from './live'
 import { reducer } from './state'
@@ -17,6 +18,7 @@ const MIN_SIDE_WIDTH = 280
 type Theme = 'dark' | 'light'
 
 export default function App() {
+  const [reader, setReader] = useState<ReaderSession | null>(null)
   const [saved] = useState(restoreSession)
   const [state, dispatch] = useReducer(reducer, saved.state)
   const [repositories, setRepositories] = useState<string[]>([])
@@ -119,7 +121,7 @@ export default function App() {
     return () => controller.abort()
   }, [loadGraph])
 
-  const { live, setLive, offline, syncError } = useLive(state, onRefresh, refreshing)
+  const { live, setLive, offline, syncError } = useLive(state, onRefresh, refreshing || reader !== null)
   const selected = state.graph?.nodes.find((node) => node.manifest.id === state.selectedId)
   const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
   const normalizedSearch = search.trim().toLocaleLowerCase()
@@ -277,8 +279,13 @@ export default function App() {
                   onClose={() => dispatch({ type: 'deselect' })}
                 />
                 <FilePanel
+                  key={selected.manifest.id + pin}
                   experimentId={selected.manifest.id}
-                  revision={state.revision}
+                  revision={{ kind: 'pinned', commit: pin! }}
+                  onRead={(listing, path) => setReader({
+                    experimentId: selected.manifest.id, listing, path,
+                    repository: route.alias || state.graph?.repository || 'Repository',
+                  })}
                   requestedFile={state.requestedFile}
                 />
               </div>
@@ -302,6 +309,7 @@ export default function App() {
           )}
         </main>
       )}
+      {reader && <Reader session={reader} onClose={() => setReader(null)} />}
     </div>
   )
 }
