@@ -7,7 +7,7 @@ import 'katex/dist/katex.min.css'
 // Repository-controlled markdown is untrusted input. Defense in depth:
 // 1. markdown-it is configured with html: false, so raw HTML in the source
 //    is escaped rather than passed through.
-// 2. The rendered HTML is sanitized with DOMPurify; images and style
+// 2. The rendered HTML is sanitized with DOMPurify. Source images and style
 //    attributes/tags are forbidden entirely (no external resource loading,
 //    per the spec), and only safe link protocols survive (DOMPurify blocks
 //    javascript: etc.; markdown-it already validates schemes).
@@ -23,6 +23,17 @@ const md = new MarkdownIt({ html: false, linkify: true, breaks: false }).use(tex
   },
 })
 
+// Never give the browser a source-provided image URL, even during parsing.
+// Only the reader supplies a resolver for regular raster files at a fixed commit.
+type ImageResolver = (relativePath: string) => string | undefined
+md.renderer.rules.image = (tokens, index, _options, env) => {
+  const token = tokens[index]
+  const resolve = env?.resolveImage as ImageResolver | undefined
+  const src = resolve?.(String(token.attrGet('src') ?? ''))
+  if (!src) return resolve ? md.utils.escapeHtml(token.content) : ''
+  return `<img loading="lazy" src="${md.utils.escapeHtml(src)}" alt="${md.utils.escapeHtml(token.content)}">`
+}
+
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A') {
     node.setAttribute('target', '_blank')
@@ -31,9 +42,9 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 })
 
 /** Render untrusted markdown source to sanitized HTML safe for inline display. */
-export function renderMarkdown(source: string): string {
-  return DOMPurify.sanitize(md.render(source), {
-    FORBID_TAGS: ['img', 'style'],
+export function renderMarkdown(source: string, resolveImage?: ImageResolver): string {
+  return DOMPurify.sanitize(md.render(source, { resolveImage }), {
+    FORBID_TAGS: resolveImage ? ['style'] : ['img', 'style'],
     FORBID_ATTR: ['style'],
   })
 }
