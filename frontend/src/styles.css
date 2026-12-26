@@ -953,3 +953,8 @@ button:hover {
   font-size: 0.9rem;
 }
 .copy-experiment { margin-bottom: 8px; font-size: 0.8rem; }
+
+.runs { margin: 12px 0; font-size: .85rem; overflow-wrap: anywhere; }
+.runs__tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.runs__row { border-top: 1px solid var(--border); display: grid; justify-items: start; gap: 5px; padding: 10px 0; margin-top: 8px; }
+.runs__row strong { text-transform: capitalize; }

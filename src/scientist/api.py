@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from . import monitor
 from .chat import (
     ChatCancelledError,
     ChatConfig,
@@ -54,6 +55,7 @@ class Selection(BaseModel):
 
 
 class ExplorerGraph(ExperimentGraph):
+    monitor_runs: bool = False
     repository: str
     github_url: str | None = None
     commit_dates: dict[str, str]
@@ -145,6 +147,7 @@ def create_app(
     repo_path: str | Path | dict[str, Path],
     *,
     static_dir: str | Path | None = None,
+    monitor_runs: bool = False,
     chat_config: ChatConfig | None = None,
     chat_provider: ChatProvider | None = None,
     chat_profiles: list[ChatProfile] | None = None,
@@ -193,6 +196,8 @@ def create_app(
     )
     dist = Path(static_dir) if static_dir is not None else _default_static_dir()
 
+    inspection = threading.Lock()
+
     # One active selection per single-user server. Assign the request order
     # before parsing so an older, slower request cannot overwrite a newer one.
     selection: tuple[int, str, Selection, str] | None = None
@@ -202,20 +207,22 @@ def create_app(
     async def explorer_guard(request: Request, call_next: Any) -> Any:
         nonlocal order
         sharing = request.url.path.rstrip("/") == "/api/selection"
-        if sharing:
+        monitoring = bool(re.fullmatch(r"/api/experiments/[^/]+/runs/?", request.url.path))
+        if sharing or monitoring:
             origin = request.headers.get("origin")
             if (
                 request.url.hostname not in hosts
                 or (origin and origin != f"{request.url.scheme}://{request.url.netloc}")
                 or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"
             ):
-                return JSONResponse(_error_body("forbidden", "local selection only"), 403)
+                return JSONResponse(_error_body("forbidden", "local requests only"), 403)
             if request.method == "POST":
                 media = request.headers.get("content-type", "").partition(";")[0]
                 if media.strip().lower() != "application/json":
                     return JSONResponse(_error_body("unsupported_content", "expected JSON"), 415)
-            order += 1
-            request.state.order = order
+            if sharing:
+                order += 1
+                request.state.order = order
         if request.method == "POST" and request.url.path == "/api/chat":
             rejected = _chat_request_guard(request, hosts)
             if rejected is not None:
@@ -380,12 +387,30 @@ def create_app(
         repo: ResearchRepository = request.state.research_repo
         graph = repo.get_graph()
         return ExplorerGraph(
+            monitor_runs=monitor_runs,
             repository=repo.path.resolve().name,
             github_url=_github_url(repo),
             commit_dates=repo.commit_dates(graph),
             nodes=graph.nodes,
             edges=graph.edges,
         )
+
+    @app.get("/api/experiments/{experiment_id}/runs")
+    def get_runs(request: Request, experiment_id: str) -> JSONResponse:
+        if not monitor_runs:
+            return JSONResponse(_error_body("disabled", "Run monitoring is disabled"), 404)
+        if request.headers.get("x-scientist-monitor") != "1":
+            return JSONResponse(_error_body("forbidden", "Use the Explorer Runs panel"), 403)
+        if not inspection.acquire(blocking=False):
+            return JSONResponse(_error_body("busy", "Another run check is in progress"), 429)
+        try:
+            return JSONResponse(monitor.read_runs(request.state.research_repo.path, experiment_id))
+        except ScientistError:
+            return JSONResponse(
+                _error_body("unavailable", "Check rex v0.1.0, Git origin and worker access"), 503
+            )
+        finally:
+            inspection.release()
 
     @app.get("/api/experiments/{experiment_id}/commits")
     def list_commits(request: Request, experiment_id: str) -> list[dict[str, str]]:

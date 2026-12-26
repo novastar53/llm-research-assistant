@@ -45,7 +45,23 @@ export interface ExperimentCommit {
   subject: string
 }
 
+export interface RunSummary {
+  run_id: string | null
+  source_commit: string
+  host: string | null
+  state: string | null
+  start_at: string | null
+  finish_at: string | null
+  exit_status: number | null
+}
+
+export interface RunHistory {
+  runs: RunSummary[]
+  unverified_count: number
+}
+
 export interface Graph {
+  monitor_runs?: boolean
   repository?: string
   commit_dates?: Record<string, string>
   github_url?: string | null

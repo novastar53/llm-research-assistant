@@ -135,6 +135,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="TOML repository allowlist (default: ~/.config/scientist/repos.toml)",
     )
+    p_serve.add_argument(
+        "--monitor-runs",
+        action="store_true",
+        help="enable read-only rex inspection (may contact registered SSH workers)",
+    )
     p_serve.add_argument("--host", default="127.0.0.1", help="bind address (default: loopback)")
     p_serve.add_argument("--port", type=int, default=8000, help="port (default: 8000)")
     p_serve.add_argument(
@@ -451,7 +456,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             chat_profiles = _chat_profiles_from_args(args)
             allowed = frozenset({"127.0.0.1", "localhost", "::1", args.host.lower()})
             app = create_app(
-                _serve_paths(args), chat_profiles=chat_profiles or None, allowed_hosts=allowed
+                _serve_paths(args),
+                chat_profiles=chat_profiles or None,
+                allowed_hosts=allowed,
+                monitor_runs=args.monitor_runs,
             )  # raises early on an invalid repository
             uvicorn.run(app, host=args.host, port=args.port)
             return 0

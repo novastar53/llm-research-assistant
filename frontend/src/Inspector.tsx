@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import { Runs } from './Runs'
 import { StatusLabel } from './Filters'
 import { api, isAbortError } from './api'
 import type { Revision } from './state'
@@ -149,6 +150,11 @@ export function Inspector({
       )}
 
       <p className="inspector__description">{manifest?.description || '(no description)'}</p>
+
+      {graph.monitor_runs && (
+        <Runs key={node.manifest.id} id={node.manifest.id} commit={pinnedCommit ?? node.commit}
+          onInspect={source => onSelectParent(node.manifest.id, source)} />
+      )}
 
       <div className="inspector__relations">
         <div>
