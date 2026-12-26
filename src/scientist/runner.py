@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -291,13 +292,15 @@ def list_runs(
     revision: str | None,
     remote: str,
     executable: str | None,
+    query: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     executable = _executable(executable)
+    query = query or _rex
     experiment = repo.get_experiment(experiment_id)
     if revision is not None:
         repo.resolve_revision(experiment_id, commit=revision)
     identity = _repository_identity(repo.remote_url(remote))
-    entries = _rex(executable, "list", "--json")
+    entries = query(executable, "list", "--json")
     if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
         raise RunnerError("rex returned an incompatible run listing; use rex v0.1.0")
     runs = []
@@ -309,7 +312,7 @@ def list_runs(
         if not isinstance(run_id, str):
             raise RunnerError("rex returned a registry entry without a run ID")
         try:
-            result = _rex(executable, "inspect", "--json", "--", run_id)
+            result = query(executable, "inspect", "--json", "--", run_id)
             manifest, status = result["manifest"], result["status"]
             provenance = manifest["configuration"]["provenance"]
             if not isinstance(manifest, dict) or not isinstance(status, dict):

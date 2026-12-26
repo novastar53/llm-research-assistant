@@ -8,6 +8,7 @@ import type {
   ExperimentCommit,
   FileListing,
   Graph,
+  RunHistory,
   TextFile,
 } from './types'
 
@@ -31,8 +32,8 @@ function toApiError(error: unknown): ApiError {
   return { code: 'unknown_error', message: String(error) }
 }
 
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(scoped(url), { signal })
+async function getJson<T>(url: string, signal?: AbortSignal, headers?: HeadersInit): Promise<T> {
+  const response = await fetch(scoped(url), { signal, headers })
   if (!response.ok) {
     let body: ApiError = { code: 'http_error', message: response.statusText }
     try {
@@ -76,6 +77,8 @@ function withQuery(base: string, params: string[]): string {
 }
 
 export const api = {
+  runs: (id: string, signal: AbortSignal): Promise<RunHistory> =>
+    getJson(`/api/experiments/${encodeURIComponent(id)}/runs`, signal, { 'X-Scientist-Monitor': '1' }),
   heads: (signal: AbortSignal) => getJson<Record<string, string>>('/api/heads', signal),
   share: (experiments: { id: string; commit: string }[]) =>
     postJson('/api/selection', { experiments }),

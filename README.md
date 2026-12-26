@@ -219,6 +219,31 @@ scientist --repo . run baseline --revision "$revision" --host local --run-id cpu
 See [Running experiments with rex](docs/rex.md) for configuration, launch,
 verified snapshots and a disposable CPU walkthrough.
 
+### Monitor runs in the Explorer
+
+Start the Explorer on the rex controller with `scientist serve --monitor-runs`
+or `scientist --repo PATH serve --monitor-runs`. Select an experiment and
+open **Runs · rex**. Monitoring is off by default. Keep the server on loopback.
+Opening the panel can contact SSH workers registered for that repository.
+
+The panel shows verified runs across commits, newest starts first. Use
+**This revision only** to match the selected commit or click a run's commit
+to inspect its source. Execution state is independent of scientific status.
+A failed refresh labels previous results stale. Unverified records are counted
+for the repository because they cannot be assigned to a specific experiment.
+
+The panel checks every 30 seconds after each response while open and visible,
+independently of graph updates. Closing it stops polling. An in-flight server
+check may finish. The server permits one inspection at a time and budgets
+eight seconds per list or inspect call within a shared 30-second runner budget.
+Slow or inaccessible workers may leave the history incomplete.
+
+Use rex v0.1.0 on PATH or set `SCIENTIST_REX`. The adapter uses Git
+`origin` and the controller's existing registry. It only invokes version,
+list and inspect. For logs use `rex stream RUN_ID` in your terminal. Raw
+diagnostics, logs, artifact downloads and job controls stay outside the UI.
+The panel reports elapsed time without estimating percent complete.
+
 ## Optional research copilot
 
 The explorer can optionally run a small, **read-only** chat copilot against an
@@ -335,8 +360,8 @@ verified source opens that exact committed file in the historical file view.
   revision when inspecting the selected experiment). All tool outputs,
   history, and tool-call messages share one cumulative context budget. It
   cannot run shell commands, fetch URLs, read uncommitted files or
-  credential-looking files, or mutate Git. Read-only rex run listing is
-  deferred so chat turns never block on remote SSH workers.
+  credential-looking files, or mutate Git. Run monitoring is separate from
+  chat so chat turns never block on remote SSH workers.
 - **Citations:** answers list the exact `(experiment_id, commit, path)` of
   content actually present in the outgoing provider messages (derived after
   context trimming), marked `full` or `partial` (budget-truncated); reads
@@ -527,6 +552,7 @@ Unknown or repeated aliases return 404.
 
 | Endpoint | Response |
 | --- | --- |
+| `GET /api/experiments/{id}/runs` | opt-in verified history, requires `X-Scientist-Monitor: 1` |
 | `GET /api/graph` | full `ExperimentGraph` (nodes, manifests, edges) |
 | `GET /api/experiments/{id}` | one experiment at its current head |
 | `GET /api/experiments/{id}/files?commit=...` | `{commit, files}` at the pinned revision |
