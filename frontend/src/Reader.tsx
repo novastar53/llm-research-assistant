@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { FileTreeList } from './FilePanel'
 import { ReaderContent } from './ReaderContent'
@@ -37,11 +37,19 @@ export function Reader({ session, onClose }: { session: ReaderSession; onClose: 
   const [size, setSize] = useState(initialSize)
   const tree = useMemo(() => buildFileTree(listing.files), [listing])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = dialog.current!
     node.showModal()
     return () => node.close()
   }, [])
+  // Removing the focused tab, tree or close button can send keys to the
+  // document body. Keep keyboard navigation inside the active document.
+  useLayoutEffect(() => {
+    const node = dialog.current!
+    if (!node.contains(document.activeElement)) {
+      node.querySelector<HTMLElement>('.reader-page:not([hidden])')?.focus({ preventScroll: true })
+    }
+  }, [active, full, showTree, tabs])
   useEffect(() => {
     currentTab.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [active, full])

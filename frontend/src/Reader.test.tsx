@@ -103,3 +103,15 @@ it('never renders a different revision under the selected commit', async () => {
   expect(div.querySelector('[role="alert"]')?.textContent).toContain('Unexpected file revision')
   expect(div.textContent).not.toContain('wrong')
 })
+
+it('keeps shortcuts working when fullscreen removes the focused tab', async () => {
+  await act(async () => root.render(<Reader session={session} onClose={vi.fn()} />))
+  button('.reader-tab button').focus()
+  const toggle = () => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }))
+  })
+  await toggle()
+  expect(div.querySelector('.reader-tabs')).toBeNull()
+  await toggle()
+  expect(div.querySelector('.reader-tabs')).not.toBeNull()
+})
