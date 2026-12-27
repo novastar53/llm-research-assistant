@@ -186,6 +186,46 @@ scientist --repo @compression link 05-linguistic-structure --file experiment.md 
   Use `link ID --revision FULL_SHA --file PATH` for a specific historical
   file. Add `--line N` for a one-based text line.
 
+## Research timeline
+
+Open **Timeline** in the Explorer header to browse committed activity, newest
+first. Choose one experiment branch or **Selected experiments** to follow the
+branches selected on the graph. This uses the full available history of those
+branches, even if the inspector is pinned to an earlier revision. Filter by
+activity or inclusive UTC dates using **From** and **Through**.
+
+- Click a commit ID to inspect the experiment at that exact revision. Browsing
+  and filtering leave your selection unchanged. Inspecting a revision pins it
+  in the selection shared with the coding agent.
+- Expand **changed files** to see additions, modifications and deletions.
+  Regular files link to the reader at that commit, subject to its format and
+  size limits. PDFs download. Deleted files and symlinks have no reader link.
+- Use **Load older commits** for more history. A sparse filter may require
+  several pages. **Reload** starts a new snapshot. Live graph updates do
+  not poll the timeline. If a branch moves, reload before continuing.
+
+Each commit appears once, under the experiment identified by its valid
+`experiment.json` at that revision. It must be reachable from the corresponding
+local `experiments/<id>` tip. This keeps inherited commits with their original
+experiment. Git committer time determines the day and order.
+
+Activity labels describe files and Git history. **Experiment introduced** marks
+an added manifest or a change from a different valid experiment ID on a
+non-merge commit. This is not a Git branch creation timestamp. **Results**
+covers changes under `results/`, including deletions. **References** covers
+`references.md` and `papers/`. Journal, blog, metadata and code labels use
+file names. A commit can have several labels. Git merges compare against their
+first parent. Renames appear as deletion and addition. The timeline makes
+no judgment about outcomes or whether a paper was replicated.
+
+The server keeps one in-memory history walk for up to 20,000 commits. It
+checks manifests and change lists in batches of 25, up to 100 candidate
+commits per request. Pages show up to 25 matches by default and 60 paths
+per commit. Credential-like names and unsupported paths are omitted. The
+timeline flags partial history in shallow or capped checkouts. A shallow
+boundary has no reliable parent comparison, so no changes are inferred there.
+No database, model or external service is required.
+
 ## Explore literature
 
 Open **Literature** in the Explorer header. The library reads committed
@@ -787,6 +827,7 @@ Unknown or repeated aliases return 404.
 | Endpoint | Response |
 | --- | --- |
 | `GET /api/experiments/{id}/runs` | opt-in verified history, requires `X-Scientist-Monitor: 1` |
+| `POST /api/timeline` | read-only JSON query with optional `experiments`, `activity`, `start`, `end`, `limit` (1–50) and `cursor`. Use `next_cursor` to continue the same query. |
 | `GET /api/literature` | committed source groups, relationship classifications and audit findings |
 | `GET /api/experiments/{id}/file/pdf?path=...&commit=...` | download a regular committed PDF at a full source SHA |
 | `GET /api/graph` | full `ExperimentGraph` (nodes, manifests, edges) |

@@ -11,6 +11,7 @@ import { Reader, type ReaderSession } from './Reader'
 import { RunDashboard, runIndicators } from './RunDashboard'
 import { useRunMonitor } from './Runs'
 import { Inspector } from './Inspector'
+import { Timeline } from './Timeline'
 import { Literature } from './Literature'
 import type { GraphMode } from './literatureGraph'
 import { useLiterature } from './useLiterature'
@@ -29,6 +30,7 @@ export default function App() {
   const [reader, setReader] = useState<(ReaderSession & { requestId?: number }) | null>(null)
   const [saved] = useState(restoreSession)
   const [state, dispatch] = useReducer(reducer, saved.state)
+  const [timeline, setTimeline] = useState(false)
   const [library, setLibrary] = useState(false)
   const [mode, setMode] = useState<GraphMode>('experiments')
   const [focus, setFocus] = useState<string>()
@@ -218,6 +220,7 @@ export default function App() {
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
           </label>
+          {state.graph && <button onClick={() => setTimeline(true)} aria-haspopup="dialog">Timeline</button>}
           {state.graph && <button onClick={() => {
             setLibraryId(focus ?? paper?.id)
             setLibrary(true)
@@ -381,6 +384,14 @@ export default function App() {
           )}
         </main>
       )}
+      {timeline && state.graph && <Timeline
+        repository={route.alias || state.graph.repository || 'Repository'}
+        graph={state.graph} selection={included}
+        onInspect={(id, commit) => {
+          dispatch({ type: 'select_pinned', id, commit })
+          setTimeline(false)
+        }}
+        onClose={() => setTimeline(false)} />}
       {library && state.graph && <Literature
         graph={state.graph}
         repository={route.alias || state.graph.repository || 'Repository'}

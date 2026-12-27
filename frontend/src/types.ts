@@ -232,3 +232,31 @@ export interface LiteratureReport {
     missing: number
   }
 }
+
+export type Activity =
+  | 'introduced' | 'results' | 'journal' | 'blog' | 'references'
+  | 'metadata' | 'code' | 'merge' | 'other' | 'boundary'
+
+export interface TimelineQuery {
+  experiments?: string[]
+  start?: string
+  end?: string
+  activity?: Activity
+  cursor?: string
+}
+
+export interface TimelineEvent {
+  experiment_id: string
+  commit: string
+  committed_at: string
+  subject: string
+  activities: Activity[]
+  changes: { path: string; status: string; readable: boolean }[]
+  omitted: number
+}
+
+export interface TimelinePage {
+  events: TimelineEvent[]
+  next_cursor: string | null
+  incomplete: boolean
+}
