@@ -186,6 +186,46 @@ scientist --repo @compression link 05-linguistic-structure --file experiment.md 
   Use `link ID --revision FULL_SHA --file PATH` for a specific historical
   file. Add `--line N` for a one-based text line.
 
+## Research health
+
+Open **Health** in the Explorer header to check the current repository's
+committed experiment tips, including experiments hidden by graph filters.
+The scan runs on opening the dashboard or clicking **Rescan**. Filter the
+snapshot by severity, experiment or check without reading Git again.
+**Inspect** selects the scanned commit. For broken links, open the source
+line in a new tab. If a branch advances, the findings keep their original
+revisions until you rescan.
+
+| Severity | What the check found |
+| --- | --- |
+| Error | An inline local link or image points to a missing path in the same commit. |
+| Warning | A root `experiment.md` or `references.md` is absent or blank. |
+| Warning | A `completed` experiment has no nonempty regular file under `results/`, excluding placeholders (`.gitkeep`, `.keep`, `.gitignore`) and sensitive paths. |
+| Info | A root `blog.md` is absent or blank, or a check could not be completed. |
+
+These are advisory conventions. Older experiments may store evidence
+elsewhere. The scan does not judge scientific quality, inspect result
+contents, contact external sites or change any files. It checks simple
+single-line inline Markdown links and images in those three documents.
+Reference-style definitions, heading anchors, external URLs, sensitive
+paths and paths outside the experiment are out of scope. Symlinks and
+submodules are never followed.
+
+Get the same JSON report from the CLI with `scientist --repo PATH audit`
+or `scientist --repo @lab audit` for a configured alias. Findings alone
+do not cause a nonzero exit. Check `incomplete`, `counts` and `revisions`
+before interpreting the findings. Source URLs are relative to the Explorer.
+For bibliography classification and missing paper details, use
+`scientist --repo PATH literature audit`.
+
+The server caches findings in memory for up to 256 experiment revisions.
+Only regular UTF-8 documents up to 256 KiB are checked. The report flags
+partial coverage for unreadable trees or documents, unverified symlink or
+submodule links, skipped documents with lines over 8,192 characters, or
+truncation. It reports up to 100 link issues per experiment and 2,500
+findings overall, and stops starting new experiments after 16 MiB of
+eligible documents.
+
 ## Research timeline
 
 Open **Timeline** in the Explorer header to browse committed activity, newest
@@ -827,6 +867,7 @@ Unknown or repeated aliases return 404.
 | Endpoint | Response |
 | --- | --- |
 | `GET /api/experiments/{id}/runs` | opt-in verified history, requires `X-Scientist-Monitor: 1` |
+| `GET /api/audit` | on-demand research health findings, coverage counts, pinned revisions and an `incomplete` flag |
 | `POST /api/timeline` | read-only JSON query with optional `experiments`, `activity`, `start`, `end`, `limit` (1–50) and `cursor`. Use `next_cursor` to continue the same query. |
 | `GET /api/literature` | committed source groups, relationship classifications and audit findings |
 | `GET /api/experiments/{id}/file/pdf?path=...&commit=...` | download a regular committed PDF at a full source SHA |
