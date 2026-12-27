@@ -195,3 +195,40 @@ export interface SearchResults {
   experiments: string[]
   incomplete: boolean
 }
+
+export interface Citation {
+  experiment_id: string
+  commit: string
+  title: string
+  label: string
+  line: number | null
+  url: string | null
+  identifiers: string[]
+  links: string[]
+  pdfs: string[]
+  excerpt: string
+  issues: string[]
+  roles: string[]
+  status: 'explicit' | 'unspecified' | 'review'
+}
+
+export interface Paper {
+  id: string
+  title: string
+  references: Citation[]
+}
+
+export interface LiteratureReport {
+  papers: Paper[]
+  problems: { experiment_id: string; commit: string; reason: string }[]
+  incomplete: boolean
+  counts: {
+    experiments: number
+    papers: number
+    references: number
+    explicit: number
+    unspecified: number
+    review: number
+    missing: number
+  }
+}

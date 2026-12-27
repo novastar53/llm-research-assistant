@@ -11,6 +11,8 @@ import { Reader, type ReaderSession } from './Reader'
 import { RunDashboard, runIndicators } from './RunDashboard'
 import { useRunMonitor } from './Runs'
 import { Inspector } from './Inspector'
+import { Literature } from './Literature'
+import type { Paper } from './types'
 import { useLive } from './live'
 import { useExplorerSearch } from './search'
 import { reducer } from './state'
@@ -25,6 +27,8 @@ export default function App() {
   const [reader, setReader] = useState<(ReaderSession & { requestId?: number }) | null>(null)
   const [saved] = useState(restoreSession)
   const [state, dispatch] = useReducer(reducer, saved.state)
+  const [library, setLibrary] = useState(false)
+  const [paper, setPaper] = useState<Paper | null>(null)
   const [showRuns, setShowRuns] = useState(false)
   const monitoring = !!state.graph?.monitor_runs
   const monitor = useRunMonitor(monitoring && showRuns, api.dashboard)
@@ -162,6 +166,13 @@ export default function App() {
 
   const results = useExplorerSearch(state.graph, filters, search)
   const { active, matches: searchMatches } = results
+  // A literature highlight is a view of specific tips, never an agent selection.
+  const citations = useMemo(() => {
+    if (!paper || !state.graph) return null
+    const heads = new Map(state.graph.nodes.map(node => [node.manifest.id, node.commit]))
+    return new Set(paper.references.filter(ref => heads.get(ref.experiment_id) === ref.commit)
+      .map(ref => ref.experiment_id))
+  }, [state.graph, paper])
 
   return (
     <div className="app">
@@ -181,7 +192,7 @@ export default function App() {
         </h1>
         <div className="app__header-actions">
           <ExplorerSearch reading={reader !== null}
-            query={search} change={setSearch} results={results}
+            query={search} change={value => { setPaper(null); setSearch(value) }} results={results}
             onGraph={() => setReader(null)}
             onExperiment={id => { setReader(null); dispatch({ type: 'select', id }) }}
             onRead={file => {
@@ -197,6 +208,7 @@ export default function App() {
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
           </label>
+          {state.graph && <button onClick={() => setLibrary(true)} aria-haspopup="dialog">Literature</button>}
           {monitoring && <button onClick={() => setShowRuns(true)} aria-haspopup="dialog"
             title="Check rex runs across this repository">Runs</button>}
           {monitoring && monitor.checked > 0 && <span className="muted" title="Last dashboard snapshot across all commits">
@@ -222,10 +234,17 @@ export default function App() {
         Cannot open experiment link. {linkError} <a href={root || '/'}>Open repository</a>
       </div>}
       {state.graph && state.graph.nodes.length > 0 && (
-        <Progress graph={state.graph} filters={filters} change={setFilters}
+        <Progress graph={state.graph} filters={filters} change={value => { setPaper(null); setFilters(value) }}
           active={active} count={searchMatches.size}
-          reset={() => { setFilters(defaults); setSearch('') }} />
+          reset={() => { setPaper(null); setFilters(defaults); setSearch('') }} />
       )}
+      {paper && citations && <div className="lit-highlight" role="status">
+        <strong>Literature · {paper.title}</strong>
+        <span>{citations.size} experiments highlighted</span>
+        {paper.references.some(ref => !citations.has(ref.experiment_id)) &&
+          <span>Some revisions changed. Reopen Literature to update.</span>}
+        <button onClick={() => setPaper(null)}>Clear highlight</button>
+      </div>}
       {state.graph && (
         <ContextBar graph={state.graph} selection={state.selection}
           active={state.selectedId} dispatch={dispatch} />
@@ -266,8 +285,8 @@ export default function App() {
             graph={state.graph}
             selectedId={state.selectedId}
             theme={theme}
-            searchMatches={searchMatches}
-            hasSearch={active}
+            searchMatches={citations ?? searchMatches}
+            hasSearch={citations !== null || active}
             included={included}
             onTraverse={(ids, focus) => dispatch({ type: 'traverse', ids, focus })}
             onSelect={(id, toggle) => dispatch({ type: toggle ? 'toggle' : 'select', id })}
@@ -340,6 +359,15 @@ export default function App() {
           )}
         </main>
       )}
+      {library && state.graph && <Literature
+        repository={route.alias || state.graph.repository || 'Repository'}
+        initial={paper?.id}
+        onInspect={(id, commit) => {
+          dispatch({ type: 'select_pinned', id, commit })
+          setLibrary(false)
+        }}
+        onHighlight={item => { setPaper(item); setLibrary(false) }}
+        onClose={() => setLibrary(false)} />}
       {showRuns && state.graph?.monitor_runs && <RunDashboard
         repository={route.alias || state.graph.repository || 'Repository'}
         monitor={monitor}

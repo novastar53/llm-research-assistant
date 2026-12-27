@@ -1,0 +1,174 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+
+import { api, toApiError } from './api'
+import type { Citation, LiteratureReport, Paper } from './types'
+import './literature.css'
+
+interface Props {
+  repository: string
+  initial?: string
+  onClose: () => void
+  onInspect: (id: string, commit: string) => void
+  onHighlight: (paper: Paper) => void
+}
+
+const labels = { explicit: 'Declared', unspecified: 'Unspecified', review: 'Needs review' }
+
+function experimentCount(paper: Paper) {
+  return new Set(paper.references.map(ref => ref.experiment_id)).size
+}
+
+function CitationRow({ entry, onInspect }: { entry: Citation; onInspect: Props['onInspect'] }) {
+  const { experiment_id: id, commit, status } = entry
+  return <article>
+    <div className="lit-row">
+      <button className="lit-pin" title={'Inspect ' + commit} onClick={() => onInspect(id, commit)}>
+        {id} <code>{commit.slice(0, 8)}</code>
+      </button>
+      {entry.label && <span className="muted">{entry.label}</span>}
+      <span className="lit-status" data-status={status}>
+        {status === 'explicit' ? entry.roles.join(' · ') : labels[status]}
+      </span>
+    </div>
+    {entry.issues.length > 0 && <p className="lit-warning">{entry.issues.join(' · ')}</p>}
+    <p>{entry.excerpt}</p>
+    <div className="lit-row lit-links">
+      {entry.url && <a href={entry.url} target="_blank" rel="noopener noreferrer">references.md · L{entry.line}</a>}
+      {entry.links.map(link => <a key={link} href={link} target="_blank" rel="noopener noreferrer">
+        {link.replace('https://arxiv.org/abs/', 'arXiv ').replace('https://doi.org/', 'DOI ')}
+      </a>)}
+      {entry.pdfs.map(path => <a key={path} href={api.pdfUrl(id, commit, path)} download>
+        Download {path}
+      </a>)}
+    </div>
+  </article>
+}
+
+function Library({ report, initial, onInspect, onHighlight }: Props & { report: LiteratureReport }) {
+  const [selected, select] = useState(initial)
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState('')
+  const [audit, setAudit] = useState(false)
+  const { papers, counts, problems } = report
+  const filtered = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    return papers.filter(paper => paper.references.some(ref =>
+      (!status || status === ref.status) && (!term || [
+        paper.title, ref.title, ref.label, ref.experiment_id, ref.excerpt,
+        ...ref.identifiers, ...ref.roles, ...ref.pdfs,
+      ].some(value => value.toLowerCase().includes(term))),
+    ))
+  }, [papers, query, status])
+  const paper = filtered.find(item => item.id === selected) ?? filtered[0]
+  const findings = useMemo(() => papers.flatMap(item =>
+    item.references.filter(entry => entry.status !== 'explicit').map(entry => ({ item, entry }))),
+  [papers])
+  const [limit, setLimit] = useState(60)
+  const [auditLimit, setAuditLimit] = useState(60)
+  return <>
+    <div className="lit-row lit-summary">
+      <button aria-pressed={!audit} onClick={() => setAudit(false)}>Library · {counts.papers}</button>
+      <button aria-pressed={audit} onClick={() => setAudit(true)}>Audit · {findings.length + problems.length}</button>
+      <span className="muted">{counts.experiments} experiments · {counts.references} entries</span>
+      <span>{counts.explicit} declared · {counts.unspecified} unspecified · {counts.review} need review</span>
+    </div>
+    {report.incomplete && <div className="lit-warning" role="status">
+      Partial scan. Some files or entries exceeded a limit or could not be read.
+    </div>}
+    {audit ? <section className="lit-audit">
+      <h3>Bibliography audit</h3>
+      <p className="muted">Review these entries in the original revision. Unspecified references can stay as they are.</p>
+      {problems.map(({ experiment_id: id, commit, reason }) =>
+        <div className="lit-row lit-problem" key={id + reason}>
+          <button onClick={() => onInspect(id, commit)}>{id} · {commit.slice(0, 8)}</button>
+          <span>{reason}</span>
+        </div>)}
+      {findings.slice(0, auditLimit).map(({ item, entry }) =>
+        <div className="lit-row lit-problem" key={[item.id, entry.experiment_id, entry.line, entry.excerpt].join('/')}>
+          <button onClick={() => {
+            select(item.id); setAudit(false); setQuery(''); setStatus('')
+            setLimit(Math.max(60, papers.indexOf(item) + 1))
+          }}>{item.title}</button>
+          <span>{entry.experiment_id} · {entry.issues.join(' · ') || labels[entry.status]}</span>
+        </div>)}
+      {findings.length > auditLimit && <button onClick={() => setAuditLimit(auditLimit + 60)}>More findings</button>}
+      {!findings.length && !problems.length && <p>No findings in the scanned entries.</p>}
+    </section> : <div className="lit-body">
+      <section className="lit-list">
+        <div className="lit-search">
+          <input type="search" placeholder="Title, author, ID, experiment or role" aria-label="Search literature"
+            value={query} onChange={e => { setQuery(e.target.value); setLimit(60) }} />
+          <div className="lit-row">
+            <select aria-label="Relationship status" value={status}
+              onChange={e => { setStatus(e.target.value); setLimit(60) }}>
+              <option value="">All entries</option>
+              {Object.entries(labels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+            </select>
+            <span role="status" className="muted">{filtered.length} of {papers.length}</span>
+          </div>
+        </div>
+        <div className="lit-titles">
+          {filtered.slice(0, limit).map(item => {
+            const n = experimentCount(item)
+            return <button key={item.id} aria-pressed={item === paper} onClick={() => select(item.id)}>
+              <strong>{item.title}</strong>
+              <small>{n} experiment{n === 1 ? '' : 's'}
+                {item.references.some(r => r.status === 'review') && ' · Needs review'}</small>
+            </button>
+          })}
+          {filtered.length > limit && <button onClick={() => setLimit(limit + 60)}>Show more</button>}
+        </div>
+      </section>
+      {paper ? <section className="lit-detail" key={paper.id}>
+        <div className="lit-row">
+          <h3>{paper.title}</h3>
+          <button onClick={() => onHighlight(paper)}>Highlight on graph</button>
+        </div>
+        <p className="muted">All entries for this source. Relationships describe declared use and do not establish a successful replication.</p>
+        {paper.references.map(ref =>
+          <CitationRow key={[ref.experiment_id, ref.line, ref.pdfs[0]].join('/')} entry={ref} onInspect={onInspect} />)}
+      </section> : <section className="lit-detail"><p>{papers.length
+        ? 'No matching references.' : 'No sources found. Open Audit to check for missing bibliographies.'}</p></section>}
+    </div>}
+  </>
+}
+
+export function Literature(props: Props) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [report, setReport] = useState<LiteratureReport>()
+  const [error, setError] = useState('')
+  const [version, setVersion] = useState(0)
+  useLayoutEffect(() => {
+    const node = dialog.current!
+    node.showModal()
+    return () => node.close()
+  }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    // React StrictMode immediately discards its first mount. Avoid starting a second Git scan.
+    queueMicrotask(async () => {
+      if (signal.aborted) return
+      try {
+        const value = await api.literature(signal)
+        if (!signal.aborted) setReport(value)
+      } catch (reason) {
+        if (!signal.aborted) setError(toApiError(reason).message)
+      }
+    })
+    return () => controller.abort()
+  }, [version])
+  return <dialog className="literature" ref={dialog} aria-labelledby="lit-heading"
+    onCancel={event => { event.preventDefault(); props.onClose() }}
+    onKeyDown={event => event.stopPropagation()}>
+    <header className="lit-row">
+      <h2 id="lit-heading">Literature <span className="muted">/ {props.repository}</span></h2>
+      <button disabled={!report && !error} onClick={() => {
+        setError(''); setReport(undefined); setVersion(v => v + 1)
+      }}>Rescan</button>
+      <button onClick={props.onClose}>Close</button>
+    </header>
+    {error ? <p role="alert" className="error">{error}</p> : report
+      ? <Library report={report} {...props} /> : <p role="status">Reading committed references…</p>}
+  </dialog>
+}

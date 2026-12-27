@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from . import runner
 from .chat import DEFAULT_ENDPOINT, ChatConfig, ChatProfile
 from .errors import InvalidArgumentError, ScientistError
+from .literature import literature
 from .models import ExperimentStatus, NewExperiment
 from .repository import ResearchRepository
 from .search import IMAGE_SUFFIXES, file_link, search
@@ -63,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     find.add_argument("query", help="literal phrase with optional file: glob and status: filter")
     find.add_argument("--limit", type=int, default=100)
     find.add_argument("--base-url", default="http://127.0.0.1:8000")
+    library = sub.add_parser("literature", help="discover references across experiment tips")
+    library.add_argument("view", nargs="?", choices=("list", "audit"), default="list")
     sub.add_parser("graph", help="print the experiment graph as JSON")
 
     p_create = sub.add_parser("create", help="create a root experiment (no scientific parents)")
@@ -504,6 +507,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             for hit in result["hits"]:
                 hit["url"] = base + hit["url"]
             print(json.dumps(result, indent=2, ensure_ascii=False))
+        elif args.command == "literature":
+            report = literature(repo, alias)
+            if args.view == "audit":
+                report["findings"] = [
+                    ref
+                    for paper in report.pop("papers")
+                    for ref in paper["references"]
+                    if ref["status"] != "explicit"
+                ]
+            print(json.dumps(report, indent=2, ensure_ascii=False))
         elif args.command == "graph":
             print(repo.get_graph().model_dump_json(indent=2))
         elif args.command == "create":

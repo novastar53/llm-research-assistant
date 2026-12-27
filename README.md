@@ -186,6 +186,68 @@ scientist --repo @compression link 05-linguistic-structure --file experiment.md 
   Use `link ID --revision FULL_SHA --file PATH` for a specific historical
   file. Add `--line N` for a one-based text line.
 
+## Explore literature
+
+Open **Literature** in the Explorer header. The library reads committed
+`references.md` files at the experiment branch tips and lists unlinked PDFs
+under `papers/`. It scans on opening or **Rescan**. Searching the snapshot
+and changing filters require no Git or network requests. No migration, model,
+external bibliographic service or persistent index is required.
+
+- Search by title, excerpt (including author names where present), identifier,
+  role or experiment ID. Select a paper to see all its entries.
+- Click an experiment to inspect its captured revision, or open the cited
+  `references.md` line in a separate tab. External links open only on click.
+  Committed PDFs are available as downloads up to 20 MiB.
+- **Highlight on graph** shows the associated experiment tips without changing
+  the selection shared with a coding agent. If a tip advances, rescan to
+  include its new revision. **Clear highlight** restores the normal graph.
+- **Audit** shows missing or unreadable bibliographies and entries that lack
+  an explicit relationship or need review. An unspecified citation is valid.
+
+The same report is available as JSON from a checkout or a configured alias.
+
+```bash
+scientist --repo PATH literature
+scientist --repo PATH literature audit
+```
+
+The full report contains `papers` with per-experiment `references`. The audit
+returns `findings` for unspecified and review entries. Both include counts,
+file-level `problems` and an `incomplete` flag. Source URLs are relative to
+the Explorer and include the full commit and line number where available.
+
+### How references are interpreted
+
+A legacy link such as `- [Paper](https://arxiv.org/abs/1509.06461)` is
+**Unspecified**. The scanner also recognizes numbered entries, Markdown
+headings and the bold labels in the [worked example](examples/literature-double-dqn.md).
+
+```markdown
+## R1. Deep Reinforcement Learning with Double Q-learning
+- Source: https://arxiv.org/abs/1509.06461v3
+- Relationship: extends and implements
+```
+
+Only an explicit relationship field with recognized terms can be **Declared**.
+The roles describe how a source was used. Even a declared replication says
+nothing about its outcome. The scanner never infers roles from experimental
+status, scientific graph edges, titles or journal prose.
+
+- arXiv versions share a work ID while citations keep their specific links.
+  DOI matching ignores case. A structured entry can connect an arXiv ID to
+  a DOI when the pairing is unique in both directions. PDF-only entries
+  group by Git blob ID. Similar titles alone never merge papers.
+- Conflicting declarations, repeated labels, unclear identifiers, unsupported
+  annotations, broken local PDF or evidence links, and unchanged entries or
+  matching roles at pinned scientific parents are flagged **Needs review**.
+  These entries retain their source text without assigning a role.
+- Parsing is deliberately limited to common Markdown conventions. Use the
+  pinned source to resolve unusual formatting. The scan limits each bibliography
+  to 256 KiB and each line to 4,096 characters, with 8 MiB of bibliography
+  text and 5,000 entries per scan. Check the partial-scan warning before
+  treating counts as complete. Missing bibliographies are reported separately.
+
 ## Switch repositories and share experiment links
 
 Create `~/.config/scientist/repos.toml` with the local repositories you want
@@ -690,6 +752,8 @@ Unknown or repeated aliases return 404.
 | Endpoint | Response |
 | --- | --- |
 | `GET /api/experiments/{id}/runs` | opt-in verified history, requires `X-Scientist-Monitor: 1` |
+| `GET /api/literature` | committed source groups, relationship classifications and audit findings |
+| `GET /api/experiments/{id}/file/pdf?path=...&commit=...` | download a regular committed PDF at a full source SHA |
 | `GET /api/graph` | full `ExperimentGraph` (nodes, manifests, edges) |
 | `GET /api/experiments/{id}` | one experiment at its current head |
 | `GET /api/experiments/{id}/files?commit=...` | `{commit, files}` at the pinned revision |
