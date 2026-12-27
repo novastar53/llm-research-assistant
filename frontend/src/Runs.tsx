@@ -1,28 +1,28 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
-import { api, toApiError } from './api'
+import { api, ApiClientError, toApiError } from './api'
 import type { RunHistory, RunSummary } from './types'
+
+export function elapsed(run: RunSummary, checked: number) {
+  const start = Date.parse(run.start_at ?? '')
+  if (!Number.isFinite(start)) return ''
+  const end = run.state === 'running' ? checked : Date.parse(run.finish_at ?? '')
+  const seconds = Math.floor((end - start) / 1000)
+  const duration = seconds >= 0
+    ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m ${seconds % 60}s` : ''
+  return duration
+}
 
 function timing(run: RunSummary, checked: number) {
   const start = Date.parse(run.start_at ?? '')
   if (!Number.isFinite(start)) return 'Start unavailable'
-  const end = run.state === 'running' ? checked : Date.parse(run.finish_at ?? '')
-  const seconds = Math.floor((end - start) / 1000)
-  const duration = seconds >= 0
-    ? ` · ${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m ${seconds % 60}s` : ''
-  return new Date(start).toLocaleString() + duration
+  return [new Date(start).toLocaleString(), elapsed(run, checked)].filter(Boolean).join(' · ')
 }
 
-interface Props {
-  id: string
-  commit: string
-  onInspect: (source: string) => void
-}
-
-export function Runs({ id, commit, onInspect }: Props) {
-  const [open, setOpen] = useState(false)
-  const [current, setCurrent] = useState(false)
-  const [data, setData] = useState<RunHistory | null>(null)
+export function useRunMonitor<T extends RunSummary>(
+  open: boolean, load: (signal: AbortSignal) => Promise<RunHistory<T>>,
+) {
+  const [data, setData] = useState<RunHistory<T> | null>(null)
   const [error, setError] = useState('')
   const [checked, setChecked] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -37,21 +37,24 @@ export function Runs({ id, commit, onInspect }: Props) {
     async function poll() {
       if (document.hidden || pending || signal.aborted) return
       window.clearTimeout(timer)
+      let delay = 30000
       pending = true
       setBusy(true)
       try {
-        const history = await api.runs(id, signal)
+        const history = await load(signal)
         if (signal.aborted) return
         setData(history)
         setChecked(Date.now())
         setError('')
       } catch (err) {
+        // Closing another monitor can leave an inspection finishing on the server.
+        if (err instanceof ApiClientError && err.status === 429) delay = 3000
         if (!signal.aborted) setError(toApiError(err).message)
       } finally {
         pending = false
         if (!signal.aborted) {
           setBusy(false)
-          timer = window.setTimeout(poll, 30000)
+          timer = window.setTimeout(poll, delay)
         }
       }
     }
@@ -62,7 +65,24 @@ export function Runs({ id, commit, onInspect }: Props) {
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', poll)
     }
-  }, [id, open, refresh])
+  }, [load, open, refresh])
+
+  return { data, checked, error, busy, refresh: () => setRefresh(n => n + 1) }
+}
+
+interface Props {
+  id: string
+  paused?: boolean
+  commit: string
+  onInspect: (source: string) => void
+}
+
+export function Runs({ id, commit, onInspect, paused }: Props) {
+  const [open, setOpen] = useState(false)
+  const [current, setCurrent] = useState(false)
+  const load = useCallback((signal: AbortSignal) => api.runs(id, signal), [id])
+  const monitor = useRunMonitor(open && !paused, load)
+  const { data, checked, busy } = monitor
 
   const rows = data?.runs.filter(run => !current || run.source_commit === commit)
     .sort((a, b) => (b.start_at ?? '').localeCompare(a.start_at ?? ''))
@@ -75,14 +95,14 @@ export function Runs({ id, commit, onInspect }: Props) {
         <div className="runs__tools">
           <label><input type="checkbox" checked={current} onChange={e => setCurrent(e.target.checked)} />
             This revision only</label>
-          <button disabled={busy} onClick={() => setRefresh(n => n + 1)}>
+          <button disabled={busy} onClick={monitor.refresh}>
             {busy ? 'Checking…' : 'Refresh runs'}
           </button>
         </div>
         <div className="muted">Checks every 30s while visible
           {checked > 0 && <> · Last success {new Date(checked).toLocaleTimeString()}</>}
         </div>
-        {error && <p role="status" className="error">{data && 'Stale results. '}{error}</p>}
+        {monitor.error && <p role="status" className="error">{data && 'Stale results. '}{monitor.error}</p>}
         {!!data?.unverified_count && <p role="status">
           {data.unverified_count} repository records could not be verified. History may be incomplete.
         </p>}

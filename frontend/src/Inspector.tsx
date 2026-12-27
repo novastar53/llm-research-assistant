@@ -11,6 +11,7 @@ function shortCommit(commit: string): string {
 }
 
 interface InspectorProps {
+  pauseRuns?: boolean
   graph: Graph
   node: Experiment
   revision: Revision
@@ -27,6 +28,7 @@ interface InspectorProps {
  */
 export function Inspector({
   graph,
+  pauseRuns,
   node,
   revision,
   onSelectExperiment,
@@ -152,7 +154,7 @@ export function Inspector({
       <p className="inspector__description">{manifest?.description || '(no description)'}</p>
 
       {graph.monitor_runs && (
-        <Runs key={node.manifest.id} id={node.manifest.id} commit={pinnedCommit ?? node.commit}
+        <Runs paused={pauseRuns} key={node.manifest.id} id={node.manifest.id} commit={pinnedCommit ?? node.commit}
           onInspect={source => onSelectParent(node.manifest.id, source)} />
       )}
 

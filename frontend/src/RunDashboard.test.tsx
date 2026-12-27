@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import App from './App'
+import { api } from './api'
+import type { RunIndicator } from './RunDashboard'
+
+vi.mock('./GraphPane', () => ({
+  GraphPane: ({ runIndicators }: { runIndicators?: Map<string, RunIndicator> }) =>
+    <div id="snapshot">{runIndicators?.get('alpha')?.label}</div>,
+}))
+
+const old = 'a'.repeat(40)
+const head = 'b'.repeat(40)
+const manifest = (id: string) => ({ id, title: 'Study ' + id, description: '', parents: [] })
+const base = {
+  experiment_id: 'alpha', source_commit: old, run_id: 'pilot-1', host: 'gpu',
+  state: 'running', start_at: '2026-12-01T10:00:00Z', finish_at: null, exit_status: null,
+}
+const runs = [
+  { ...base, state: 'failed', host: 'local', run_id: 'failed', source_commit: head,
+    start_at: '2026-12-02T10:00:00Z', finish_at: '2026-12-02T10:00:22Z', exit_status: 4 },
+  { ...base, experiment_id: 'beta', state: null, run_id: 'unsafe; echo', start_at: null },
+  base,
+]
+let div: HTMLDivElement
+let root: ReturnType<typeof createRoot>
+const button = (label: string) => Array.from(div.querySelectorAll('button')).find(b => b.textContent === label)
+const click = (label: string) => act(async () => { button(label)!.click() })
+const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(30000) })
+const rows = () => div.querySelectorAll('tbody tr')
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-01T10:05:12Z'))
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  HTMLDialogElement.prototype.close = function () { this.open = false }
+  div = document.createElement('div')
+  root = createRoot(div)
+  vi.spyOn(api, 'repositories').mockResolvedValue([])
+  vi.spyOn(api, 'share').mockResolvedValue({})
+  vi.spyOn(api, 'graph').mockResolvedValue({
+    nodes: ['alpha', 'beta'].map(id => ({ manifest: manifest(id), branch: 'experiments/' + id, commit: head })),
+    edges: [], monitor_runs: true, repository: 'sample',
+  })
+  vi.spyOn(api, 'dashboard').mockResolvedValue({ runs, unverified_count: 2 })
+  vi.spyOn(api, 'commits').mockResolvedValue([head, old].map(commit => ({
+    commit, committed_at: '2026-12-01T00:00:00Z', subject: 'Study',
+  })))
+  vi.spyOn(api, 'files').mockImplementation(async (_, commit) => ({ commit: commit!, files: [] }))
+  vi.spyOn(api, 'file').mockImplementation(async (id, path, commit) => ({
+    path, commit: commit!, content: JSON.stringify(manifest(id)),
+  }))
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+it('requires opt-in and never contacts rex on graph load', async () => {
+  vi.mocked(api.graph).mockResolvedValue({ nodes: [], edges: [], monitor_runs: false })
+  await act(async () => root.render(<App />))
+  expect(button('Runs')).toBeUndefined()
+  expect(api.dashboard).not.toHaveBeenCalled()
+})
+
+it('filters all experiments, copies only safe commands and opens the verified historical source', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  await act(async () => root.render(<App />))
+  expect(api.dashboard).not.toHaveBeenCalled()
+  await click('Runs')
+  expect(rows()).toHaveLength(3)
+  expect(rows()[0].textContent).toContain('pilot-1')
+  expect(rows()[0].textContent).toContain('5m 12s')
+  expect(rows()[1].textContent).toContain('Exit 4')
+  expect(rows()[2].textContent).not.toContain('Copy command')
+  expect(div.textContent).toContain('2 unverified')
+  await click('Copy command')
+  expect(writeText).toHaveBeenCalledWith('rex stream pilot-1')
+  const choose = (index: number, value: string) => act(async () => {
+    const select = div.querySelectorAll<HTMLSelectElement>('.run-dashboard select')[index]
+    select.value = value
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await choose(0, 'alpha')
+  expect(rows()).toHaveLength(2)
+  await choose(1, 'gpu')
+  expect(rows()).toHaveLength(1)
+  await choose(2, 'failed')
+  expect(div.textContent).toContain('No runs match')
+  await click('Clear filters')
+  expect(rows()).toHaveLength(3)
+  await click(old.slice(0, 12))
+  expect(div.querySelector('.run-dashboard')).toBeNull()
+  expect(div.querySelector('.inspector h2')?.textContent).toBe('Study alpha')
+  expect(api.files).toHaveBeenCalledWith('alpha', old, expect.any(AbortSignal))
+  expect(div.querySelector('#snapshot')?.textContent).toContain('1 running · 1 failed')
+  await tick()
+  expect(api.dashboard).toHaveBeenCalledTimes(1)
+})
+
+it('suspends hidden checks, retains stale results on error, replaces snapshots and aborts on close', async () => {
+  await act(async () => root.render(<App />))
+  await click('Runs')
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  await tick()
+  expect(api.dashboard).toHaveBeenCalledTimes(1)
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  vi.mocked(api.dashboard).mockRejectedValueOnce(new Error('Unavailable'))
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(div.textContent).toContain('Stale results')
+  expect(rows()).toHaveLength(3)
+  vi.mocked(api.dashboard).mockResolvedValueOnce({ runs: [], unverified_count: 0 })
+  await click('Refresh runs')
+  expect(div.textContent).toContain('No verified runs')
+  expect(div.querySelector('#snapshot')?.textContent).toBe('')
+  vi.mocked(api.dashboard).mockReturnValueOnce(new Promise(() => {}))
+  await tick()
+  await tick()
+  expect(api.dashboard).toHaveBeenCalledTimes(4)
+  const signal = vi.mocked(api.dashboard).mock.calls[3][0]
+  await click('Close')
+  expect(signal.aborted).toBe(true)
+  await tick()
+  expect(api.dashboard).toHaveBeenCalledTimes(4)
+})

@@ -44,7 +44,7 @@ def _query(deadline: float, executable: str, *args: str) -> Any:
         raise runner.RunnerError("Cannot read rex response") from exc
 
 
-def read_runs(path: Path, experiment_id: str) -> dict[str, Any]:
+def read_runs(path: Path, experiment_id: str | None) -> dict[str, Any]:
     repo = ResearchRepository(path, use_replace_refs=False)
     deadline = time.monotonic() + 30
 
@@ -58,6 +58,8 @@ def read_runs(path: Path, experiment_id: str) -> dict[str, Any]:
     runs = []
     for record in result["runs"]:
         summary = {}
+        if experiment_id is None:
+            summary["experiment_id"] = record["experiment_id"]
         for key in ("run_id", "source_commit", "host", "state", "start_at", "finish_at"):
             value = record[key]
             summary[key] = value if isinstance(value, str) and len(value) <= 256 else None

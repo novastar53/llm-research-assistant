@@ -9,10 +9,11 @@ import { branchIndex, loadBranches } from './branches'
 import { StatusLabel } from './Filters'
 import type { Status } from './Filters'
 import { layoutGraph } from './layout'
+import type { RunIndicator } from './RunDashboard'
 import type { Graph } from './types'
 
 export type ExperimentFlowNode = Node<
-  { status: Status; title: string; expId: string; commit: string; match?: boolean; dimmed?: boolean; hidden?: number; revealed?: boolean; toggle?: () => void },
+  { runs?: RunIndicator; status: Status; title: string; expId: string; commit: string; match?: boolean; dimmed?: boolean; hidden?: number; revealed?: boolean; toggle?: () => void },
   'experiment'
 >
 
@@ -36,6 +37,10 @@ function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
       <div className="exp-node__title">{data.title}</div>
       <div className="exp-node__id">{data.expId}</div>
       <StatusLabel status={data.status} />
+      {data.runs && <span className="run-indicator" title={data.runs.label} aria-label={data.runs.label} role="img">
+        {data.runs.running > 0 && <span>▶ {data.runs.running}</span>}
+        {data.runs.failed > 0 && <span className="error">× {data.runs.failed}</span>}
+      </span>}
       <div className="exp-node__commit" title={`commit ${data.commit}`}>
         {data.commit.slice(0, 12)}
       </div>
@@ -58,6 +63,7 @@ function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
 const nodeTypes = { experiment: ExperimentNode }
 
 interface GraphPaneProps {
+  runIndicators?: ReadonlyMap<string, RunIndicator>
   graph: Graph
   selectedId: string | null
   theme: 'dark' | 'light'
@@ -68,7 +74,7 @@ interface GraphPaneProps {
   onSelect: (id: string, toggle: boolean) => void
 }
 
-export function GraphPane({ graph, selectedId, included, theme, searchMatches, hasSearch, onSelect, onTraverse }: GraphPaneProps) {
+export function GraphPane({ runIndicators, graph, selectedId, included, theme, searchMatches, hasSearch, onSelect, onTraverse }: GraphPaneProps) {
   const [menu, setMenu] = useState<MenuPosition | null>(null)
   const [viewport] = useState(restoreViewport)
   const storageKey = 'explorer:branches:' + (route.alias ? route.alias + ':' : '') + (graph.github_url ?? graph.repository ?? 'local')
@@ -141,6 +147,7 @@ export function GraphPane({ graph, selectedId, included, theme, searchMatches, h
         data: {
           title: node?.manifest.title ?? position.id,
           expId: position.id,
+          runs: runIndicators?.get(position.id),
           status: node?.manifest.status ?? 'unspecified',
           revealed: collapsed.has(position.id) && !effective.has(position.id),
           hidden: view.counts.get(position.id),
@@ -158,7 +165,7 @@ export function GraphPane({ graph, selectedId, included, theme, searchMatches, h
         ariaLabel: position.id === selectedId ? position.id + " (inspecting)" : position.id,
       }
     })
-  }, [view, index, collapsed, effective, selectedId, included, searchMatches, hasSearch, highlighting])
+  }, [view, index, collapsed, effective, runIndicators, selectedId, included, searchMatches, hasSearch, highlighting])
 
   const edges = useMemo<FlowEdge[]>(
     () =>

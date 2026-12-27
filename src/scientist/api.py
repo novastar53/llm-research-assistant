@@ -215,7 +215,7 @@ def create_app(
     async def explorer_guard(request: Request, call_next: Any) -> Any:
         nonlocal order
         sharing = request.url.path.rstrip("/") == "/api/selection"
-        monitoring = bool(re.fullmatch(r"/api/experiments/[^/]+/runs/?", request.url.path))
+        monitoring = bool(re.fullmatch(r"/api/(?:experiments/[^/]+/)?runs/?", request.url.path))
         if sharing or monitoring or request.url.path.rstrip("/") == "/api/search":
             origin = request.headers.get("origin")
             if (
@@ -425,8 +425,15 @@ def create_app(
             edges=graph.edges,
         )
 
+    @app.get("/api/runs")
+    def dashboard(request: Request) -> JSONResponse:
+        return inspect_runs(request, None)
+
     @app.get("/api/experiments/{experiment_id}/runs")
     def get_runs(request: Request, experiment_id: str) -> JSONResponse:
+        return inspect_runs(request, experiment_id)
+
+    def inspect_runs(request: Request, experiment_id: str | None) -> JSONResponse:
         if not monitor_runs:
             return JSONResponse(_error_body("disabled", "Run monitoring is disabled"), 404)
         if request.headers.get("x-scientist-monitor") != "1":

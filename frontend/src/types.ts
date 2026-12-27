@@ -55,8 +55,12 @@ export interface RunSummary {
   exit_status: number | null
 }
 
-export interface RunHistory {
-  runs: RunSummary[]
+export interface RepositoryRun extends RunSummary {
+  experiment_id: string
+}
+
+export interface RunHistory<T extends RunSummary = RunSummary> {
+  runs: T[]
   unverified_count: number
 }
 
