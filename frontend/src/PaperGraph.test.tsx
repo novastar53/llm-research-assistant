@@ -181,3 +181,35 @@ it('respects collapsed branches in Combined while Literature can still inspect a
   expect(host.querySelectorAll('.citation-path')).toHaveLength(3)
   expect(api.literature).toHaveBeenCalledTimes(1)
 })
+
+it('does not add a deleted experiment from a cached paper or audit finding to shared selection', async () => {
+  vi.mocked(api.literature).mockResolvedValueOnce({ ...report(),
+    problems: [{ experiment_id: 'base', commit: pin, reason: 'File inventory unavailable' }],
+  })
+  await act(async () => root.render(<App />))
+  await view('literature')
+  vi.mocked(api.graph).mockResolvedValueOnce({ ...graph, nodes: graph.nodes.slice(1), edges: [] })
+  await click('Refresh')
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Open paper Shared study"]')!.click())
+  await click('base aaaaaaaa')
+  expect(host.querySelector('.context-bar')?.textContent).not.toContain('Copy research context')
+  expect(host.querySelector('.lit-detail')?.textContent).toContain('Experiment unavailable')
+  expect(host.querySelector('.lit-pin')?.hasAttribute('disabled')).toBe(false)
+  await click('Audit · 3')
+  await click('base · aaaaaaaa')
+  expect(host.querySelector('.context-bar')?.textContent).not.toContain('Copy research context')
+  expect(host.querySelector('.lit-audit')?.textContent).toContain('Experiment unavailable')
+})
+
+it('still opens artifacts at the captured commit when an existing branch advances', async () => {
+  await act(async () => root.render(<App />))
+  await view('literature')
+  const advanced = { ...graph.nodes[1], commit: 'b'.repeat(40) }
+  vi.mocked(api.graph).mockResolvedValueOnce({ ...graph, nodes: [graph.nodes[0], advanced, graph.nodes[2]] })
+  await click('Refresh')
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Open paper Shared study"]')!.click())
+  expect(host.querySelector('.lit-detail')?.textContent).toContain('Snapshot differs from current tip')
+  expect(host.querySelector<HTMLButtonElement>('.lit-pin')?.disabled).toBe(false)
+  await click('▸ Journal, blog and results')
+  expect(api.files).toHaveBeenCalledWith('trial', pin, expect.any(AbortSignal))
+})

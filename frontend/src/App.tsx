@@ -382,6 +382,7 @@ export default function App() {
         </main>
       )}
       {library && state.graph && <Literature
+        graph={state.graph}
         repository={route.alias || state.graph.repository || 'Repository'}
         initial={libraryId}
         scan={scan}

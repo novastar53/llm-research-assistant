@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { api, toApiError } from './api'
-import type { Citation, LiteratureReport, Paper } from './types'
+import type { Citation, Graph, LiteratureReport, Paper } from './types'
 import type { LiteratureScan } from './useLiterature'
 import { fileLink } from './workspace'
 import './literature.css'
 
 interface Props {
+  graph: Graph
   scan: LiteratureScan
   onConnections: (paper: Paper) => void
   repository: string
@@ -55,14 +56,16 @@ function Artifacts({ id, commit }: { id: string; commit: string }) {
   </div>
 }
 
-function CitationRow({ entry, onInspect }: { entry: Citation; onInspect: Props['onInspect'] }) {
+function CitationRow({ entry, tip, onInspect }: { entry: Citation; tip?: string; onInspect: Props['onInspect'] }) {
   const { experiment_id: id, commit, status } = entry
   const [expanded, setExpanded] = useState(false)
   return <article>
     <div className="lit-row">
-      <button className="lit-pin" title={'Inspect ' + commit} onClick={() => onInspect(id, commit)}>
+      <button className="lit-pin" disabled={!tip} title={'Inspect ' + commit} onClick={() => onInspect(id, commit)}>
         {id} <code>{commit.slice(0, 8)}</code>
       </button>
+      {!tip ? <span className="lit-warning">Experiment unavailable. Refresh and rescan.</span>
+        : tip !== commit && <span className="muted">Snapshot differs from current tip</span>}
       {entry.label && <span className="muted">{entry.label}</span>}
       <span className="lit-status" data-status={status}>
         {status === 'explicit' ? entry.roles.join(' · ') : labels[status]}
@@ -71,27 +74,29 @@ function CitationRow({ entry, onInspect }: { entry: Citation; onInspect: Props['
     {entry.issues.length > 0 && <p className="lit-warning">{entry.issues.join(' · ')}</p>}
     <p>{entry.excerpt}</p>
     <div className="lit-row lit-links">
-      {entry.url && <a href={entry.url} target="_blank" rel="noopener noreferrer">references.md · L{entry.line}</a>}
+      {tip && entry.url && <a href={entry.url} target="_blank" rel="noopener noreferrer">references.md · L{entry.line}</a>}
       {entry.links.map(link => <a key={link} href={link} target="_blank" rel="noopener noreferrer">
         {link.replace('https://arxiv.org/abs/', 'arXiv ').replace('https://doi.org/', 'DOI ')}
       </a>)}
-      {entry.pdfs.map(path => <a key={path} href={api.pdfUrl(id, commit, path)} download>
+      {tip && entry.pdfs.map(path => <a key={path} href={api.pdfUrl(id, commit, path)} download>
         Download {path}
       </a>)}
     </div>
-    <button className="lit-files" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      {expanded ? '▾' : '▸'} Journal, blog and results
+    <button className="lit-files" disabled={!tip} aria-expanded={!!tip && expanded} onClick={() => setExpanded(!expanded)}>
+      {tip && expanded ? '▾' : '▸'} Journal, blog and results
     </button>
-    {expanded && <Artifacts id={id} commit={commit} />}
+    {tip && expanded && <Artifacts id={id} commit={commit} />}
   </article>
 }
 
-function Library({ report, initial, onInspect, onHighlight, onConnections }: Props & { report: LiteratureReport }) {
+function Library({ report, graph, initial, onInspect, onHighlight, onConnections }: Props & { report: LiteratureReport }) {
   const [selected, select] = useState(initial)
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState('')
   const [audit, setAudit] = useState(false)
   const { papers, counts, problems } = report
+  // The scan can outlive a branch. Only existing experiments can be inspected or shared.
+  const tips = useMemo(() => new Map(graph.nodes.map(n => [n.manifest.id, n.commit])), [graph])
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase()
     return papers.filter(paper => paper.references.some(ref =>
@@ -126,7 +131,8 @@ function Library({ report, initial, onInspect, onHighlight, onConnections }: Pro
       <p className="muted">Review these entries in the original revision. Unspecified references can stay as they are.</p>
       {problems.map(({ experiment_id: id, commit, reason }) =>
         <div className="lit-row lit-problem" key={id + reason}>
-          <button onClick={() => onInspect(id, commit)}>{id} · {commit.slice(0, 8)}</button>
+          <button disabled={!tips.has(id)} onClick={() => onInspect(id, commit)}>{id} · {commit.slice(0, 8)}</button>
+          {!tips.has(id) && <span className="lit-warning">Experiment unavailable. Refresh and rescan.</span>}
           <span>{reason}</span>
         </div>)}
       {findings.slice(0, auditLimit).map(({ item, entry }) =>
@@ -173,7 +179,8 @@ function Library({ report, initial, onInspect, onHighlight, onConnections }: Pro
         </div>
         <p className="muted">All entries for this source. Relationships describe declared use and do not establish a successful replication.</p>
         {paper.references.map(ref =>
-          <CitationRow key={[ref.experiment_id, ref.commit, ref.line, ref.pdfs[0]].join('/')} entry={ref} onInspect={onInspect} />)}
+          <CitationRow key={[ref.experiment_id, ref.commit, ref.line, ref.pdfs[0]].join('/')} entry={ref}
+            tip={tips.get(ref.experiment_id)} onInspect={onInspect} />)}
       </section> : <section className="lit-detail"><p>{papers.length
         ? 'No matching references.' : 'No sources found. Open Audit to check for missing bibliographies.'}</p></section>}
     </div>}
