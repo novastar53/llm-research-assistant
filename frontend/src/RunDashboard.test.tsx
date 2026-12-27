@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import App from './App'
-import { api } from './api'
+import { api, ApiClientError } from './api'
 import type { RunIndicator } from './RunDashboard'
 
 vi.mock('./GraphPane', () => ({
@@ -176,4 +176,17 @@ it('pages and searches the snapshot locally and only rechecks visible history on
   expect(api.dashboard).toHaveBeenLastCalledWith(expect.any(AbortSignal), [])
   expect(rows()).toHaveLength(2)
   expect(button('Next')).toBeUndefined()
+})
+
+it('retries a busy manual page refresh with the same IDs only until it succeeds', async () => {
+  await act(async () => root.render(<App />))
+  await click('Runs')
+  vi.mocked(api.dashboard).mockRejectedValueOnce(new ApiClientError(429, { code: 'busy', message: 'Busy' }))
+  await click('Refresh runs')
+  const ids = vi.mocked(api.dashboard).mock.calls[1][1]
+  expect(ids).toHaveLength(3)
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+  expect(api.dashboard).toHaveBeenLastCalledWith(expect.any(AbortSignal), ids)
+  await tick()
+  expect(api.dashboard).toHaveBeenLastCalledWith(expect.any(AbortSignal), [])
 })

@@ -331,3 +331,19 @@ else:
                 result = fresh.get("/api/runs?repo=" + alias, headers=self.headers).json()
                 self.assertEqual(len(result["runs"]), 1)
         self.assertEqual(self.calls, ["x", "x", "x"])
+
+    def test_manual_page_has_priority_when_discovery_and_active_checks_compete(self):
+        finished = [f"done-{i}" for i in range(20)]
+        states = dict.fromkeys(finished, "completed")
+        states.update({f"live-{i}": "running" for i in range(20)})
+        client = self._controller(states)
+        for _ in range(2):
+            client.get("/api/runs", headers=self.headers).raise_for_status()
+        self.calls.clear()
+        self.now += 30
+        states.update({f"new-{i}": "running" for i in range(20)})
+        result = client.get("/api/runs", params={"recheck": finished}, headers=self.headers).json()
+        self.assertEqual(len(self.calls), 40)
+        self.assertTrue(set(finished).issubset(self.calls))
+        self.assertEqual(result["pending_count"], 10)
+        self.assertEqual(sum(bool(row.get("stale")) for row in result["runs"]), 10)

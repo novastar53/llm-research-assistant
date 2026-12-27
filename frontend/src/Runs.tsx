@@ -34,6 +34,8 @@ export function useRunMonitor<T extends RunSummary>(
     if (!open) return
     const controller = new AbortController()
     const { signal } = controller
+    let ids = requested.current
+    requested.current = []
     let pending = false
     let timer: number | undefined
     async function poll() {
@@ -43,16 +45,19 @@ export function useRunMonitor<T extends RunSummary>(
       pending = true
       setBusy(true)
       try {
-        const ids = requested.current
-        requested.current = []
         const history = await load(signal, ids)
+        ids = []
         if (signal.aborted) return
         setData(history)
         setChecked(Date.now())
         setError('')
       } catch (err) {
         // Closing another monitor can leave an inspection finishing on the server.
-        if (err instanceof ApiClientError && err.status === 429) delay = 3000
+        if (err instanceof ApiClientError && err.status === 429) {
+          delay = 3000
+        } else {
+          ids = []
+        }
         if (!signal.aborted) setError(toApiError(err).message)
       } finally {
         pending = false

@@ -107,13 +107,22 @@ class RunCache:
             (key for key, item in self.records.items() if not item.pending and item.due <= now),
             key=lambda key: self.records[key].due,
         )
-        # Only recheck registered, already discovered records. Never send request IDs
-        # directly to the runner. Interleave work so a slow worker cannot starve discovery.
-        requested = [
-            key for key in recheck[:BATCH] if key in self.records and self.records[key].row
-        ]
-        queue = zip_longest(requested, due[: 2 * BATCH], unseen)
-        return list(dict.fromkeys(key for group in queue for key in group if key))[: 2 * BATCH]
+        # Reserve the visible page first. If the deadline expires, even deferred
+        # terminal rows must be marked stale and eligible for the next automatic poll.
+        queue = {}
+        for key in recheck[:BATCH]:
+            item = self.records.get(key)
+            if item and item.row:
+                item.due = min(item.due, now)
+                queue[key] = None
+        # Share the remaining slots between due jobs and discovery.
+        for group in zip_longest(due[: 2 * BATCH], unseen):
+            for key in group:
+                if key is not None:
+                    queue[key] = None
+                    if len(queue) == 2 * BATCH:
+                        return list(queue)
+        return list(queue)
 
     def _check(self, deadline: float, executable: str, identity: str, key: str) -> None:
         if time.monotonic() >= deadline:
