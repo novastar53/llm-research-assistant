@@ -94,23 +94,47 @@ polling pauses while reading and resumes after returning. The graph remains
 mounted, preserving selection, filters, folds and viewport. File size and
 type limits are unchanged.
 
-## Search experiment files and share a source line
+## Search experiments and files
 
-Press **⌘K** or **Ctrl+K** in the graph or reader, or choose **Search files**.
-Enter a phrase and press **Enter**. Each result shows the experiment, commit,
-file, line number and matching excerpt. Choose a result to open the highlighted
-line in the reader. Markdown opens in source mode for line links. Use the
-reader’s copy button to share the pinned URL. **Show on graph** highlights
-matching experiments within the active graph filters. **Clear file matches**
-keeps your other filters. Reopen search to return to the results.
+Use the search field in the header or press **⌘K** / **Ctrl+K** from the
+graph or reader. Experiment metadata matches appear as you type. After a
+300 ms pause, the Explorer searches committed file contents and adds a
+**Files** group. The graph highlights each matching experiment once, even
+when several files match. Existing graph filters narrow both groups.
 
-Search takes a snapshot of the current local `experiments/*` branch tips.
-It ignores working tree edits and older revisions, including revisions selected
-in the inspector. Run the search again to pick up new commits. Existing links
-keep their original commit as long as it remains in the experiment’s history.
-Open links in an Explorer serving the same repository and alias.
+| Explorer query | Where to look |
+| --- | --- |
+| `narrative state` | Experiment metadata and file contents |
+| `type:experiment narrative` | Titles, IDs, descriptions, branches, status labels, tags and relationships |
+| `type:file narrative` | Committed text only |
+| `file:*.py attention` | Python files |
+| `status:completed attention` | Metadata and files in completed experiments |
+| `tag:narrative memory` | Metadata and files in experiments tagged `narrative` |
 
-The CLI uses the same search and prints JSON, including a URL for each hit.
+Combine filters with a phrase, for example `tag:narrative file:experiment.md "working memory"`.
+Use double quotes for tags or paths containing spaces. A status or tag alone
+lists matching experiments. A file search needs text to find.
+
+Select an experiment to inspect it or a file match to open the highlighted
+line at its exact commit. Use **↑** and **↓** to move through results and
+**Enter** to open a result. Markdown line links open in source mode. The
+reader’s copy button shares the pinned URL.
+
+**Show on graph** returns to the graph with matches highlighted. **Esc**
+dismisses the results and keeps your query. **×** clears the query and
+leaves graph filters intact. **Reset filters** clears both.
+
+Search uses the current local `experiments/*` branch tips. It ignores working
+tree edits and older revisions selected in the inspector. Refreshing the graph
+updates active searches. Existing links keep their original commit as long as
+it remains in the experiment’s history. Open links in an Explorer serving
+the same repository and alias.
+
+### File search from the CLI
+
+The CLI searches committed files and prints JSON with a URL for each hit.
+It supports `file:` and `status:`. The `type:` and `tag:` filters belong to
+the Explorer.
 
 ```bash
 scientist --repo @compression search "arithmetic coding"

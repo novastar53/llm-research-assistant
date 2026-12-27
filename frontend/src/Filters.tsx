@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { traversalOptions } from './traversal'
-import type { ExperimentStatus, Graph } from './types'
+import type { Experiment, ExperimentStatus, Graph } from './types'
 
 export type Status = ExperimentStatus | 'unspecified'
 export const statuses: Record<Status, string> = {
@@ -13,7 +13,7 @@ export const statuses: Record<Status, string> = {
   unspecified: 'Unspecified',
 }
 export const defaults = { status: '', tag: '', relationship: '', branch: '', from: '', to: '' }
-type Filters = typeof defaults
+export type Filters = typeof defaults
 
 function localDay(timestamp?: string) {
   if (!timestamp) return ''
@@ -22,15 +22,27 @@ function localDay(timestamp?: string) {
   return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-')
 }
 
-export function matchesFor(graph: Graph, filters: Filters, query: string) {
+export function matchesMetadata({ manifest, branch }: Experiment, query: string) {
+  const { id, title, description, status, tags = [], parents } = manifest
+  const fields = [id, title, description, branch, statuses[status ?? 'unspecified'],
+    ...tags, ...parents.map(p => p.relationship)]
+  return fields.join(' ').toLocaleLowerCase().includes(query)
+}
+
+export function matchesFor(
+  graph: Graph, filters: Filters, query: string, scope?: { status?: string; tag?: string },
+) {
   const matches = new Set<string>()
   const branch = filters.branch
     ? traversalOptions(graph, filters.branch, new Set()).local?.descendants ?? new Set<string>()
     : null
-  for (const { manifest, commit, branch: ref } of graph.nodes) {
-    const { id, title, description, parents, tags = [] } = manifest
+  for (const node of graph.nodes) {
+    const { manifest, commit } = node
+    const { id, parents, tags = [] } = manifest
     const status = manifest.status ?? 'unspecified'
     if (branch && !branch.has(id)) continue
+    if (scope?.status && scope.status !== status) continue
+    if (scope?.tag && !tags.includes(scope.tag)) continue
     if (filters.status && filters.status !== status) continue
     if (filters.tag && !tags.includes(filters.tag)) continue
     if (filters.relationship && !parents.some(p => p.relationship === filters.relationship)) continue
@@ -38,8 +50,7 @@ export function matchesFor(graph: Graph, filters: Filters, query: string) {
       const date = localDay(graph.commit_dates?.[commit])
       if (!date || date < filters.from || (filters.to && date > filters.to)) continue
     }
-    const text = [id, title, description, ref, statuses[status], ...tags, ...parents.map(p => p.relationship)]
-    if (!query || text.join(' ').toLocaleLowerCase().includes(query)) matches.add(id)
+    if (!query || matchesMetadata(node, query)) matches.add(id)
   }
   return matches
 }

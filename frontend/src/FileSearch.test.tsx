@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import App from './App'
-import { api } from './api'
+import { api, ApiClientError } from './api'
+import { parseSearch, SEARCH_DELAY } from './search'
 import { loadTarget } from './FileSearch'
 import { fileLink, parseFileTarget, route } from './workspace'
 
@@ -28,17 +29,22 @@ const click = async (selector: string) => act(async () => div.querySelector<HTML
 const shortcut = async () => act(async () => {
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))
 })
-async function submit() {
-  await shortcut()
-  const input = div.querySelector<HTMLInputElement>('.file-search input')!
+async function typeQuery(value: string) {
+  const input = div.querySelector<HTMLInputElement>('.explorer-search input')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'narrative state')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  await click('.file-search form button')
+}
+const tick = async (ms = SEARCH_DELAY) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+async function submit() {
+  await shortcut()
+  await typeQuery('narrative state')
+  await tick()
 }
 
 beforeEach(() => {
+  vi.useFakeTimers()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   HTMLDialogElement.prototype.showModal = function () { this.open = true }
   HTMLDialogElement.prototype.close = function () { this.open = false }
@@ -67,6 +73,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   div.remove()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   history.replaceState(null, '', '/')
@@ -76,13 +83,13 @@ afterEach(async () => {
 it('searches, highlights graph nodes and opens the exact source line at a historical commit', async () => {
   await act(async () => root.render(<App />))
   await submit()
-  expect(api.searchFiles).toHaveBeenCalledWith('narrative state', expect.anything())
-  expect(div.querySelector('.file-search mark')?.textContent).toBe(hit.match)
-  expect(div.querySelector('.file-search a')?.getAttribute('href')).toBe(url)
-  await click('.file-search-summary button')
+  expect(api.searchFiles).toHaveBeenCalledWith('narrative state', ['alpha'], expect.anything())
+  expect(div.querySelector('.search-dropdown mark')?.textContent).toBe(hit.match)
+  expect(div.querySelector('.search-dropdown a')?.getAttribute('href')).toBe(url)
+  await click('.search-summary button')
   expect(div.querySelector('[data-matches]')?.getAttribute('data-matches')).toBe('alpha')
   await shortcut()
-  await click('.file-search a')
+  await click('.search-dropdown a')
   expect(api.file).toHaveBeenCalledWith('alpha', path, commit, expect.anything())
   expect(div.querySelector('.reader-code mark')?.textContent).toBe('Narrative state <script>')
   expect(scroll).toHaveBeenCalledWith({ block: 'center', inline: 'nearest' })
@@ -119,15 +126,15 @@ it('rejects ambiguous URLs and mismatched responses without opening HEAD', async
   expect(api.file).not.toHaveBeenCalled()
 })
 
-it('discards a late response when the search dialog closes', async () => {
+it('discards a late response when the search is cleared', async () => {
   let finish!: (value: typeof results) => void
   vi.mocked(api.searchFiles).mockReturnValue(new Promise(resolve => { finish = resolve }))
   await act(async () => root.render(<App />))
   await submit()
-  await click('.file-search button[type=button]')
+  await click('[aria-label="Clear search"]')
   await act(async () => finish(results))
   await shortcut()
-  expect(div.querySelector('.file-search a')).toBeNull()
+  expect(div.querySelector('.search-dropdown a')).toBeNull()
   expect(div.querySelector('[data-matches]')?.getAttribute('data-matches')).toBe('')
 })
 
@@ -137,11 +144,132 @@ it('returns to the cited line when the same result is reopened from another read
   }))
   await act(async () => root.render(<App />))
   await submit()
-  await click('.file-search a')
+  await click('.search-dropdown a')
   await click('.reader-tree [title="other.md"]')
   expect(location.search).toContain('file=other.md')
   await shortcut()
-  await click('.file-search a')
+  await click('.search-dropdown a')
   expect(location.pathname + location.search).toBe(url)
   expect(div.querySelector('.reader-page:not([hidden]) mark')?.textContent).toContain(hit.match)
+})
+
+function twoNodes() {
+  vi.mocked(api.graph).mockResolvedValue({
+    nodes: [
+      { manifest: { ...manifest, status: 'completed', tags: ['story'] }, branch: 'experiments/alpha', commit: head },
+      { manifest: { ...manifest, title: 'Narrative state', id: 'beta', status: 'proposed' },
+        branch: 'experiments/beta', commit },
+    ], edges: [],
+  })
+}
+
+it('unions instant metadata with debounced file matches in a single field', async () => {
+  twoNodes()
+  await act(async () => root.render(<App />))
+  expect(div.querySelectorAll('input[type=search]')).toHaveLength(1)
+  expect(div.textContent).not.toContain('Search files')
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+  })
+  expect(document.activeElement).toBe(div.querySelector('input[type=search]'))
+  await typeQuery('narrative')
+  await tick(200)
+  await typeQuery('narrative state')
+  await tick(SEARCH_DELAY - 1)
+  expect(api.searchFiles).not.toHaveBeenCalled()
+  expect(div.querySelector('[data-result=experiment]')?.textContent).toContain('beta')
+  expect(div.querySelector('[data-matches]')?.getAttribute('data-matches')).toBe('beta')
+  await tick(1)
+  expect(api.searchFiles).toHaveBeenCalledTimes(1)
+  expect(div.querySelector('[data-result=file]')?.textContent).toContain('alpha')
+  expect(div.querySelector('[data-matches]')?.getAttribute('data-matches')).toBe('beta,alpha')
+  await click('[data-result=experiment]')
+  expect(div.querySelector('.inspector h2')?.textContent).toBe('Narrative state')
+  expect(div.querySelector('.search-dropdown')).toBeNull()
+})
+
+it('applies graph filters and query filters before scanning and skips metadata-only scans', async () => {
+  twoNodes()
+  await act(async () => root.render(<App />))
+  await shortcut()
+  await typeQuery('type:experiment alpha')
+  await tick()
+  expect(div.querySelector('[data-result=experiment]')?.textContent).toContain('Alpha')
+  expect(api.searchFiles).not.toHaveBeenCalled()
+  await typeQuery('type:file tag:story "narrative state"')
+  await tick()
+  expect(api.searchFiles).toHaveBeenCalledWith('"narrative state"', ['alpha'], expect.anything())
+  expect(div.querySelector('[data-result=experiment]')).toBeNull()
+  await typeQuery('status:completed file:*.md alpha')
+  await tick()
+  expect(api.searchFiles).toHaveBeenLastCalledWith('status:completed file:*.md alpha', ['alpha'], expect.anything())
+  expect(div.querySelector('[data-result=experiment]')).toBeNull()
+  await click('.progress-strip button:has([data-status=proposed])')
+  await tick()
+  expect(api.searchFiles).toHaveBeenCalledTimes(2)
+  expect(div.querySelector('[data-matches]')?.getAttribute('data-matches')).toBe('')
+  await typeQuery('alpha')
+  await tick()
+  expect(api.searchFiles).toHaveBeenLastCalledWith('alpha', ['beta'], expect.anything())
+})
+
+it('deduplicates nodes and prevents stale results after a query change', async () => {
+  let finish!: (value: typeof results) => void
+  vi.mocked(api.searchFiles).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await act(async () => root.render(<App />))
+  await submit()
+  const signal = vi.mocked(api.searchFiles).mock.calls[0][2]
+  await typeQuery('alpha')
+  expect(signal.aborted).toBe(true)
+  await act(async () => finish(results))
+  expect(div.querySelector('[data-result=file]')).toBeNull()
+  await tick()
+  expect(div.querySelector('.search-summary')?.textContent).toContain('1 experiment')
+  expect(div.querySelectorAll('[data-result]')).toHaveLength(2)
+})
+
+it('keeps metadata accessible when Git is busy or fails and supports retry', async () => {
+  vi.mocked(api.searchFiles)
+    .mockRejectedValueOnce(new ApiClientError(429, { code: 'busy', message: 'Busy' }))
+    .mockRejectedValueOnce(new Error('Scan failed'))
+    .mockResolvedValueOnce({ ...results, incomplete: true, total: 160 })
+  await act(async () => root.render(<App />))
+  await shortcut()
+  await typeQuery('alpha')
+  await tick()
+  await tick()
+  expect(div.querySelector('[data-result=experiment]')).toBeTruthy()
+  expect(div.querySelector('[role=alert]')?.textContent).toContain('Scan failed')
+  await click('[role=alert] button')
+  await tick()
+  expect(div.querySelector('.search-dropdown')?.textContent).toContain('Partial search')
+  expect(div.querySelector('.search-dropdown')?.textContent).toContain('1 of 160')
+})
+
+it('navigates results with the keyboard and dismisses search without closing the reader', async () => {
+  await act(async () => root.render(<App />))
+  await submit()
+  const key = async (value: string) => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true }))
+  })
+  await key('ArrowDown')
+  expect(document.activeElement).toBe(div.querySelector('[data-result=file]'))
+  await key('ArrowUp')
+  await key('Enter')
+  expect(div.querySelector('.reader')).toBeTruthy()
+  await shortcut()
+  expect(div.querySelector('.reader-search[open]')).toBeTruthy()
+  await key('Escape')
+  expect(div.querySelector('.reader-search')).toBeNull()
+  expect(div.querySelector('.reader')).toBeTruthy()
+})
+
+it('parses quoted terms and rejects ambiguous scopes', () => {
+  expect(parseSearch('tag:"long tag" file:"notes/*.md" "working  memory"')).toMatchObject({
+    phrase: 'working  memory', tag: 'long tag', filesOnly: true,
+    fileQuery: 'file:"notes/*.md" "working  memory"',
+  })
+  for (const query of ['type:bad hi', 'type:experiment file:*.md x', 'tag:a tag:b', 'status:no x', '"open']) {
+    expect(parseSearch(query).error).toBeTruthy()
+  }
 })

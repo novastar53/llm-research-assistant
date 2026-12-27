@@ -78,8 +78,8 @@ function withQuery(base: string, params: string[]): string {
 }
 
 export const api = {
-  searchFiles: (query: string, signal: AbortSignal): Promise<SearchResults> =>
-    getJson('/api/search?q=' + encodeURIComponent(query), signal),
+  searchFiles: (query: string, experiments: string[], signal: AbortSignal): Promise<SearchResults> =>
+    postJson('/api/search', { query, experiments }, signal),
   runs: (id: string, signal: AbortSignal): Promise<RunHistory> =>
     getJson(`/api/experiments/${encodeURIComponent(id)}/runs`, signal, { 'X-Scientist-Monitor': '1' }),
   heads: (signal: AbortSignal) => getJson<Record<string, string>>('/api/heads', signal),
