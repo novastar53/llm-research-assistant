@@ -130,3 +130,18 @@ it('discards a late response when the search dialog closes', async () => {
   expect(div.querySelector('.file-search a')).toBeNull()
   expect(div.querySelector('[data-matches]')?.getAttribute('data-matches')).toBe('')
 })
+
+it('returns to the cited line when the same result is reopened from another reader tab', async () => {
+  vi.mocked(api.files).mockImplementation(async (_, pin) => ({
+    commit: pin!, files: [path, 'other.md'].map(name => ({ path: name, size: 40, kind: 'file' })),
+  }))
+  await act(async () => root.render(<App />))
+  await submit()
+  await click('.file-search a')
+  await click('.reader-tree [title="other.md"]')
+  expect(location.search).toContain('file=other.md')
+  await shortcut()
+  await click('.file-search a')
+  expect(location.pathname + location.search).toBe(url)
+  expect(div.querySelector('.reader-page:not([hidden]) mark')?.textContent).toContain(hit.match)
+})

@@ -19,7 +19,7 @@ const MIN_SIDE_WIDTH = 280
 type Theme = 'dark' | 'light'
 
 export default function App() {
-  const [reader, setReader] = useState<ReaderSession | null>(null)
+  const [reader, setReader] = useState<(ReaderSession & { requestId?: number }) | null>(null)
   const [finding, setFinding] = useState(false)
   const [fileMatches, setFileMatches] = useState<string[] | null>(null)
   useEffect(() => {
@@ -333,14 +333,19 @@ export default function App() {
           )}
         </main>
       )}
-      {reader && <Reader key={JSON.stringify([reader.experimentId, reader.listing.commit, reader.path, reader.line])}
+      {reader && <Reader key={reader.requestId}
         session={reader} onClose={() => setReader(null)} />}
       <FileSearch open={finding} onClose={() => setFinding(false)} onMatches={setFileMatches}
         onGraph={() => { setFinding(false); setReader(null) }}
         onRead={file => {
           dispatch({ type: 'select_pinned', id: file.experimentId, commit: file.listing.commit })
           setFinding(false)
-          setReader({ ...file, repository: route.alias || state.graph?.repository || 'Repository' })
+          // Even the same hit must reopen its source after tab or Markdown mode changes.
+          setReader(previous => ({
+            ...file,
+            requestId: (previous?.requestId ?? 0) + 1,
+            repository: route.alias || state.graph?.repository || 'Repository',
+          }))
         }} />
     </div>
   )
