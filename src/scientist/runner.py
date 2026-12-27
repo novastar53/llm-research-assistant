@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from .errors import InvalidArgumentError, NotFoundError, ScientistError
+from .models import HEX_PATTERN, ID_PATTERN
 from .repository import ResearchRepository
 
 REX_VERSION = "0.1.0"
@@ -286,6 +287,60 @@ def run_experiment(
     }
 
 
+def run_candidates(entries: Any, identity: str) -> dict[str, dict[str, Any]]:
+    """Deduplicate the local registry and exclude other origins before contacting workers."""
+    if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+        raise RunnerError("rex returned an incompatible run listing; use rex v0.1.0")
+    candidates = {}
+    for entry in entries:
+        if _known_repository(entry.get("repository")) != identity:
+            continue
+        run_id = entry.get("run_id")
+        if not isinstance(run_id, str):
+            raise RunnerError("rex returned a registry entry without a run ID")
+        candidates[run_id] = entry
+    return candidates
+
+
+def run_summary(result: Any, run_id: str, identity: str) -> dict[str, Any] | None:
+    """Match the worker manifest. Callers must also verify the source pin in local Git."""
+    try:
+        manifest, status = result["manifest"], result["status"]
+        provenance = manifest["configuration"]["provenance"]
+        if not isinstance(manifest, dict) or not isinstance(status, dict):
+            raise RunnerError("rex returned an incompatible run inspection")
+    except (KeyError, TypeError) as exc:
+        raise RunnerError("rex returned an incompatible run inspection") from exc
+    # rex merges workload data into top-level provenance on completion.
+    link = provenance.get("scientist") if isinstance(provenance, dict) else None
+    if not isinstance(link, dict):
+        return None
+    linked_id = link.get("experiment_id")
+    commit = manifest.get("resolved_commit")
+    if (
+        not isinstance(linked_id, str)
+        or not ID_PATTERN.fullmatch(linked_id)
+        or not isinstance(commit, str)
+        or not HEX_PATTERN.fullmatch(commit)
+        or manifest.get("run_id") != run_id
+        or _known_repository(manifest.get("repository")) != identity
+        or link.get("repository") != identity
+        or link.get("branch") != f"experiments/{linked_id}"
+        or link.get("source_commit") != commit
+    ):
+        return None
+    return {
+        "experiment_id": linked_id,
+        "run_id": run_id,
+        "source_commit": commit,
+        "host": manifest.get("host"),
+        "state": status.get("state", "unknown"),
+        "start_at": manifest.get("start_at"),
+        "finish_at": manifest.get("finish_at"),
+        "exit_status": manifest.get("exit_status"),
+    }
+
+
 def list_runs(
     repo: ResearchRepository,
     experiment_id: str | None,
@@ -307,64 +362,29 @@ def list_runs(
             repo.resolve_revision(experiment_id, commit=revision)
     identity = _repository_identity(repo.remote_url(remote))
     entries = query(executable, "list", "--json")
-    if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
-        raise RunnerError("rex returned an incompatible run listing; use rex v0.1.0")
-    candidates = {}
-    for entry in entries:
-        if _known_repository(entry.get("repository")) != identity:
-            continue
-        run_id = entry.get("run_id")
-        if not isinstance(run_id, str):
-            raise RunnerError("rex returned a registry entry without a run ID")
-        candidates[run_id] = entry
+    candidates = run_candidates(entries, identity)
 
     def inspect(run_id: str) -> dict[str, Any] | None:
         try:
             result = query(executable, "inspect", "--json", "--", run_id)
-            manifest, status = result["manifest"], result["status"]
-            provenance = manifest["configuration"]["provenance"]
-            if not isinstance(manifest, dict) or not isinstance(status, dict):
-                raise RunnerError("rex returned an incompatible run inspection")
-        except (KeyError, TypeError, RunnerError) as exc:
+            row = run_summary(result, run_id, identity)
+        except RunnerError as exc:
             return {
                 "run_id": run_id,
                 "host": candidates[run_id].get("host"),
                 "state": "unknown",
                 "reason": str(exc),
             }
-        # rex merges workload data into top-level provenance on completion.
-        link = provenance.get("scientist") if isinstance(provenance, dict) else None
-        if not isinstance(link, dict):
+        if row is None or row["experiment_id"] not in branches:
             return None
-        linked_id = link.get("experiment_id")
-        commit = manifest.get("resolved_commit")
-        if (
-            not isinstance(linked_id, str)
-            or linked_id not in branches
-            or not isinstance(commit, str)
-            or (revision is not None and revision != commit)
-            or manifest.get("run_id") != run_id
-            or _known_repository(manifest.get("repository")) != identity
-            or link.get("repository") != identity
-            or link.get("branch") != branches[linked_id]
-            or link.get("source_commit") != commit
-        ):
+        if revision is not None and revision != row["source_commit"]:
             return None
         try:
-            repo.resolve_revision(linked_id, commit=commit)
+            repo.resolve_revision(row["experiment_id"], commit=row["source_commit"])
         except InvalidArgumentError:
             return None
-        row = {
-            "run_id": run_id,
-            "source_commit": commit,
-            "host": manifest.get("host"),
-            "state": status.get("state", "unknown"),
-            "start_at": manifest.get("start_at"),
-            "finish_at": manifest.get("finish_at"),
-            "exit_status": manifest.get("exit_status"),
-        }
-        if experiment_id is None:
-            row["experiment_id"] = linked_id
+        if experiment_id is not None:
+            del row["experiment_id"]
         return row
 
     # Bound simultaneous dashboard checks. Only keep summaries, never full manifests.

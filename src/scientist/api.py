@@ -204,6 +204,7 @@ def create_app(
     dist = Path(static_dir) if static_dir is not None else _default_static_dir()
 
     inspection = threading.Lock()
+    run_caches = {repo.path: monitor.RunCache() for repo in repositories.values()}
     searching = threading.Lock()
 
     # One active selection per single-user server. Assign the request order
@@ -441,7 +442,9 @@ def create_app(
         if not inspection.acquire(blocking=False):
             return JSONResponse(_error_body("busy", "Another run check is in progress"), 429)
         try:
-            return JSONResponse(monitor.read_runs(request.state.research_repo.path, experiment_id))
+            path = request.state.research_repo.path
+            recheck = request.query_params.getlist("recheck")
+            return JSONResponse(run_caches[path].read(path, experiment_id, recheck))
         except ScientistError:
             return JSONResponse(
                 _error_body("unavailable", "Check rex v0.1.0, Git origin and worker access"), 503

@@ -343,27 +343,43 @@ Keep the server on loopback. Opening either run view can contact SSH workers
 registered for the selected repository.
 
 - Click **Runs** in the header for the repository dashboard. Active jobs
-  appear first. Filter by experiment, worker and state together. Click a
+  appear first. Search by run ID, experiment ID, worker or commit prefix and
+  combine filters for experiment, worker and state. Click a
   source commit to inspect the exact revision used by the run. **Copy command**
   copies `rex stream RUN_ID` for use in a terminal on the controller.
 - Close the dashboard to see running (▶) and failed (×) counts on graph nodes.
-  These reflect the last successful dashboard check across **all commits**.
+  These reflect the last dashboard snapshot of discovered runs across **all commits**.
   Reopen **Runs** to update them. Execution state is separate from scientific status.
 - For one experiment, open **Runs · rex** in its inspector. It lists newest starts
   first. Use **This revision only** to filter to the selected commit.
 
-The visible run view checks again 30 seconds after each response, independently
-of graph updates. Closing a view stops its polling. An in-flight check may finish.
-A failed refresh marks previous results stale. Unverified records, including
-unreachable workers, are counted separately because they cannot be reliably
-assigned to an experiment. They do not count as failed runs.
+Both views show 20 runs per page and share an in-memory cache per checkout.
+Filtering, searching and changing pages work on discovered rows without
+contacting workers. The registry has no start dates, so the first page may
+change as runs are discovered. Counts and search results are partial until
+discovery finishes. **Check next batch** advances discovery immediately.
+**Refresh runs** also rechecks the visible page, including finished runs.
+
+While a run view is open and visible, it checks again 30 seconds after each
+response. Closing it stops polling. An in-flight check may finish. Each check
+reads the local registry and verifies up to 20 unseen records alongside due
+active jobs and requested rechecks, with at most 40 inspections total.
+Completed, failed and interrupted runs stay cached until manually rechecked,
+the registration changes or disappears, or the Explorer restarts. Source pins
+are revalidated in Git when a branch tip changes. The cache holds up to
+10,000 registrations per checkout. Excess records are counted separately.
+
+Unreachable workers are retried after one minute, doubling up to 15 minutes.
+Unverified records are counted separately from failures. A failed refresh
+marks the previous snapshot stale. Slow workers may delay discovery and
+leave individual active rows stale.
 
 Use rex v0.1.0 on PATH or set `SCIENTIST_REX`. The server permits one monitoring
-request at a time. Each dashboard check lists the controller registry once and
-inspects matching Git `origin` records with up to four concurrent checks, eight
-seconds per list or inspect call and a shared 30-second rex budget. Slow workers
-can leave the snapshot incomplete. The adapter only invokes version, list and
-inspect. Logs, diagnostics, artifact downloads and job controls stay outside the UI.
+request at a time. It checks matching Git `origin` records with up to four
+concurrent inspections, eight seconds per list or inspect call and a shared
+30-second rex budget. The adapter only invokes version, list and inspect.
+Logs, diagnostics, artifact downloads and job controls stay outside the UI.
+The `scientist runs` CLI continues to query rex directly.
 
 ## Optional research copilot
 

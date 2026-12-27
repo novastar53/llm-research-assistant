@@ -55,3 +55,29 @@ it('checks only when open, filters verified pins, preserves stale rows and stops
     vi.useRealTimers()
   }
 })
+
+it('pages the inspector locally and limits manual refresh to the current page', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const commit = 'a'.repeat(40)
+  const runs = Array.from({ length: 22 }, (_, index) => ({
+    run_id: 'trial-' + index, host: 'worker', source_commit: commit, state: 'completed',
+    start_at: null, finish_at: null, exit_status: 0,
+  }))
+  const load = vi.spyOn(api, 'runs').mockResolvedValue({ runs, unverified_count: 0 })
+  const div = document.createElement('div')
+  const root = createRoot(div)
+  try {
+    await act(async () => root.render(<Runs id="trial" commit={commit} onInspect={vi.fn()} />))
+    await act(async () => div.querySelector('button')!.click())
+    expect(div.querySelectorAll('article')).toHaveLength(20)
+    await act(async () => div.querySelectorAll<HTMLButtonElement>('nav button')[1].click())
+    expect(div.querySelectorAll('article')).toHaveLength(2)
+    expect(load).toHaveBeenCalledTimes(1)
+    await act(async () => div.querySelector<HTMLButtonElement>('.runs__tools button')!.click())
+    expect(load).toHaveBeenLastCalledWith('trial', expect.any(AbortSignal), ['trial-20', 'trial-21'])
+  } finally {
+    await act(async () => root.unmount())
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})

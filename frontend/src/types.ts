@@ -46,6 +46,7 @@ export interface ExperimentCommit {
 }
 
 export interface RunSummary {
+  stale?: boolean
   run_id: string | null
   source_commit: string
   host: string | null
@@ -62,6 +63,8 @@ export interface RepositoryRun extends RunSummary {
 export interface RunHistory<T extends RunSummary = RunSummary> {
   runs: T[]
   unverified_count: number
+  pending_count?: number
+  overflow_count?: number
 }
 
 export interface Graph {
