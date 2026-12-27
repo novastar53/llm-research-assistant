@@ -190,8 +190,9 @@ scientist --repo @compression link 05-linguistic-structure --file experiment.md 
 
 Open **Literature** in the Explorer header. The library reads committed
 `references.md` files at the experiment branch tips and lists unlinked PDFs
-under `papers/`. It scans on opening or **Rescan**. Searching the snapshot
-and changing filters require no Git or network requests. No migration, model,
+under `papers/`. The library and paper graph views share one scan while
+either is open. Choose **Rescan** to update it. Searching the snapshot and
+changing filters require no Git or network requests. No migration, model,
 external bibliographic service or persistent index is required.
 
 - Search by title, excerpt (including author names where present), identifier,
@@ -204,6 +205,40 @@ external bibliographic service or persistent index is required.
   include its new revision. **Clear highlight** restores the normal graph.
 - **Audit** shows missing or unreadable bibliographies and entries that lack
   an explicit relationship or need review. An unspecified citation is valid.
+
+### Explore papers on the graph
+
+Use the **Graph view** menu above the canvas.
+
+| View | What appears |
+| --- | --- |
+| **Experiments** (default) | Experiment lineage. Opening the Explorer starts no literature scan. |
+| **Literature** | Papers and their citing experiments, including tips inside collapsed branches. |
+| **Combined** | Paper connections alongside the visible experiment lineage. Expand branches to include hidden experiments. |
+
+Paper cards are numbered within each page of up to six papers. Papers
+cited by more experiments appear first. The same numbers on the lines
+identify each paper. Solid lines show declared use, dashed lines show
+unspecified citations and dotted lines flag entries needing review. A
+connection summarizes one paper and experiment pair. Mixed declarations
+are flagged for review. No connection establishes a replication outcome.
+
+Click a paper to open all its citations in **Literature**. Expand **Journal,
+blog and results** to list the committed `experiment.md`, `blog.md` and
+`results/` files for that entry. The Explorer requests the file list only
+when expanded. Links open the existing reader at the exact revision, with
+its usual format and size limits. PDFs are downloads.
+
+Choose **View connections** in the library to isolate a paper. Switch to
+**Combined** to see its place in the lineage, or choose **All papers** to
+resume paging. Paper navigation leaves the selection shared with the coding
+agent unchanged. Experiment controls still act on experiment nodes only.
+
+Live graph refreshes drop connections to changed or deleted tips without
+starting a scan. Use **Refresh** and then **Rescan papers** for a new
+snapshot. A partial scan may omit connections.
+
+### Command line
 
 The same report is available as JSON from a checkout or a configured alias.
 

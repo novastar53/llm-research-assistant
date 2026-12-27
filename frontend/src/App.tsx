@@ -12,6 +12,8 @@ import { RunDashboard, runIndicators } from './RunDashboard'
 import { useRunMonitor } from './Runs'
 import { Inspector } from './Inspector'
 import { Literature } from './Literature'
+import type { GraphMode } from './literatureGraph'
+import { useLiterature } from './useLiterature'
 import type { Paper } from './types'
 import { useLive } from './live'
 import { useExplorerSearch } from './search'
@@ -28,6 +30,14 @@ export default function App() {
   const [saved] = useState(restoreSession)
   const [state, dispatch] = useReducer(reducer, saved.state)
   const [library, setLibrary] = useState(false)
+  const [mode, setMode] = useState<GraphMode>('experiments')
+  const [focus, setFocus] = useState<string>()
+  const [libraryId, setLibraryId] = useState<string>()
+  const scan = useLiterature(!!state.graph && (library || mode !== 'experiments'))
+  const openPaper = useCallback((item: Paper) => {
+    setLibraryId(item.id)
+    setLibrary(true)
+  }, [])
   const [paper, setPaper] = useState<Paper | null>(null)
   const [showRuns, setShowRuns] = useState(false)
   const monitoring = !!state.graph?.monitor_runs
@@ -208,7 +218,10 @@ export default function App() {
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
           </label>
-          {state.graph && <button onClick={() => setLibrary(true)} aria-haspopup="dialog">Literature</button>}
+          {state.graph && <button onClick={() => {
+            setLibraryId(focus ?? paper?.id)
+            setLibrary(true)
+          }} aria-haspopup="dialog">Literature</button>}
           {monitoring && <button onClick={() => setShowRuns(true)} aria-haspopup="dialog"
             title="Check rex runs across this repository">Runs</button>}
           {monitoring && monitor.checked > 0 && <span className="muted" title="Last dashboard snapshot across all commits">
@@ -280,6 +293,15 @@ export default function App() {
       {state.graph && state.graph.nodes.length > 0 && (
         <main className="app__main">
           <GraphPane
+            papers={{
+              mode, scan, focus, open: openPaper,
+              clearFocus: () => setFocus(undefined),
+              change: next => {
+                setMode(next)
+                setPaper(null)
+                if (next === 'experiments') setFocus(undefined)
+              },
+            }}
             runIndicators={indicators}
             key={state.graph.github_url ?? state.graph.repository}
             graph={state.graph}
@@ -361,12 +383,24 @@ export default function App() {
       )}
       {library && state.graph && <Literature
         repository={route.alias || state.graph.repository || 'Repository'}
-        initial={paper?.id}
+        initial={libraryId}
+        scan={scan}
+        onConnections={item => {
+          setPaper(null)
+          setFocus(item.id)
+          setMode('literature')
+          setLibrary(false)
+        }}
         onInspect={(id, commit) => {
           dispatch({ type: 'select_pinned', id, commit })
           setLibrary(false)
         }}
-        onHighlight={item => { setPaper(item); setLibrary(false) }}
+        onHighlight={item => {
+          setMode('experiments')
+          setFocus(undefined)
+          setPaper(item)
+          setLibrary(false)
+        }}
         onClose={() => setLibrary(false)} />}
       {showRuns && state.graph?.monitor_runs && <RunDashboard
         repository={route.alias || state.graph.repository || 'Repository'}

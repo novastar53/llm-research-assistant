@@ -2,9 +2,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { api, toApiError } from './api'
 import type { Citation, LiteratureReport, Paper } from './types'
+import type { LiteratureScan } from './useLiterature'
+import { fileLink } from './workspace'
 import './literature.css'
 
 interface Props {
+  scan: LiteratureScan
+  onConnections: (paper: Paper) => void
   repository: string
   initial?: string
   onClose: () => void
@@ -18,8 +22,42 @@ function experimentCount(paper: Paper) {
   return new Set(paper.references.map(ref => ref.experiment_id)).size
 }
 
+function Artifacts({ id, commit }: { id: string; commit: string }) {
+  const [paths, setPaths] = useState<string[]>()
+  const [error, setError] = useState('')
+  const [limit, setLimit] = useState(12)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    queueMicrotask(async () => {
+      if (signal.aborted) return
+      try {
+        const listing = await api.files(id, commit, signal)
+        if (signal.aborted) return
+        if (listing.commit !== commit) throw new Error('Requested revision unavailable.')
+        setPaths(listing.files.filter(f => f.kind === 'file' &&
+          (f.path === 'experiment.md' || f.path === 'blog.md' || f.path.startsWith('results/')))
+          .map(f => f.path).sort())
+      } catch (reason) {
+        if (!signal.aborted) setError(toApiError(reason).message)
+      }
+    })
+    return () => controller.abort()
+  }, [id, commit])
+  if (error) return <p role="alert" className="error">{error}</p>
+  if (!paths) return <p role="status">Loading file list…</p>
+  if (!paths.length) return <p className="muted">No journal, blog or results at this revision.</p>
+  return <div className="lit-links lit-artifacts">
+    {paths.slice(0, limit).map(path => path.toLowerCase().endsWith('.pdf')
+      ? <a key={path} href={api.pdfUrl(id, commit, path)} download>Download {path}</a>
+      : <a key={path} href={fileLink(id, commit, path)} target="_blank" rel="noopener noreferrer">{path}</a>)}
+    {paths.length > limit && <button onClick={() => setLimit(limit + 12)}>More files</button>}
+  </div>
+}
+
 function CitationRow({ entry, onInspect }: { entry: Citation; onInspect: Props['onInspect'] }) {
   const { experiment_id: id, commit, status } = entry
+  const [expanded, setExpanded] = useState(false)
   return <article>
     <div className="lit-row">
       <button className="lit-pin" title={'Inspect ' + commit} onClick={() => onInspect(id, commit)}>
@@ -41,10 +79,14 @@ function CitationRow({ entry, onInspect }: { entry: Citation; onInspect: Props['
         Download {path}
       </a>)}
     </div>
+    <button className="lit-files" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? '▾' : '▸'} Journal, blog and results
+    </button>
+    {expanded && <Artifacts id={id} commit={commit} />}
   </article>
 }
 
-function Library({ report, initial, onInspect, onHighlight }: Props & { report: LiteratureReport }) {
+function Library({ report, initial, onInspect, onHighlight, onConnections }: Props & { report: LiteratureReport }) {
   const [selected, select] = useState(initial)
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState('')
@@ -63,7 +105,11 @@ function Library({ report, initial, onInspect, onHighlight }: Props & { report: 
   const findings = useMemo(() => papers.flatMap(item =>
     item.references.filter(entry => entry.status !== 'explicit').map(entry => ({ item, entry }))),
   [papers])
-  const [limit, setLimit] = useState(60)
+  const [limit, setLimit] = useState(() => Math.max(60, papers.findIndex(p => p.id === initial) + 1))
+  const list = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    list.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest' })
+  }, [audit, paper])
   const [auditLimit, setAuditLimit] = useState(60)
   return <>
     <div className="lit-row lit-summary">
@@ -107,7 +153,7 @@ function Library({ report, initial, onInspect, onHighlight }: Props & { report: 
             <span role="status" className="muted">{filtered.length} of {papers.length}</span>
           </div>
         </div>
-        <div className="lit-titles">
+        <div className="lit-titles" ref={list}>
           {filtered.slice(0, limit).map(item => {
             const n = experimentCount(item)
             return <button key={item.id} aria-pressed={item === paper} onClick={() => select(item.id)}>
@@ -122,11 +168,12 @@ function Library({ report, initial, onInspect, onHighlight }: Props & { report: 
       {paper ? <section className="lit-detail" key={paper.id}>
         <div className="lit-row">
           <h3>{paper.title}</h3>
+          <button onClick={() => onConnections(paper)}>View connections</button>
           <button onClick={() => onHighlight(paper)}>Highlight on graph</button>
         </div>
         <p className="muted">All entries for this source. Relationships describe declared use and do not establish a successful replication.</p>
         {paper.references.map(ref =>
-          <CitationRow key={[ref.experiment_id, ref.line, ref.pdfs[0]].join('/')} entry={ref} onInspect={onInspect} />)}
+          <CitationRow key={[ref.experiment_id, ref.commit, ref.line, ref.pdfs[0]].join('/')} entry={ref} onInspect={onInspect} />)}
       </section> : <section className="lit-detail"><p>{papers.length
         ? 'No matching references.' : 'No sources found. Open Audit to check for missing bibliographies.'}</p></section>}
     </div>}
@@ -135,37 +182,18 @@ function Library({ report, initial, onInspect, onHighlight }: Props & { report: 
 
 export function Literature(props: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [report, setReport] = useState<LiteratureReport>()
-  const [error, setError] = useState('')
-  const [version, setVersion] = useState(0)
+  const { report, error, rescan } = props.scan
   useLayoutEffect(() => {
     const node = dialog.current!
     node.showModal()
     return () => node.close()
   }, [])
-  useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    // React StrictMode immediately discards its first mount. Avoid starting a second Git scan.
-    queueMicrotask(async () => {
-      if (signal.aborted) return
-      try {
-        const value = await api.literature(signal)
-        if (!signal.aborted) setReport(value)
-      } catch (reason) {
-        if (!signal.aborted) setError(toApiError(reason).message)
-      }
-    })
-    return () => controller.abort()
-  }, [version])
   return <dialog className="literature" ref={dialog} aria-labelledby="lit-heading"
     onCancel={event => { event.preventDefault(); props.onClose() }}
     onKeyDown={event => event.stopPropagation()}>
     <header className="lit-row">
       <h2 id="lit-heading">Literature <span className="muted">/ {props.repository}</span></h2>
-      <button disabled={!report && !error} onClick={() => {
-        setError(''); setReport(undefined); setVersion(v => v + 1)
-      }}>Rescan</button>
+      <button disabled={!report && !error} onClick={rescan}>Rescan</button>
       <button onClick={props.onClose}>Close</button>
     </header>
     {error ? <p role="alert" className="error">{error}</p> : report
