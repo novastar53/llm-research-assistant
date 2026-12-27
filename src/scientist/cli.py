@@ -435,7 +435,7 @@ def _link(args: argparse.Namespace, repo: ResearchRepository, alias: str | None)
                 raise InvalidArgumentError("image links cannot specify a line")
             repo.read_binary(args.id, args.file, commit=commit)
         else:
-            content = repo.read_text(args.id, args.file, commit=commit).content
+            content = repo.read_text(args.id, args.file, commit=commit, reader=True).content
             lines = content.count("\n") + int(bool(content) and not content.endswith("\n"))
             if args.line is not None and not 1 <= args.line <= lines:
                 raise InvalidArgumentError("line outside the selected file")

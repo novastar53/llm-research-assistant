@@ -1,5 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { api, isImagePath, toApiError } from './api'
+import { ImageCanvas } from './ImageCanvas'
+import { ResultViewer } from './ResultViewer'
+import { parseResult, resultFormat } from './results'
 import { isMarkdownPath, renderMarkdown } from './markdown'
 import type { FileListing } from './types'
 
@@ -37,7 +40,7 @@ const numbers = /\b\d+(?:\.\d+)?\b/
 
 function highlight(source: string, path: string) {
   if (!/\.(?:py|[cm]?[tj]sx?|json|ya?ml|toml|sh|rs|c|cpp|go|java|jl)$/i.test(path)) return source
-  if (source.split('\n').some(line => line.length > 4000)) return source
+  if (source.length > 256 * 1024 || source.split('\n').some(line => line.length > 4000)) return source
   const comment = /\.(py|ya?ml|toml|sh|jl)$/i.test(path) ? /#.*/ : /\/\/.*/
   const tokens = new RegExp([comment, strings, words, numbers].map(item => item.source).join('|'), 'g')
   const parts = []
@@ -59,6 +62,7 @@ function TextDocument(props: DocumentProps) {
   const [source, setSource] = useState<string>()
   const [error, setError] = useState('')
   const { line } = props
+  const format = resultFormat(path)
   const [raw, setRaw] = useState(line !== undefined)
   const target = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -67,38 +71,51 @@ function TextDocument(props: DocumentProps) {
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    api.file(experimentId, path, listing.commit, signal).then(file => {
+    const request = format ? api.file(experimentId, path, listing.commit, signal, true)
+      : api.file(experimentId, path, listing.commit, signal)
+    request.then(file => {
       if (signal.aborted) return
       if (file.commit !== listing.commit || file.path !== path) setError('Unexpected file revision.')
       else setSource(file.content)
     }).catch(err => { if (!signal.aborted) setError(toApiError(err).message) })
     return () => controller.abort()
-  }, [experimentId, listing, path])
+  }, [experimentId, listing, path, format])
 
   const markdown = isMarkdownPath(path)
+  const result = useMemo(() => format && source ? parseResult(source, format) : undefined, [format, source])
+  const resolveImage = useMemo(() => figureResolver({ experimentId, listing, path }), [experimentId, listing, path])
   const content = useMemo(() => {
     if (source === undefined) return null
     if (markdown && !raw) {
-      const html = renderMarkdown(source, figureResolver({ experimentId, listing, path }))
+      const html = renderMarkdown(source, resolveImage)
       return <article className="markdown-preview reader-prose" dangerouslySetInnerHTML={{ __html: html }} />
     }
-    const rows = source.split('\n')
-    const lines = rows.map((_, i) => i + 1).join('\n')
+    if (result && result.kind !== 'error' && !raw) return null
+    // Count lines without allocating an array of every line in a large file.
+    let count = 1
+    let start = line === 1 ? 0 : -1
+    for (let at = source.indexOf('\n'); at !== -1; at = source.indexOf('\n', at + 1)) {
+      count++
+      if (count === line) start = at + 1
+    }
+    const lines = count <= 100_000 ? Array.from({ length: count }, (_, i) => i + 1).join('\n') : ''
     if (line !== undefined) {
-      const start = rows.slice(0, line - 1).reduce((n, row) => n + row.length + 1, 0)
-      if (start >= source.length) return <p role="alert">Line {line} is outside this file.</p>
-      const row = rows[line - 1]
+      if (start < 0 || start >= source.length) return <p role="alert">Line {line} is outside this file.</p>
+      const end = source.indexOf('\n', start)
+      const row = source.slice(start, end < 0 ? source.length : end)
       return <pre className="reader-code"><span aria-hidden="true">{lines}</span>
         <code>{highlight(source.slice(0, start), path)}<mark ref={target}>{row}</mark>{highlight(
           source.slice(start + row.length), path)}</code></pre>
     }
     return <pre className="reader-code"><span aria-hidden="true">{lines}</span>
       <code>{highlight(source, path)}</code></pre>
-  }, [source, raw, markdown, experimentId, listing, path, line])
+  }, [source, raw, markdown, resolveImage, path, line, result])
 
   if (error) return <p className="reader-message error" role="alert">{error}</p>
   if (source === undefined) return <p className="reader-message" role="status">Loading file…</p>
   if (!source && !line) return <p className="reader-message">This file is empty.</p>
+  if (format && result) return <ResultViewer format={format} result={result} raw={raw} setRaw={setRaw}
+    resolveImage={resolveImage} sourceView={content} />
   return <>
     {markdown && <div className="reader-mode">
       <button onClick={() => setRaw(!raw)}>{raw ? 'Rendered' : 'Source'}</button>
@@ -107,42 +124,9 @@ function TextDocument(props: DocumentProps) {
   </>
 }
 
-function ImageDocument({ path, listing, experimentId }: DocumentProps) {
-  const [zoom, setZoom] = useState(1)
-  const [failed, setFailed] = useState(false)
-  const [width, setWidth] = useState(0)
-  const area = useRef<HTMLDivElement>(null)
-  const drag = useRef<{ x: number; y: number }>()
-  function resize(next: number) {
-    const view = area.current!
-    if (zoom === 1) setWidth(view.querySelector('img')!.clientWidth)
-    const ratio = next / zoom
-    const left = next === 1 ? 0 : (view.scrollLeft + view.clientWidth / 2) * ratio - view.clientWidth / 2
-    const top = next === 1 ? 0 : (view.scrollTop + view.clientHeight / 2) * ratio - view.clientHeight / 2
-    setZoom(next)
-    requestAnimationFrame(() => view.scrollTo(left, top))
-  }
-  if (failed) return <p className="reader-message error" role="alert">Unable to load this image at the selected commit.</p>
-  return <div className="reader-image">
-    <div ref={area} className="reader-canvas" onPointerDown={event => {
-      const view = event.currentTarget
-      view.setPointerCapture(event.pointerId)
-      drag.current = { x: view.scrollLeft + event.clientX, y: view.scrollTop + event.clientY }
-    }} onPointerMove={event => {
-      if (drag.current) event.currentTarget.scrollTo(drag.current.x - event.clientX, drag.current.y - event.clientY)
-    }} onLostPointerCapture={() => { drag.current = undefined }}>
-      <img src={api.rawFileUrl(experimentId, path, listing.commit)} alt={path} draggable={false}
-        onError={() => setFailed(true)} onLoad={event => setWidth(event.currentTarget.clientWidth || event.currentTarget.naturalWidth)}
-        style={zoom === 1 ? {} : { width: width * zoom, maxWidth: 'none', maxHeight: 'none' }} />
-    </div>
-    <div className="reader-zoom">
-      <button disabled={!width || zoom <= 1} aria-label="Zoom out" onClick={() => resize(zoom / 2)}>−</button>
-      <button onClick={() => resize(1)}>Fit</button>
-      <button disabled={!width || zoom >= 8} aria-label="Zoom in" onClick={() => resize(zoom * 2)}>+</button>
-    </div>
-  </div>
-}
-
 export const ReaderContent = memo(function ReaderContent(props: DocumentProps) {
-  return isImagePath(props.path) ? <ImageDocument {...props} /> : <TextDocument {...props} />
+  const { experimentId, path, listing } = props
+  return isImagePath(path)
+    ? <ImageCanvas src={api.rawFileUrl(experimentId, path, listing.commit)} alt={path} />
+    : <TextDocument {...props} />
 })

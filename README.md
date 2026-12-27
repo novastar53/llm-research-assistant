@@ -91,8 +91,34 @@ expand a preview, including a file opened from a copilot citation.
 
 The reader uses the exact commit shown in its header for every tab. Graph
 polling pauses while reading and resumes after returning. The graph remains
-mounted, preserving selection, filters, folds and viewport. File size and
-type limits are unchanged.
+mounted, preserving selection, filters, folds and viewport.
+
+### Inspect results
+
+Click a committed result file in the experiment’s file tree. The full reader
+chooses the view from its extension. **Source** always shows the original
+text. Links to a specific line open in source mode at the pinned commit.
+
+| File | Reader controls |
+| --- | --- |
+| CSV or TSV | Click a column heading to sort ascending, descending, then restore the original order. **Filter rows** searches across pages. Uncheck **First row is header** for headerless files. |
+| JSON | Expand objects and arrays in **Tree**. Flat arrays of records also open as a sortable **Table**. |
+| Jupyter v4 notebook (`.ipynb`) | Read Markdown, math, code, saved text and errors. Use **Hide code** to focus on outputs. Click **Zoom plot** for an embedded PNG or JPEG, drag to pan and use **Fit** to reset. |
+| PNG, JPEG, GIF or WebP | Zoom and pan directly in the reader. |
+
+Notebook previews never start a kernel or execute cells. The reader uses
+saved raster or plain text alternatives for rich outputs. HTML, scripts,
+SVG and live widgets stay disabled. Markdown figures must be committed
+relative raster files from the same revision. Use **Source** to inspect
+unsupported output formats.
+
+The full reader accepts structured result files up to 4 MiB. Sidebar text
+previews, ordinary text files and repository search retain the 256 KiB limit.
+Open larger results by clicking the filename directly. Malformed data or
+data beyond the rendering limits falls back to source within the file limit.
+Delimited tables support up to 100,000 rows, 256 columns and 500,000 fields.
+Large JSON collections expand in batches. Sorting and filtering affect
+only the displayed table.
 
 ## Search experiments and files
 
@@ -646,7 +672,7 @@ Unknown or repeated aliases return 404.
 | `GET /api/graph` | full `ExperimentGraph` (nodes, manifests, edges) |
 | `GET /api/experiments/{id}` | one experiment at its current head |
 | `GET /api/experiments/{id}/files?commit=...` | `{commit, files}` at the pinned revision |
-| `GET /api/experiments/{id}/file?path=...&commit=...` | exact text content (`TextFile`) |
+| `GET /api/experiments/{id}/file?path=...&commit=...` | exact text content (`TextFile`), with optional `reader=true` for larger structured results |
 | `GET /api/experiments/{id}/file/raw?path=...&commit=...` | inline raster image bytes (PNG/JPEG/GIF/WebP only; SVG never served) |
 | `GET /api/chat/status` | copilot configuration status (`enabled`, `model`, `base_url`, `destination`; never credentials) |
 | `POST /api/chat` | bounded read-only tool-calling turn returning `{answer, sources, dropped_sources, tool_calls, steps, incomplete, warnings, usage}` |
@@ -656,9 +682,10 @@ Errors share one envelope: `{"error": {"code", "message"}}` with statuses
 no-store`. There are no mutation endpoints; the repository allowlist is fixed at
 server startup and the server binds to loopback by default.
 
-File inspection reads committed blobs only: previews are strict UTF-8 text up
-to 256 KiB (never truncated), listings cap at 10,000 entries, symlinks and
-submodules are listed but never followed, and uncommitted work is invisible.
+File inspection reads committed blobs only. Text must be strict UTF-8 and is
+never truncated. The default limit is 256 KiB. The full reader and file-link
+validation allow 4 MiB for CSV, TSV, JSON and IPYNB. Listings cap at 10,000
+entries. Symlinks and submodules are listed but never followed.
 
 ## Development
 
@@ -711,8 +738,8 @@ on authorized workers.
 - The split/merge ref transaction protects cooperating local writers, not
   arbitrary concurrent destructive Git operations, and it is not a
   distributed transaction. Complete local histories are assumed.
-- The explorer previews committed text only. Plots, binaries, LFS/DVC
-  content and uncommitted results stay in your IDE/agent workflow.
+- The Explorer reads committed Git blobs. It does not fetch LFS/DVC payloads
+  or display uncommitted results. Notebook output is a saved snapshot.
 - The library reports invalid repository state; it never repairs or mutates
   your research data to "fix" it.
 - The copilot is non-streaming in Phase 1 and only as reliable as the selected
