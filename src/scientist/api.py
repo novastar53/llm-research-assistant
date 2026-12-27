@@ -37,6 +37,7 @@ from .chat import (
 )
 from .chat_provider import ChatProvider
 from .errors import InvalidArgumentError, ScientistError, UnsupportedContentError
+from .literature import literature
 from .models import HEX_PATTERN, ID_PATTERN, Experiment, ExperimentGraph, FileListing, TextFile
 from .repository import ResearchRepository
 from .search import search
@@ -206,6 +207,7 @@ def create_app(
     inspection = threading.Lock()
     run_caches = {repo.path: monitor.RunCache() for repo in repositories.values()}
     searching = threading.Lock()
+    scanning = threading.Lock()
 
     # One active selection per single-user server. Assign the request order
     # before parsing so an older, slower request cannot overwrite a newer one.
@@ -217,7 +219,8 @@ def create_app(
         nonlocal order
         sharing = request.url.path.rstrip("/") == "/api/selection"
         monitoring = bool(re.fullmatch(r"/api/(?:experiments/[^/]+/)?runs/?", request.url.path))
-        if sharing or monitoring or request.url.path.rstrip("/") == "/api/search":
+        local_scan = request.url.path.rstrip("/") in {"/api/search", "/api/literature"}
+        if sharing or monitoring or local_scan:
             origin = request.headers.get("origin")
             if (
                 request.url.hostname not in hosts
@@ -412,6 +415,34 @@ def create_app(
         # A graph selection can exceed practical URL limits. IDs only narrow
         # the visible experiments and are never used as Git arguments.
         return perform_search(request, body.query, 100, set(body.experiments))
+
+    @app.get("/api/literature")
+    def get_literature(request: Request) -> JSONResponse:
+        if not scanning.acquire(blocking=False):
+            return JSONResponse(_error_body("busy", "Literature scan busy. Retry soon."), 429)
+        try:
+            alias = request.state.alias if configured else None
+            return JSONResponse(literature(request.state.research_repo, alias))
+        finally:
+            scanning.release()
+
+    @app.get("/api/experiments/{experiment_id}/file/pdf")
+    def download_pdf(request: Request, experiment_id: str, path: str, commit: str) -> Response:
+        if not path.lower().endswith(".pdf"):
+            raise UnsupportedContentError("Expected a committed PDF")
+        repo: ResearchRepository = request.state.research_repo
+        data = repo.read_binary(experiment_id, path, commit=commit)
+        if not data.startswith(b"%PDF-"):
+            raise UnsupportedContentError("Expected a PDF file")
+        return Response(
+            content=data,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": 'attachment; filename="paper.pdf"',
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox; default-src 'none'",
+            },
+        )
 
     @app.get("/api/graph")
     def get_graph(request: Request) -> ExplorerGraph:

@@ -8,6 +8,7 @@ import type {
   ExperimentCommit,
   FileListing,
   Graph,
+  LiteratureReport,
   RepositoryRun,
   RunHistory,
   SearchResults,
@@ -85,6 +86,11 @@ function monitorUrl(path: string, recheck: string[] = []) {
 }
 
 export const api = {
+  literature: (signal: AbortSignal): Promise<LiteratureReport> => getJson('/api/literature', signal),
+  pdfUrl: (id: string, commit: string, path: string) =>
+    scoped(withQuery(`/api/experiments/${encodeURIComponent(id)}/file/pdf`, [
+      revisionQuery(commit), `path=${encodeURIComponent(path)}`,
+    ])),
   searchFiles: (query: string, experiments: string[], signal: AbortSignal): Promise<SearchResults> =>
     postJson('/api/search', { query, experiments }, signal),
   dashboard: (signal: AbortSignal, recheck?: string[]): Promise<RunHistory<RepositoryRun>> =>
