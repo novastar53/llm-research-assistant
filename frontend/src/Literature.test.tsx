@@ -135,3 +135,41 @@ it('handles failure, partial scans and cancellation', async () => {
   await click('Close')
   expect(signal.aborted).toBe(true)
 })
+
+it('lists only committed artifacts on demand with exact, escaped reader links', async () => {
+  vi.mocked(api.files).mockResolvedValueOnce({ commit: pin, files: [
+    { path: 'experiment.md', kind: 'file', size: 1 },
+    { path: 'blog.md', kind: 'file', size: 1 },
+    { path: 'results/a & b.csv', kind: 'file', size: 1 },
+    { path: 'results/paper.pdf', kind: 'file', size: 1 },
+    { path: 'results/link', kind: 'symlink', size: 1 },
+    { path: 'src/run.py', kind: 'file', size: 1 },
+  ] })
+  await click('Literature')
+  expect(api.files).not.toHaveBeenCalled()
+  await click('▸ Journal, blog and results')
+  expect(api.files).toHaveBeenCalledTimes(1)
+  expect(api.files).toHaveBeenCalledWith('alpha', pin, expect.any(AbortSignal))
+  const links = [...div.querySelectorAll<HTMLAnchorElement>('.lit-artifacts a')]
+  expect(links.map(link => link.textContent)).toEqual([
+    'blog.md', 'experiment.md', 'results/a & b.csv', 'Download results/paper.pdf',
+  ])
+  expect(links[2].getAttribute('href')).toBe('/experiments/alpha?commit=' + pin + '&file=results%2Fa%20%26%20b.csv')
+  expect(links[3].hasAttribute('download')).toBe(true)
+  expect(new URL(links[3].href).searchParams.get('commit')).toBe(pin)
+})
+
+it('rejects mismatched artifact listings and cancels pending requests when leaving a paper', async () => {
+  vi.mocked(api.files).mockResolvedValueOnce({ commit: 'b'.repeat(40),
+    files: [{ path: 'blog.md', kind: 'file', size: 1 }] })
+  await click('Literature')
+  await click('▸ Journal, blog and results')
+  expect(div.querySelector('.lit-detail [role="alert"]')?.textContent).toContain('revision unavailable')
+  expect(div.querySelector('.lit-artifacts')).toBeNull()
+  await click('▾ Journal, blog and results')
+  vi.mocked(api.files).mockReturnValueOnce(new Promise(() => {}))
+  await click('▸ Journal, blog and results')
+  const signal = vi.mocked(api.files).mock.calls.at(-1)![2]!
+  await search('another')
+  expect(signal.aborted).toBe(true)
+})

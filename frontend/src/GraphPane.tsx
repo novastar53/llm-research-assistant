@@ -9,11 +9,15 @@ import { branchIndex, loadBranches } from './branches'
 import { StatusLabel } from './Filters'
 import type { Status } from './Filters'
 import { layoutGraph } from './layout'
+import { matchPapers, paperLayout } from './literatureGraph'
+import type { GraphMode } from './literatureGraph'
+import { citationEdges, CitationPath, PaperCard, PaperControls } from './PaperGraph'
+import type { PaperNode, PaperView } from './PaperGraph'
 import type { RunIndicator } from './RunDashboard'
 import type { Graph } from './types'
 
 export type ExperimentFlowNode = Node<
-  { runs?: RunIndicator; status: Status; title: string; expId: string; commit: string; match?: boolean; dimmed?: boolean; hidden?: number; revealed?: boolean; toggle?: () => void },
+  { combined?: boolean; runs?: RunIndicator; status: Status; title: string; expId: string; commit: string; match?: boolean; dimmed?: boolean; hidden?: number; revealed?: boolean; toggle?: () => void },
   'experiment'
 >
 
@@ -34,6 +38,7 @@ function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
       }
     >
       <Handle type="target" position={Position.Left} />
+      {data.combined && <Handle type="target" id="paper" position={Position.Top} />}
       <div className="exp-node__title">{data.title}</div>
       <div className="exp-node__id">{data.expId}</div>
       <StatusLabel status={data.status} />
@@ -60,9 +65,12 @@ function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
   )
 }
 
-const nodeTypes = { experiment: ExperimentNode }
+type FlowNode = ExperimentFlowNode | PaperNode
+const nodeTypes = { experiment: ExperimentNode, paper: PaperCard }
+const edgeTypes = { citation: CitationPath }
 
 interface GraphPaneProps {
+  papers: PaperView
   runIndicators?: ReadonlyMap<string, RunIndicator>
   graph: Graph
   selectedId: string | null
@@ -74,16 +82,31 @@ interface GraphPaneProps {
   onSelect: (id: string, toggle: boolean) => void
 }
 
-export function GraphPane({ runIndicators, graph, selectedId, included, theme, searchMatches, hasSearch, onSelect, onTraverse }: GraphPaneProps) {
+export function GraphPane({ papers, runIndicators, graph, selectedId, included, theme, searchMatches, hasSearch, onSelect, onTraverse }: GraphPaneProps) {
   const [menu, setMenu] = useState<MenuPosition | null>(null)
   const [viewport] = useState(restoreViewport)
+  const experimentView = useRef(viewport)
   const storageKey = 'explorer:branches:' + (route.alias ? route.alias + ':' : '') + (graph.github_url ?? graph.repository ?? 'local')
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => loadBranches(storageKey))
   const index = useMemo(() => branchIndex(graph), [graph])
   const effective = useMemo(() => index.reveal(collapsed, searchMatches), [index, collapsed, searchMatches])
   const view = useMemo(() => index.project(effective), [index, effective])
-  const flow = useRef<ReactFlowInstance<ExperimentFlowNode> | null>(null)
+  const { mode, focus, scan: { report } } = papers
+  const literature = mode === 'literature'
+  const combined = mode === 'combined'
+  const [page, setPage] = useState(0)
+  const matches = useMemo(() => report && mode !== 'experiments'
+    ? matchPapers(graph, report) : undefined, [graph, report, mode])
+  const visible = literature ? graph : view.graph
+  const layout = useMemo(() => mode !== 'experiments'
+    ? paperLayout(visible, matches?.sources ?? [], mode, focus, page) : undefined,
+  [visible, matches, mode, focus, page])
+  const flow = useRef<ReactFlowInstance<FlowNode> | null>(null)
   const [fit, setFit] = useState<string[] | null>(null)
+  useEffect(() => setPage(0), [focus, report])
+  useEffect(() => {
+    if (mode !== 'experiments' && report) setFit([])
+  }, [mode, focus, page, report])
   const followed = useRef(false)
   useEffect(() => {
     if (followed.current || !route.experiment || selectedId !== route.experiment) return
@@ -114,7 +137,7 @@ export function GraphPane({ runIndicators, graph, selectedId, included, theme, s
       setFit(null)
     })
     return () => cancelAnimationFrame(frame)
-  }, [fit, view])
+  }, [fit, view, layout])
 
   function changeBranches(next: ReadonlySet<string>, targets: string[] = []) {
     setCollapsed(next)
@@ -126,8 +149,8 @@ export function GraphPane({ runIndicators, graph, selectedId, included, theme, s
   const arrowColor = theme === 'dark' ? '#94a3b8' : '#374151'
   const dotColor = theme === 'dark' ? '#39404e' : '#c9cdd4'
   const nodes = useMemo<ExperimentFlowNode[]>(() => {
-    const positioned = layoutGraph(view.graph)
-    const byId = new Map(view.graph.nodes.map(node => [node.manifest.id, node]))
+    const positioned = layout?.experiments ?? layoutGraph(view.graph)
+    const byId = new Map(visible.nodes.map(node => [node.manifest.id, node]))
     return positioned.map((position) => {
       const node = byId.get(position.id)
       return {
@@ -145,13 +168,14 @@ export function GraphPane({ runIndicators, graph, selectedId, included, theme, s
           ? { zIndex: 10 }
           : undefined,
         data: {
+          combined,
           title: node?.manifest.title ?? position.id,
           expId: position.id,
           runs: runIndicators?.get(position.id),
           status: node?.manifest.status ?? 'unspecified',
           revealed: collapsed.has(position.id) && !effective.has(position.id),
           hidden: view.counts.get(position.id),
-          toggle: index.children.has(position.id) ? () => {
+          toggle: !literature && index.children.has(position.id) ? () => {
             const next = new Set(collapsed)
             if (!next.delete(position.id)) next.add(position.id)
             changeBranches(next)
@@ -165,11 +189,19 @@ export function GraphPane({ runIndicators, graph, selectedId, included, theme, s
         ariaLabel: position.id === selectedId ? position.id + " (inspecting)" : position.id,
       }
     })
-  }, [view, index, collapsed, effective, runIndicators, selectedId, included, searchMatches, hasSearch, highlighting])
+  }, [view, visible, layout, literature, combined, index, collapsed, effective, runIndicators, selectedId, included, searchMatches, hasSearch, highlighting])
+
+  const displayed = useMemo<FlowNode[]>(() => layout ? [
+    ...nodes,
+    ...layout.papers.map(({ id, paper, count, lane, position }): PaperNode => ({
+      id, type: 'paper', position, width: 214, height: 128, selectable: false, focusable: false,
+      data: { paper, count, lane, open: papers.open },
+    })),
+  ] : nodes, [nodes, layout, papers.open])
 
   const edges = useMemo<FlowEdge[]>(
     () =>
-      view.graph.edges.map((edge) => {
+      literature ? [] : view.graph.edges.map((edge) => {
         const internal = included.has(edge.source) && included.has(edge.target)
         const match = searchMatches.has(edge.source) || searchMatches.has(edge.target)
         return {
@@ -186,43 +218,58 @@ export function GraphPane({ runIndicators, graph, selectedId, included, theme, s
           },
         }
       }),
-    [view, arrowColor, hasSearch, searchMatches, included, highlighting, theme],
+    [view, literature, arrowColor, hasSearch, searchMatches, included, highlighting, theme],
   )
+
+  const displayedEdges = useMemo(() => layout
+    ? [...edges, ...citationEdges(layout.links, combined)] : edges, [layout, edges, combined])
 
   return (
     <div className="graph-pane">
       <div className="graph-actions">
-        <button className="traversal-trigger" aria-haspopup="dialog"
-          onClick={event => {
-            const rect = event.currentTarget.getBoundingClientRect()
-            setMenu({ anchor: selectedId, x: rect.left, y: rect.bottom + 4 })
-          }}>
-          Select ▾
-        </button>
-        <button disabled={!index.children.size}
-          onClick={() => changeBranches(new Set(index.children.keys()))}>Collapse all</button>
-        <button disabled={!collapsed.size} onClick={() => changeBranches(new Set())}>Expand all</button>
-        <button disabled={!included.size}
-          onClick={() => changeBranches(index.reveal(collapsed, included), [...included])}>
-          Fit selected
-        </button>
-        <span className="muted">{view.graph.nodes.length} / {graph.nodes.length} visible</span>
-        {effective.size !== collapsed.size && <span>Showing matches in collapsed branches</span>}
+        <select aria-label="Graph view" className="graph-mode" value={mode}
+          onChange={event => papers.change(event.target.value as GraphMode)}>
+          <option value="experiments">Experiments</option>
+          <option value="literature">Literature</option>
+          <option value="combined">Combined</option>
+        </select>
+        {!literature && <>
+          <button className="traversal-trigger" aria-haspopup="dialog"
+            onClick={event => {
+              const rect = event.currentTarget.getBoundingClientRect()
+              setMenu({ anchor: selectedId, x: rect.left, y: rect.bottom + 4 })
+            }}>
+            Select ▾
+          </button>
+          <button disabled={!index.children.size}
+            onClick={() => changeBranches(new Set(index.children.keys()))}>Collapse all</button>
+          <button disabled={!collapsed.size} onClick={() => changeBranches(new Set())}>Expand all</button>
+          <button disabled={!included.size}
+            onClick={() => changeBranches(index.reveal(collapsed, included), [...included])}>
+            Fit selected
+          </button>
+          {effective.size !== collapsed.size && <span>Showing matches in collapsed branches</span>}
+        </>}
+        <span className="muted">{nodes.length} / {graph.nodes.length} visible</span>
       </div>
+      {layout && <PaperControls view={papers} matches={matches} layout={layout} setPage={setPage} />}
       {menu && <TraversalMenu {...menu} graph={graph} included={included}
         apply={onTraverse} close={() => setMenu(null)} />}
       <div className="graph-canvas">
-        <ReactFlow
+        <ReactFlow<FlowNode> key={mode}
+          edgeTypes={edgeTypes}
           onInit={instance => { flow.current = instance }}
-          nodes={nodes}
-          edges={edges}
+          nodes={displayed}
+          edges={displayedEdges}
           nodeTypes={nodeTypes}
           colorMode={theme}
           nodesDraggable={false}
           nodesConnectable={false}
-          fitView={!viewport}
-          defaultViewport={viewport}
+          fitView={!!layout || !experimentView.current}
+          defaultViewport={layout ? undefined : experimentView.current}
           onMoveEnd={(_, view) => {
+            if (layout) return
+            experimentView.current = view
             if (!route.alias) return
             try {
               sessionStorage.setItem(sessionKey + ':viewport', JSON.stringify(view))
@@ -232,18 +279,21 @@ export function GraphPane({ runIndicators, graph, selectedId, included, theme, s
           maxZoom={2}
           onNodeContextMenu={(event, node) => {
             event.preventDefault()
+            if (node.type === 'paper' || literature) return
             setMenu({ anchor: node.id, x: event.clientX, y: event.clientY })
           }}
-          onNodeClick={(event, node) => onSelect(node.id, event.metaKey || event.ctrlKey)}
+          onNodeClick={(event, node) => {
+            if (node.type !== 'paper') onSelect(node.id, event.metaKey || event.ctrlKey)
+          }}
         >
           <Background gap={24} color={dotColor} />
           <Controls showInteractive={false} />
-          <MiniMap<ExperimentFlowNode> pannable zoomable ariaLabel="Experiment minimap"
+          <MiniMap<FlowNode> pannable zoomable ariaLabel="Experiment minimap"
             onClick={(_, point) => {
               const instance = flow.current
               if (instance) void instance.setCenter(point.x, point.y, { zoom: instance.getZoom(), duration: 180 })
             }}
-            nodeColor={node => node.selected ? 'var(--accent)' : node.data.match ? '#f5b942' : 'var(--muted)'}
+            nodeColor={node => node.type === 'paper' ? 'var(--paper)' : node.selected ? 'var(--accent)' : node.data.match ? '#f5b942' : 'var(--muted)'}
             bgColor="var(--panel)" maskColor="color-mix(in srgb, var(--bg) 65%, transparent)"
             maskStrokeColor="var(--accent)" maskStrokeWidth={2} nodeBorderRadius={8} />
         </ReactFlow>
