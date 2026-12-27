@@ -194,7 +194,7 @@ to expose through this explorer.
 ```toml
 [repositories]
 interpretability = "~/dev/interp-experiments"
-compression = "~/dev/llm-lossless-compression-experiments"
+compression = "~/dev/llm-information-theory-experiments"
 ```
 
 Run `scientist serve` and select a repository in the header. The first entry
