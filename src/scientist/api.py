@@ -41,6 +41,7 @@ from .literature import literature
 from .models import HEX_PATTERN, ID_PATTERN, Experiment, ExperimentGraph, FileListing, TextFile
 from .repository import ResearchRepository
 from .search import search
+from .timeline import TimelineQuery, timeline
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +209,7 @@ def create_app(
     run_caches = {repo.path: monitor.RunCache() for repo in repositories.values()}
     searching = threading.Lock()
     scanning = threading.Lock()
+    history_lock = threading.Lock()
 
     # One active selection per single-user server. Assign the request order
     # before parsing so an older, slower request cannot overwrite a newer one.
@@ -219,7 +221,11 @@ def create_app(
         nonlocal order
         sharing = request.url.path.rstrip("/") == "/api/selection"
         monitoring = bool(re.fullmatch(r"/api/(?:experiments/[^/]+/)?runs/?", request.url.path))
-        local_scan = request.url.path.rstrip("/") in {"/api/search", "/api/literature"}
+        local_scan = request.url.path.rstrip("/") in {
+            "/api/search",
+            "/api/literature",
+            "/api/timeline",
+        }
         if sharing or monitoring or local_scan:
             origin = request.headers.get("origin")
             if (
@@ -415,6 +421,15 @@ def create_app(
         # A graph selection can exceed practical URL limits. IDs only narrow
         # the visible experiments and are never used as Git arguments.
         return perform_search(request, body.query, 100, set(body.experiments))
+
+    @app.post("/api/timeline")
+    def get_timeline(request: Request, body: TimelineQuery) -> JSONResponse:
+        if not history_lock.acquire(blocking=False):
+            return JSONResponse(_error_body("busy", "Timeline busy. Retry soon."), 429)
+        try:
+            return JSONResponse(timeline(request.state.research_repo, body))
+        finally:
+            history_lock.release()
 
     @app.get("/api/literature")
     def get_literature(request: Request) -> JSONResponse:

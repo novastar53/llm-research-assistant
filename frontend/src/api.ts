@@ -13,6 +13,8 @@ import type {
   RunHistory,
   SearchResults,
   TextFile,
+  TimelinePage,
+  TimelineQuery,
 } from './types'
 
 export class ApiClientError extends Error {
@@ -86,6 +88,8 @@ function monitorUrl(path: string, recheck: string[] = []) {
 }
 
 export const api = {
+  timeline: (query: TimelineQuery, signal: AbortSignal) =>
+    postJson<TimelinePage>('/api/timeline', query, signal),
   literature: (signal: AbortSignal): Promise<LiteratureReport> => getJson('/api/literature', signal),
   pdfUrl: (id: string, commit: string, path: string) =>
     scoped(withQuery(`/api/experiments/${encodeURIComponent(id)}/file/pdf`, [
