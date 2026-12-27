@@ -246,3 +246,33 @@ Relationship: reproduces
     partial = scan(repo)
     assert partial["incomplete"]
     assert len(partial["papers"]) == 1
+
+
+def test_known_alias_does_not_absorb_a_multi_paper_entry(repo):
+    cite(repo, "one", PAPER)
+    cite(
+        repo,
+        "two",
+        "## R1. Mixed\narXiv:1509.06461 and arXiv:1901.00001\nRelationship: replicates",
+    )
+    groups = {paper["id"]: paper["references"] for paper in scan(repo)["papers"]}
+    assert [r["experiment_id"] for r in groups["arxiv:1509.06461"]] == ["one"]
+    assert groups["entry:two:1"][0]["status"] == "review"
+
+
+def test_edited_pdf_only_reference_checks_pinned_blob_after_rename(repo):
+    original = "## R1. Paper\n[PDF](papers/original.pdf)\nRelationship: replicates"
+    cite(repo, "base", original)
+    (repo / "papers").mkdir()
+    advance_branch(repo, "experiments/base", "papers/original.pdf", "%PDF-1.7\noriginal")
+    add_experiment(repo, "child", parents=[parent_ref(repo, "base")], base="experiments/base")
+    run_git(repo, "mv", "papers/original.pdf", "papers/renamed.pdf")
+    advance_branch(
+        repo, "experiments/child", "references.md", original.replace("original", "renamed")
+    )
+    advance_branch(repo, "experiments/base", "papers/original.pdf", "%PDF-1.7\nchanged")
+    refs = {row["experiment_id"]: row for row in all_rows(scan(repo))}
+    assert refs["base"]["status"] == "explicit"
+    assert refs["child"]["status"] == "review"
+    assert refs["child"]["roles"] == []
+    assert "Same relationship as a pinned parent" in refs["child"]["issues"]

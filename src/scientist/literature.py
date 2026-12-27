@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, lru_cache
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -171,23 +171,7 @@ def _title(block: Block, ids: dict[str, set[str]]) -> str:
     return (title or next(iter(ids), "Untitled reference"))[:300]
 
 
-def _occurrence(
-    block: Block,
-    files: dict[str, str],
-    inherited: set[str],
-    parent_roles: set[tuple[str, str]],
-    duplicate: bool,
-) -> dict[str, Any]:
-    text = "\n".join(block.lines)
-    ids = block.identifiers()
-    issues: list[str] = []
-    roles = _roles(block, issues)
-    if len(ids) > 1 and not block.structured:
-        issues.append("Unclear identifier pairing")
-    if duplicate:
-        issues.append("Repeated reference label")
-    if any(n > 1 for n in Counter(key.split(":")[0] for key in ids).values()):
-        issues.append("Multiple paper identifiers")
+def _linked_pdfs(block: Block, files: dict[str, str], issues: list[str]) -> list[str]:
     pdfs = []
     for line in block.lines:
         for match in _LINK.finditer(line):
@@ -206,13 +190,35 @@ def _occurrence(
                     issues.append("Missing or unsupported PDF")
     if len(set(pdfs)) > 1:
         issues.append("Multiple PDF targets")
-    if not ids and len(set(pdfs)) == 1:
-        ids["pdf:" + files[pdfs[0]]] = set()
+    return sorted(set(pdfs))
+
+
+def _occurrence(
+    block: Block,
+    files: dict[str, str],
+    inherited: set[str],
+    parent_roles: set[tuple[str, str]],
+    duplicate: bool,
+) -> dict[str, Any]:
+    text = "\n".join(block.lines)
+    ids = block.identifiers()
+    issues: list[str] = []
+    roles = _roles(block, issues)
+    if len(ids) > 1 and not block.structured:
+        issues.append("Unclear identifier pairing")
+    if duplicate:
+        issues.append("Repeated reference label")
+    if any(n > 1 for n in Counter(key.split(":")[0] for key in ids).values()):
+        issues.append("Multiple paper identifiers")
+    pdfs = _linked_pdfs(block, files, issues)
+    pdf_ids = {"pdf:" + files[path] for path in pdfs}
+    if not ids and len(pdf_ids) == 1:
+        ids[next(iter(pdf_ids))] = set()
     if not ids:
         issues.append("No unique identifier")
     if " ".join(text.split()) in inherited:
         issues.append("Unchanged entry from a pinned parent")
-    elif any((key, role) in parent_roles for key in ids for role in roles):
+    elif any((key, role) in parent_roles for key in ids.keys() | pdf_ids for role in roles):
         issues.append("Same relationship as a pinned parent")
     return {
         "title": _title(block, ids),
@@ -220,7 +226,7 @@ def _occurrence(
         "line": block.line,
         "identifiers": list(ids),
         "links": sorted({link for links in ids.values() for link in links}),
-        "pdfs": sorted(set(pdfs)),
+        "pdfs": pdfs,
         "excerpt": " ".join(text.split())[:500],
         "issues": sorted(set(issues)),
         "roles": roles,
@@ -240,18 +246,26 @@ def _group(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             a, b = ids
             pairs[a].add(b)
             pairs[b].add(a)
+    aliases = {}
+    for identifier, matches in pairs.items():
+        if len(matches) == 1:
+            other = next(iter(matches))
+            if pairs[other] == {identifier}:
+                aliases[identifier] = min(identifier, other)
+
     groups: dict[str, dict[str, Any]] = {}
     for row in rows:
         ids = row["identifiers"]
         key = f"entry:{row['experiment_id']}:{row['line']}"
         if len(ids) == 1:
-            key = ids[0]
-        if ids and "Unclear identifier pairing" not in row["issues"] and pairs.get(ids[0]):
-            matches = pairs[ids[0]]
-            if len(matches) == 1 and len(pairs[next(iter(matches))]) == 1 and len(ids) <= 2:
-                key = min(ids[0], next(iter(matches)))
-            elif len(ids) > 1:
-                row["issues"].append("Conflicting identifier pairing")
+            key = aliases.get(ids[0], ids[0])
+        elif len(ids) == 2 and "Unclear identifier pairing" not in row["issues"]:
+            first, second = ids
+            if second in pairs.get(first, set()):
+                if first in aliases:
+                    key = aliases[first]
+                else:
+                    row["issues"].append("Conflicting identifier pairing")
         group = groups.setdefault(key, {"id": key, "title": row["title"], "references": []})
         if group["title"].startswith(("arxiv:", "doi:")):
             group["title"] = row["title"]
@@ -302,6 +316,17 @@ def literature(repo: ResearchRepository, alias: str | None = None) -> dict[str, 
             return [], "Binary or oversized bibliography line"
         return _blocks(text), ""
 
+    @lru_cache(maxsize=8)
+    def inventory(commit: str) -> dict[str, str] | None:
+        try:
+            return {
+                f.path: oid
+                for f, oid in repo._tree_entries(commit)
+                if f.kind == FileKind.FILE and _local(f.path) == f.path
+            }
+        except (ListingLimitError, UnsupportedPathError):
+            return None
+
     for node in graph.nodes:
         if len(rows) >= MAX_ENTRIES:
             incomplete = True
@@ -313,13 +338,8 @@ def literature(repo: ResearchRepository, alias: str | None = None) -> dict[str, 
         if problem:
             problems.append({**source, "reason": problem})
             incomplete |= problem != "Missing references.md"
-        try:
-            files = {
-                f.path: oid
-                for f, oid in repo._tree_entries(commit)
-                if f.kind == FileKind.FILE and _local(f.path) == f.path
-            }
-        except (ListingLimitError, UnsupportedPathError):
+        files = inventory(commit)
+        if files is None:
             problems.append({**source, "reason": "File inventory unavailable"})
             incomplete = True
             files = {}
@@ -334,10 +354,20 @@ def literature(repo: ResearchRepository, alias: str | None = None) -> dict[str, 
                 text = " ".join(block.lines)
                 inherited.add(" ".join(text.split()))
                 roles = _roles(block, [])
-                if roles:
-                    parent_roles.update(
-                        (key, role) for key in block.identifiers() for role in roles
-                    )
+                if not roles:
+                    continue
+                keys = set(block.identifiers())
+                # Compare by blob even when the child renamed a paper or edited the citation.
+                if ".pdf" in text.lower():
+                    parent_files = inventory(parent.commit)
+                    if parent_files is None:
+                        uncertain = incomplete = True
+                    else:
+                        keys.update(
+                            "pdf:" + parent_files[path]
+                            for path in _linked_pdfs(block, parent_files, [])
+                        )
+                parent_roles.update((key, role) for key in keys for role in roles)
         counts = Counter(b.label for b in blocks if b.label)
         linked = set()
         for block in blocks:
@@ -346,7 +376,7 @@ def literature(repo: ResearchRepository, alias: str | None = None) -> dict[str, 
                 break
             row = _occurrence(block, files, inherited, parent_roles, counts[block.label] > 1)
             if uncertain and row["roles"]:
-                row["issues"].append("Pinned parent bibliography unavailable")
+                row["issues"].append("Pinned parent bibliography or file inventory unavailable")
             linked.update(row["pdfs"])
             rows.append(
                 {
