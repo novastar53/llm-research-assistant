@@ -174,3 +174,24 @@ it('never executes or inserts active notebook content, even with trusted metadat
   expect(div.querySelector('.cell-outputs')?.textContent).toContain('safe fallback')
   expect(div.querySelector('.cell-outputs')?.textContent).toContain('Unsupported output')
 })
+
+it('orders large IDs and close measurements without rounding them to the same value', async () => {
+  await read('measurements.json', '[' +
+    '{"id":9007199254740993,"v":1.0000000000000002},' +
+    '{"id":9007199254740992,"v":1.0000000000000001},' +
+    '{"id":9007199254740994,"v":1.00000000000000001}]')
+  await click('thead th:nth-child(2) button')
+  expect(first()).toBe('9007199254740992')
+  await click('thead th:nth-child(3) button')
+  expect(first()).toBe('9007199254740994')
+})
+
+it('sorts signed exponents, equivalent decimals and zeros stably with blanks last', async () => {
+  await read('metrics.csv', 'run,loss\na,1e-400\nb,-0.00\nc,-1e-400\nd,\ne,-.125\nf,-12.50e-2\ng,2e400\nh,35.')
+  const order = () => [...div.querySelectorAll('tbody tr td:first-of-type')].map(cell => cell.textContent).join('')
+  const sort = 'thead th:nth-child(3) button'
+  await click(sort)
+  expect(order()).toBe('efcbahgd')
+  await click(sort)
+  expect(order()).toBe('ghabcefd')
+})

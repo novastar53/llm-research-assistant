@@ -3,7 +3,31 @@ import type { Grid } from './results'
 
 type Sort = { column: number; direction: 'ascending' | 'descending' }
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
-const numeric = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+const numeric = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/
+
+// Compare the sign, decimal point position and significant digits separately.
+// Converting the full value to Number loses large IDs and very small differences.
+type Decimal = { sign: number; position: number; digits: string }
+
+function decimal(text: string): Decimal | undefined {
+  const match = numeric.exec(text)
+  if (!match) return
+  const fraction = match[3] ?? match[4] ?? ''
+  const digits = ((match[2] ?? '') + fraction).replace(/^0+/, '')
+  if (!digits) return { sign: 0, position: 0, digits: '' }
+  const exponent = Number(match[5] ?? 0)
+  const position = exponent + (digits.length - fraction.length)
+  if (!Number.isSafeInteger(exponent) || !Number.isSafeInteger(position)) return
+  let end = digits.length
+  while (digits[end - 1] === '0') end--
+  return { sign: match[1] === '-' ? -1 : 1, position, digits: digits.slice(0, end) }
+}
+
+function compareDecimal(a: Decimal, b: Decimal) {
+  if (a.sign !== b.sign) return a.sign - b.sign
+  const magnitude = a.position - b.position || (a.digits === b.digits ? 0 : a.digits < b.digits ? -1 : 1)
+  return a.sign * magnitude
+}
 
 export function ResultTable({ grid, delimited }: { grid: Grid; delimited: boolean }) {
   const [filter, setFilter] = useState('')
@@ -19,15 +43,14 @@ export function ResultTable({ grid, delimited }: { grid: Grid; delimited: boolea
       !needle || rows[i].some(cell => cell.toLocaleLowerCase().includes(needle)))
     if (!sort) return ids
     const { column, direction } = sort
-    const numbers = rows.every(row => {
-      const text = row[column].trim()
-      return !text || (numeric.test(text) && Number.isFinite(Number(text)))
-    })
+    const values = rows.map(row => row[column].trim())
+    const decimals = values.map(decimal)
+    const numbers = values.every((text, i) => !text || decimals[i] !== undefined)
     return ids.sort((i, j) => {
-      const a = rows[i][column].trim()
-      const b = rows[j][column].trim()
+      const a = values[i]
+      const b = values[j]
       if (!a || !b) return Number(!a) - Number(!b)
-      const order = numbers ? Number(a) - Number(b) : collator.compare(a, b)
+      const order = numbers ? compareDecimal(decimals[i]!, decimals[j]!) : collator.compare(a, b)
       return direction === 'ascending' ? order : -order
     })
   }, [rows, filter, sort])
