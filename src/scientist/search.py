@@ -79,7 +79,12 @@ def _texts(repo: ResearchRepository, batch: list[tuple[str, str, int]]):
 
 
 def search(
-    repo: ResearchRepository, query: str, *, alias: str | None = None, limit: int = 100
+    repo: ResearchRepository,
+    query: str,
+    *,
+    alias: str | None = None,
+    limit: int = 100,
+    experiment_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     phrase, pattern, status = parse_query(query)
     if not 1 <= limit <= 500:
@@ -90,6 +95,9 @@ def search(
     scanned = total = used = 0
     incomplete = False
     for node in repo.get_graph().nodes:
+        # Apply graph filters before charging the scan budget or capping hits.
+        if experiment_ids is not None and node.manifest.id not in experiment_ids:
+            continue
         if status and (node.manifest.status or "unspecified") != status:
             continue
         before = total

@@ -55,6 +55,12 @@ class Selection(BaseModel):
     experiments: list[SelectedExperiment] = Field(max_length=10000)
 
 
+class ScopedSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(min_length=1, max_length=512)
+    experiments: list[str] = Field(max_length=10000)
+
+
 class ExplorerGraph(ExperimentGraph):
     monitor_runs: bool = False
     repository: str
@@ -384,15 +390,27 @@ def create_app(
             **body.model_dump(),
         }
 
-    @app.get("/api/search")
-    def search_files(request: Request, q: str, limit: int = 100) -> JSONResponse:
+    def perform_search(
+        request: Request, q: str, limit: int, ids: set[str] | None = None
+    ) -> JSONResponse:
         if not searching.acquire(blocking=False):
             return JSONResponse(_error_body("busy", "Search busy. Retry soon."), 429)
         try:
             alias = request.state.alias if configured else None
-            return JSONResponse(search(request.state.research_repo, q, limit=limit, alias=alias))
+            repo = request.state.research_repo
+            return JSONResponse(search(repo, q, limit=limit, alias=alias, experiment_ids=ids))
         finally:
             searching.release()
+
+    @app.get("/api/search")
+    def search_files(request: Request, q: str, limit: int = 100) -> JSONResponse:
+        return perform_search(request, q, limit)
+
+    @app.post("/api/search")
+    def scoped_search(request: Request, body: ScopedSearch) -> JSONResponse:
+        # A graph selection can exceed practical URL limits. IDs only narrow
+        # the visible experiments and are never used as Git arguments.
+        return perform_search(request, body.query, 100, set(body.experiments))
 
     @app.get("/api/graph")
     def get_graph(request: Request) -> ExplorerGraph:

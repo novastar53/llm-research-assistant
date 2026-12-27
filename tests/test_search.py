@@ -110,3 +110,28 @@ class SearchTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             self.assertEqual(main([*link, "4"]), 1)
             self.assertEqual(main([*prefix, "link", "alpha", "--line", "1"]), 1)
+
+    def test_scoped_post_filters_before_hit_and_scan_limits(self):
+        # Fill the first experiment with enough matches to crowd out beta.
+        self.git("restore", ".")
+        self.git("checkout", "-q", "experiments/alpha")
+        (self.root / self.file).write_text("Narrative state\n" * 120)
+        self.git("commit", "-qam", "many matches")
+        url = "/api/search?repo=lab"
+        body = {"query": "file:*.md narrative state", "experiments": ["beta"]}
+        with TestClient(create_app({"lab": self.root})) as client:
+            self.assertEqual(client.get(url, params={"q": body["query"]}).json()["total"], 122)
+            with patch("scientist.search.MAX_FILES", 1):
+                response = client.post(url, json=body)
+            self.assertEqual(response.status_code, 200)
+            data = response.json()
+            self.assertEqual(data["experiments"], ["beta"])
+            self.assertEqual(data["total"], 2)
+            self.assertFalse(data["incomplete"])
+            self.assertTrue(data["hits"][0]["url"].startswith("/repos/lab/experiments/beta?"))
+            empty = {**body, "experiments": []}
+            self.assertEqual(client.post(url, json=empty).json()["total"], 0)
+            self.assertEqual(client.post("/api/search?repo=nope", json=body).status_code, 404)
+            headers = {"origin": "https://other.test"}
+            self.assertEqual(client.post(url, json=body, headers=headers).status_code, 403)
+            self.assertEqual(client.post(url, content="text").status_code, 415)

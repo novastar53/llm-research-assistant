@@ -2,14 +2,15 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 
 import { api, isAbortError, toApiError } from './api'
 import { ChatPanel } from './ChatPanel'
-import { defaults, matchesFor, Progress } from './Filters'
-import { FileSearch, loadTarget } from './FileSearch'
+import { defaults, Progress } from './Filters'
+import { ExplorerSearch, loadTarget } from './FileSearch'
 import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
 import { ContextBar } from './ContextBar'
 import { Reader, type ReaderSession } from './Reader'
 import { Inspector } from './Inspector'
 import { useLive } from './live'
+import { useExplorerSearch } from './search'
 import { reducer } from './state'
 import { experimentLink, parseFileTarget, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
 
@@ -20,18 +21,6 @@ type Theme = 'dark' | 'light'
 
 export default function App() {
   const [reader, setReader] = useState<(ReaderSession & { requestId?: number }) | null>(null)
-  const [finding, setFinding] = useState(false)
-  const [fileMatches, setFileMatches] = useState<string[] | null>(null)
-  useEffect(() => {
-    function shortcut(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        setFinding(true)
-      }
-    }
-    window.addEventListener('keydown', shortcut)
-    return () => window.removeEventListener('keydown', shortcut)
-  }, [])
   const [saved] = useState(restoreSession)
   const [state, dispatch] = useReducer(reducer, saved.state)
   const [repositories, setRepositories] = useState<string[]>([])
@@ -143,7 +132,6 @@ export default function App() {
   const { live, setLive, offline, syncError } = useLive(state, onRefresh, refreshing || reader !== null)
   const selected = state.graph?.nodes.find((node) => node.manifest.id === state.selectedId)
   const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
-  const normalizedSearch = search.trim().toLocaleLowerCase()
   const [filters, setFilters] = useState(saved.filters)
   const pin = state.revision.kind === 'pinned' ? state.revision.commit : selected?.commit
   const link = selected && pin ? experimentLink(selected.manifest.id, pin) : ''
@@ -162,12 +150,8 @@ export default function App() {
     }
   }, [link, linkError, reader])
 
-  const active = fileMatches !== null || Boolean(normalizedSearch) || Object.values(filters).some(Boolean)
-  const searchMatches = useMemo(() => {
-    if (!state.graph || !active) return new Set<string>()
-    const matches = matchesFor(state.graph, filters, normalizedSearch)
-    return fileMatches ? new Set(fileMatches.filter(id => matches.has(id))) : matches
-  }, [state.graph, active, filters, normalizedSearch, fileMatches])
+  const results = useExplorerSearch(state.graph, filters, search)
+  const { active, matches: searchMatches } = results
 
   return (
     <div className="app">
@@ -186,13 +170,19 @@ export default function App() {
           )}
         </h1>
         <div className="app__header-actions">
-          <label className="search-box">
-            <span className="search-box__label">Search experiments</span>
-            <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search experiments…" aria-label="Search experiments" />
-          </label>
-          <button aria-keyshortcuts="Meta+k Control+k" onClick={() => setFinding(true)}
-            title="Search committed experiment files (⌘K / Ctrl+K)">Search files</button>
-          {fileMatches && <button onClick={() => setFileMatches(null)}>Clear file matches ×</button>}
+          <ExplorerSearch reading={reader !== null}
+            query={search} change={setSearch} results={results}
+            onGraph={() => setReader(null)}
+            onExperiment={id => { setReader(null); dispatch({ type: 'select', id }) }}
+            onRead={file => {
+              dispatch({ type: 'select_pinned', id: file.experimentId, commit: file.listing.commit })
+              // Even the same hit must reopen its source after tab or Markdown mode changes.
+              setReader(previous => ({
+                ...file,
+                requestId: (previous?.requestId ?? 0) + 1,
+                repository: route.alias || state.graph?.repository || 'Repository',
+              }))
+            }} />
           <label title="Check local experiment branches every five seconds">
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
@@ -219,7 +209,7 @@ export default function App() {
       {state.graph && state.graph.nodes.length > 0 && (
         <Progress graph={state.graph} filters={filters} change={setFilters}
           active={active} count={searchMatches.size}
-          reset={() => { setFilters(defaults); setSearch(''); setFileMatches(null) }} />
+          reset={() => { setFilters(defaults); setSearch('') }} />
       )}
       {state.graph && (
         <ContextBar graph={state.graph} selection={state.selection}
@@ -335,18 +325,6 @@ export default function App() {
       )}
       {reader && <Reader key={reader.requestId}
         session={reader} onClose={() => setReader(null)} />}
-      <FileSearch open={finding} onClose={() => setFinding(false)} onMatches={setFileMatches}
-        onGraph={() => { setFinding(false); setReader(null) }}
-        onRead={file => {
-          dispatch({ type: 'select_pinned', id: file.experimentId, commit: file.listing.commit })
-          setFinding(false)
-          // Even the same hit must reopen its source after tab or Markdown mode changes.
-          setReader(previous => ({
-            ...file,
-            requestId: (previous?.requestId ?? 0) + 1,
-            repository: route.alias || state.graph?.repository || 'Repository',
-          }))
-        }} />
     </div>
   )
 }
