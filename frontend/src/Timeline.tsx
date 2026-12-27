@@ -95,7 +95,7 @@ function Feed({ graph, onInspect, query }: Pick<Props, 'graph' | 'onInspect'> & 
                   aria-label={'Inspect ' + id + ' at ' + commit} onClick={() => onInspect(id, commit)}>
                   {commit.slice(0, 10)}
                 </button>
-                {node?.commit === commit && <small>HEAD</small>}
+                {entry.is_tip && <small>Tip at scan</small>}
                 {!node && <small>Experiment unavailable</small>}
               </div>
               <p>{subject || '(no commit subject)'}</p>

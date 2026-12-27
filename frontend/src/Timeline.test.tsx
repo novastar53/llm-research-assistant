@@ -21,7 +21,7 @@ const graph = {
 }
 const page: TimelinePage = {
   next_cursor: 'next', incomplete: false, events: [{
-    experiment_id: 'base', commit: pin, committed_at: '2026-07-20T23:55:00+00:00',
+    experiment_id: 'base', commit: pin, is_tip: false, committed_at: '2026-07-20T23:55:00+00:00',
     subject: '<script>ignored</script>', activities: ['results', 'journal'], omitted: 1,
     changes: [
       { path: 'results/a & b.csv', status: 'A', readable: true },
@@ -142,4 +142,16 @@ it('keeps sparse pages navigable, handles stale cursors and cancels abandoned lo
   const closeSignal = vi.mocked(api.timeline).mock.calls.at(-1)![1]
   await click('Close')
   expect(closeSignal.aborted).toBe(true)
+})
+
+it('marks the tip captured by the timeline even when the graph is behind', async () => {
+  const newer = 'd'.repeat(40)
+  vi.mocked(api.timeline).mockResolvedValueOnce({ ...page, events: [
+    { ...page.events[0], commit: newer, is_tip: true },
+    { ...page.events[0], commit: head, is_tip: false },
+  ] })
+  await click('Timeline')
+  const rows = host.querySelectorAll('.timeline-identity')
+  expect(rows[1].querySelector('small')).toBeNull()
+  expect(rows[0].querySelector('small')?.textContent).toBe('Tip at scan')
 })

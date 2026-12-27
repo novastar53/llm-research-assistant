@@ -248,6 +248,7 @@ export interface TimelineQuery {
 export interface TimelineEvent {
   experiment_id: string
   commit: string
+  is_tip: boolean
   committed_at: string
   subject: string
   activities: Activity[]

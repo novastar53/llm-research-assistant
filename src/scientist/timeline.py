@@ -292,6 +292,7 @@ def timeline(repo: ResearchRepository, query: TimelineQuery) -> dict[str, Any]:
                 {
                     "experiment_id": owner,
                     "commit": row.oid,
+                    "is_tip": row.oid == tips[owner],
                     "committed_at": row.instant.isoformat(),
                     "subject": subject,
                     "activities": sorted(activities),

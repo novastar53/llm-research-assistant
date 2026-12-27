@@ -118,7 +118,10 @@ def test_utc_dates_inclusive_and_skewed_clocks(repo, monkeypatch):
     monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-03-31T01:00:00Z")
     second = advance_branch(repo, "experiments/one", "references.md", "paper")
     day = date(2026, 4, 1)
-    assert [e["commit"] for e in events(repo)] == [first, second]
+    # The branch tip has an earlier timestamp than its parent.
+    rows = events(repo)
+    assert [(e["commit"], e["is_tip"]) for e in rows] == [(first, False), (second, True)]
+    assert not events(repo, start=day, end=day)[0]["is_tip"]
     assert [e["commit"] for e in events(repo, start=day, end=day)] == [first]
     assert [e["commit"] for e in events(repo, activity="references")] == [second]
 
