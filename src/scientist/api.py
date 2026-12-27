@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import monitor
-from .audit import audit
+from .audit import DEFAULT_INACTIVE_DAYS, audit
 from .chat import (
     ChatCancelledError,
     ChatConfig,
@@ -337,7 +337,9 @@ def create_app(
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        code = {403: "forbidden", 415: "unsupported_content"}.get(exc.status_code, "not_found")
+        code = {403: "forbidden", 415: "unsupported_content", 429: "busy"}.get(
+            exc.status_code, "not_found"
+        )
         return JSONResponse(
             _error_body(code, str(exc.detail)),
             status_code=exc.status_code,
@@ -435,12 +437,35 @@ def create_app(
             history_lock.release()
 
     @app.get("/api/audit")
-    def get_audit(request: Request) -> JSONResponse:
+    def get_audit(
+        request: Request, inactive_days: int = DEFAULT_INACTIVE_DAYS, include_runs: bool = False
+    ) -> JSONResponse:
+        if include_runs and not monitor_runs:
+            return JSONResponse(_error_body("disabled", "Run monitoring is disabled"), 404)
+        if include_runs and request.headers.get("x-scientist-monitor") != "1":
+            return JSONResponse(_error_body("forbidden", "Explicit monitoring required"), 403)
         if not auditing.acquire(blocking=False):
             return JSONResponse(_error_body("busy", "Health audit busy. Retry soon."), 429)
         try:
             alias = request.state.alias if configured else None
-            return JSONResponse(audit(request.state.research_repo, alias))
+            repo = request.state.research_repo
+
+            def read_runs():
+                if not inspection.acquire(blocking=False):
+                    raise StarletteHTTPException(429, "Another run check is in progress")
+                try:
+                    return run_caches[repo.path].read(repo.path, None, [])
+                finally:
+                    inspection.release()
+
+            return JSONResponse(
+                audit(
+                    repo,
+                    alias,
+                    inactive_days=inactive_days,
+                    read_runs=read_runs if include_runs else None,
+                )
+            )
         finally:
             auditing.release()
 

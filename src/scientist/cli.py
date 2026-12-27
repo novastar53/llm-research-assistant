@@ -21,8 +21,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import runner
-from .audit import audit
+from . import monitor, runner
+from .audit import DEFAULT_INACTIVE_DAYS, audit
 from .chat import DEFAULT_ENDPOINT, ChatConfig, ChatProfile
 from .errors import InvalidArgumentError, ScientistError
 from .literature import literature
@@ -65,7 +65,18 @@ def build_parser() -> argparse.ArgumentParser:
     find.add_argument("query", help="literal phrase with optional file: glob and status: filter")
     find.add_argument("--limit", type=int, default=100)
     find.add_argument("--base-url", default="http://127.0.0.1:8000")
-    sub.add_parser("audit", help="check committed documents, result files and local links")
+    health = sub.add_parser("audit", help="check committed documents, results and provenance")
+    health.add_argument(
+        "--inactive-days",
+        type=int,
+        default=DEFAULT_INACTIVE_DAYS,
+        help="flag in-progress experiments idle for this many days (default 30)",
+    )
+    health.add_argument(
+        "--include-runs",
+        action="store_true",
+        help="inspect a bounded rex batch (may contact registered SSH workers)",
+    )
     library = sub.add_parser("literature", help="discover references across experiment tips")
     library.add_argument("view", nargs="?", choices=("list", "audit"), default="list")
     sub.add_parser("graph", help="print the experiment graph as JSON")
@@ -510,7 +521,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 hit["url"] = base + hit["url"]
             print(json.dumps(result, indent=2, ensure_ascii=False))
         elif args.command == "audit":
-            print(json.dumps(audit(repo, alias), indent=2, ensure_ascii=False))
+
+            def read_runs():
+                return monitor.RunCache().read(repo.path, None, [])
+
+            report = audit(
+                repo,
+                alias,
+                inactive_days=args.inactive_days,
+                read_runs=read_runs if args.include_runs else None,
+            )
+            print(json.dumps(report, indent=2, ensure_ascii=False))
         elif args.command == "literature":
             report = literature(repo, alias)
             if args.view == "audit":

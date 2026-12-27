@@ -21,6 +21,7 @@ const graph = {
 }
 const url = '/experiments/base?commit=' + pin + '&file=experiment.md&line=7'
 const report: HealthReport = {
+  inactive_days: 30, run_check: { status: 'off' },
   counts: { experiments: 2, scanned: 2, affected: 2, errors: 1, warnings: 1, info: 0 },
   revisions: { base: pin, trial: head }, incomplete: false,
   findings: [{
@@ -137,4 +138,67 @@ it('bounds the list and expands without requesting another scan', async () => {
   await click('Show more (1 left)')
   expect(host.querySelectorAll('.health li')).toHaveLength(51)
   expect(api.audit).toHaveBeenCalledTimes(1)
+})
+
+async function setDays(value: string) {
+  await act(async () => {
+    const field = host.querySelector<HTMLInputElement>('.health-scan input')!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+it('applies the inactivity threshold on rescan and never enables rex implicitly', async () => {
+  await click('Health')
+  expect(api.audit).toHaveBeenCalledWith(expect.any(AbortSignal), 30, false)
+  expect(host.querySelector('.health-scan')?.textContent).not.toContain('Scan with rex')
+  await setDays('0')
+  expect(host.querySelector<HTMLButtonElement>('.health-scan button')?.disabled).toBe(true)
+  await setDays('14')
+  expect(api.audit).toHaveBeenCalledTimes(1)
+  expect(host.querySelector('.health-summary')?.textContent).toContain('threshold 30 days')
+  vi.mocked(api.audit).mockResolvedValueOnce({ ...report, inactive_days: 14 })
+  await click('Rescan')
+  expect(api.audit).toHaveBeenLastCalledWith(expect.any(AbortSignal), 14, false)
+  expect(host.querySelector('.health-summary')?.textContent).toContain('threshold 14 days')
+})
+
+it('checks rex only on explicit request and shows incomplete run coverage and source pin', async () => {
+  vi.mocked(api.graph).mockResolvedValue({ ...graph, monitor_runs: true })
+  await click('Refresh')
+  await click('Health')
+  expect(api.audit).toHaveBeenCalledWith(expect.any(AbortSignal), 30, false)
+  vi.mocked(api.audit).mockResolvedValueOnce({
+    ...report, incomplete: true, run_check: { status: 'partial', pending: 7, checked: 1, overflow: 0, unverified: 2 },
+    findings: [{ ...report.findings[0], code: 'unlinked_run', run_id: 'cpu-1', evidence_commit: pin }],
+  })
+  await click('Scan with rex')
+  expect(api.audit).toHaveBeenLastCalledWith(expect.any(AbortSignal), 30, true)
+  expect(host.querySelector('.health')?.textContent).toContain('7 pending')
+  expect(host.querySelector('.health')?.textContent).toContain('2 unverified')
+  await change(1, 'unlinked_run')
+  expect(api.audit).toHaveBeenCalledTimes(2)
+  await click('Run source ' + pin.slice(0, 10))
+  expect(api.files).toHaveBeenCalledWith('trial', pin, expect.any(AbortSignal))
+})
+
+it('opens both parent revisions with the parent ID and the document at the scanned tip', async () => {
+  vi.mocked(api.audit).mockResolvedValue({
+    ...report, findings: [
+      { ...report.findings[0], code: 'parent_advanced', parent_id: 'base', parent_pin: pin, evidence_commit: head },
+      { ...report.findings[0], code: 'blog_behind', path: 'blog.md', evidence_commit: pin,
+        url: '/experiments/trial?commit=' + head + '&file=blog.md' },
+    ],
+  })
+  await click('Health')
+  expect(host.querySelector('.health-evidence a')?.textContent?.trim()).toBe('Open blog.md')
+  expect(host.querySelector('.health-evidence a')?.getAttribute('href')).toContain('commit=' + head)
+  await click('Pinned parent ' + pin.slice(0, 10))
+  expect(api.files).toHaveBeenCalledWith('base', pin, expect.any(AbortSignal))
+  await click('Health')
+  await click('Newer parent ' + head.slice(0, 10))
+  expect(api.files).toHaveBeenCalledWith('base', head, expect.any(AbortSignal))
+  await click('Health')
+  await click('Results commit ' + pin.slice(0, 10))
+  expect(api.files).toHaveBeenCalledWith('trial', pin, expect.any(AbortSignal))
 })
