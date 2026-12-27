@@ -90,3 +90,6 @@
   .reader-tree { position: absolute; inset: 0 auto 0 0; z-index: 1; width: min(86vw, 320px); }
   .reader-prose.markdown-preview { padding-top: 3em; }
 }
+.reader-code mark { background: #ffe093; color: #28210f; box-shadow: 0 0 0 2px #ffe093; }
+.reader-code mark:empty::before { content: ' '; }
+.reader-bar input { min-width: 0; }

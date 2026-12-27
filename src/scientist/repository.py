@@ -231,8 +231,12 @@ class ResearchRepository:
         raise :class:`ListingLimitError` rather than pretending to be complete.
         """
         resolved = self.resolve_revision(experiment_id, commit=commit)
+        return [file for file, _ in self._tree_entries(resolved)]
+
+    def _tree_entries(self, resolved: str) -> list[tuple[FileEntry, str]]:
+        """Pair each entry with its blob ID for batched reads of captured trees."""
         out = self._git.run_checked("ls-tree", "-r", "-z", "-l", resolved)
-        entries: list[FileEntry] = []
+        entries: list[tuple[FileEntry, str]] = []
         for raw_entry in out.split(b"\x00"):
             if not raw_entry:
                 continue
@@ -250,12 +254,13 @@ class ResearchRepository:
                     f"repository contains a non-UTF-8 path ({raw_path!r}) that cannot "
                     "be listed; rename it with ordinary Git"
                 ) from exc
-            entries.append(FileEntry(path=path, size=size, kind=self._file_kind(mode, kind, path)))
+            file = FileEntry(path=path, size=size, kind=self._file_kind(mode, kind, path))
+            entries.append((file, parts[2].decode("ascii")))
             if len(entries) > MAX_LISTING_ENTRIES:
                 raise ListingLimitError(
                     f"file listing exceeds the limit of {MAX_LISTING_ENTRIES} entries"
                 )
-        entries.sort(key=lambda entry: entry.path)
+        entries.sort(key=lambda entry: entry[0].path)
         return entries
 
     def read_text(self, experiment_id: str, path: str, *, commit: str | None = None) -> TextFile:

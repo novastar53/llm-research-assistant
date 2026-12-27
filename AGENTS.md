@@ -34,12 +34,18 @@ the external coding agent for research, code changes, and experiment runs.
 3. Run `scientist --repo @compression graph` (substitute the chosen alias).
    Follow manifest parents at their pinned commits. Inspect committed results,
    experiment.md, blog.md and references.md with `git -C PATH show SHA:FILE`.
+   To locate evidence across current tips, use
+   `scientist --repo @compression search 'file:experiment.md "working memory"'`.
+   Check `incomplete` and compare `total` to the number of returned hits.
+   Verify each excerpt in the full file at its returned commit. For historical
+   selections and parent pins, read those exact revisions directly.
    Read the target instructions below before changing anything.
 4. Keep the same explicit alias for create, extend, split, merge, run and runs.
    Use the resolved path for Git worktrees. Follow the existing run approval
    and dry-run workflow. Recheck the graph after changes.
 5. Include clickable evidence links from
-   `scientist --repo @compression link ID --revision FULL_SHA`. Set
+   `scientist --repo @compression link ID --revision FULL_SHA`. Append
+   `--file PATH` and optionally `--line N` for a specific source. Set
    `--base-url` to the actual Explorer address if different. For a standalone
    server use the same explicit path for serve and link. Start the shared
    Explorer with `scientist serve` when requested. Browser chat is optional.

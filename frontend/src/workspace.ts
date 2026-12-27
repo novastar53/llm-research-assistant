@@ -66,3 +66,24 @@ export function restoreViewport() {
   } catch { /* Storage is optional. */ }
   return undefined
 }
+
+export function fileLink(id: string, commit: string, path: string, line?: number) {
+  return experimentLink(id, commit) + '&file=' + encodeURIComponent(path) +
+    (line === undefined ? '' : '&line=' + line)
+}
+
+export function parseFileTarget(url: URL) {
+  const paths = url.searchParams.getAll('file')
+  const lines = url.searchParams.getAll('line')
+  if (!paths.length && !lines.length) return null
+  const { experiment, commit } = parseRoute(url)
+  if (!experiment || !commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commit)) {
+    throw new Error('File links require an experiment and full commit ID.')
+  }
+  if (paths.length !== 1 || !paths[0] || lines.length > 1 ||
+    (lines.length && (!/^[1-9]\d*$/.test(lines[0]) || !Number.isSafeInteger(Number(lines[0]))))) {
+    throw new Error('Expected one file and an optional positive line number.')
+  }
+  return { experiment_id: experiment, commit: commit.toLowerCase(), path: paths[0],
+    line: lines.length ? Number(lines[0]) : undefined }
+}

@@ -170,3 +170,21 @@ export interface ChatResponse {
   usage: ChatUsage | null
   model?: string | null
 }
+
+export interface SearchHit {
+  experiment_id: string
+  commit: string
+  path: string
+  line: number
+  before: string
+  match: string
+  after: string
+  url: string
+}
+
+export interface SearchResults {
+  hits: SearchHit[]
+  total: number
+  experiments: string[]
+  incomplete: boolean
+}

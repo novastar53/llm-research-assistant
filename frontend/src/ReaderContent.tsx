@@ -7,6 +7,7 @@ interface DocumentProps {
   experimentId: string
   path: string
   listing: FileListing
+  line?: number
 }
 
 export function figureResolver({ experimentId, listing, path }: DocumentProps) {
@@ -57,7 +58,12 @@ function TextDocument(props: DocumentProps) {
   const { experimentId, listing, path } = props
   const [source, setSource] = useState<string>()
   const [error, setError] = useState('')
-  const [raw, setRaw] = useState(false)
+  const { line } = props
+  const [raw, setRaw] = useState(line !== undefined)
+  const target = useRef<HTMLElement>(null)
+  useEffect(() => {
+    target.current?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+  }, [source, line, raw])
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -76,14 +82,23 @@ function TextDocument(props: DocumentProps) {
       const html = renderMarkdown(source, figureResolver({ experimentId, listing, path }))
       return <article className="markdown-preview reader-prose" dangerouslySetInnerHTML={{ __html: html }} />
     }
-    const lines = source.split('\n').map((_, i) => i + 1).join('\n')
+    const rows = source.split('\n')
+    const lines = rows.map((_, i) => i + 1).join('\n')
+    if (line !== undefined) {
+      const start = rows.slice(0, line - 1).reduce((n, row) => n + row.length + 1, 0)
+      if (start >= source.length) return <p role="alert">Line {line} is outside this file.</p>
+      const row = rows[line - 1]
+      return <pre className="reader-code"><span aria-hidden="true">{lines}</span>
+        <code>{highlight(source.slice(0, start), path)}<mark ref={target}>{row}</mark>{highlight(
+          source.slice(start + row.length), path)}</code></pre>
+    }
     return <pre className="reader-code"><span aria-hidden="true">{lines}</span>
       <code>{highlight(source, path)}</code></pre>
-  }, [source, raw, markdown, experimentId, listing, path])
+  }, [source, raw, markdown, experimentId, listing, path, line])
 
   if (error) return <p className="reader-message error" role="alert">{error}</p>
   if (source === undefined) return <p className="reader-message" role="status">Loading file…</p>
-  if (!source) return <p className="reader-message">This file is empty.</p>
+  if (!source && !line) return <p className="reader-message">This file is empty.</p>
   return <>
     {markdown && <div className="reader-mode">
       <button onClick={() => setRaw(!raw)}>{raw ? 'Rendered' : 'Source'}</button>
