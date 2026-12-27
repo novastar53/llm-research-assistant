@@ -8,6 +8,7 @@ import type {
   ExperimentCommit,
   FileListing,
   Graph,
+  HealthReport,
   LiteratureReport,
   RepositoryRun,
   RunHistory,
@@ -88,6 +89,7 @@ function monitorUrl(path: string, recheck: string[] = []) {
 }
 
 export const api = {
+  audit: (signal: AbortSignal) => getJson<HealthReport>('/api/audit', signal),
   timeline: (query: TimelineQuery, signal: AbortSignal) =>
     postJson<TimelinePage>('/api/timeline', query, signal),
   literature: (signal: AbortSignal): Promise<LiteratureReport> => getJson('/api/literature', signal),

@@ -261,3 +261,29 @@ export interface TimelinePage {
   next_cursor: string | null
   incomplete: boolean
 }
+
+export interface AuditFinding {
+  code: string
+  severity: 'error' | 'warning' | 'info'
+  message: string
+  experiment_id: string
+  commit: string
+  path: string | null
+  line: number | null
+  target: string | null
+  url: string | null
+}
+
+export interface HealthReport {
+  counts: {
+    experiments: number
+    scanned: number
+    affected: number
+    errors: number
+    warnings: number
+    info: number
+  }
+  incomplete: boolean
+  revisions: Record<string, string>
+  findings: AuditFinding[]
+}

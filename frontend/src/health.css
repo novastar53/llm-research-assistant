@@ -1,0 +1,57 @@
+.health {
+  width: min(980px, 96vw);
+  height: min(830px, 90dvh);
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.health[open] { display: flex; flex-direction: column; }
+.health::backdrop { background: rgb(0 0 0 / 55%); }
+.health h2, .health p, .health ul { margin: 0; }
+.health h2 { font-size: 1.18rem; margin-bottom: 5px; }
+.health header, .health-controls, .health-controls div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.health header { padding: 20px 20px 12px; }
+.health header div, .health-controls div { margin-right: auto; }
+.health header p, .health-controls, .health-level { font-size: 0.82rem; }
+.health-summary { padding: 0 20px 16px; }
+.health-note { padding: 10px 20px; color: var(--warn-text); background: var(--warn-bg); }
+.health-controls { background: var(--bg); border-block: 1px solid var(--border); padding: 12px 20px; }
+.health-controls select, .health-controls button {
+  background: var(--panel);
+  color: var(--text);
+  padding: 6px 9px;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  max-width: 210px;
+}
+.health-controls [aria-pressed=true] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.health-feed { flex: 1; overflow: auto; min-height: 150px; padding: 0 20px 20px; }
+.health-feed > p { padding: 28px 0; color: var(--muted); text-align: center; }
+.health-feed > button { display: block; margin: 16px auto; }
+.health-feed ul { list-style: none; padding: 0; }
+.health-feed li { display: grid; grid-template-columns: 78px 1fr auto; gap: 12px; align-items: start; padding: 16px 0; }
+.health-feed li + li { border-top: 1px solid var(--border); }
+.health-feed li p { margin: 6px 0; line-height: 1.45; }
+.health-feed a { color: var(--accent); font-size: 0.84rem; }
+.health-level { text-transform: capitalize; font-weight: 600; color: var(--muted); }
+.health-level[data-level=error] { color: var(--danger); }
+.health-level[data-level=warning] { color: var(--warn-text); }
+@media (max-width: 740px) {
+  .health { width: 100vw; height: 100dvh; border-radius: 0; }
+  .health header, .health-controls, .health-summary, .health-note, .health-feed { padding: 10px 12px; }
+  .health-controls select { min-width: 0; flex: 1; }
+  .health-feed li { grid-template-columns: 1fr auto; gap: 4px; }
+  .health-feed li div { grid-row: 2; grid-column: span 2; }
+}

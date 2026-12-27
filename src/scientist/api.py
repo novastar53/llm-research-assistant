@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import monitor
+from .audit import audit
 from .chat import (
     ChatCancelledError,
     ChatConfig,
@@ -209,6 +210,7 @@ def create_app(
     run_caches = {repo.path: monitor.RunCache() for repo in repositories.values()}
     searching = threading.Lock()
     scanning = threading.Lock()
+    auditing = threading.Lock()
     history_lock = threading.Lock()
 
     # One active selection per single-user server. Assign the request order
@@ -224,6 +226,7 @@ def create_app(
         local_scan = request.url.path.rstrip("/") in {
             "/api/search",
             "/api/literature",
+            "/api/audit",
             "/api/timeline",
         }
         if sharing or monitoring or local_scan:
@@ -430,6 +433,16 @@ def create_app(
             return JSONResponse(timeline(request.state.research_repo, body))
         finally:
             history_lock.release()
+
+    @app.get("/api/audit")
+    def get_audit(request: Request) -> JSONResponse:
+        if not auditing.acquire(blocking=False):
+            return JSONResponse(_error_body("busy", "Health audit busy. Retry soon."), 429)
+        try:
+            alias = request.state.alias if configured else None
+            return JSONResponse(audit(request.state.research_repo, alias))
+        finally:
+            auditing.release()
 
     @app.get("/api/literature")
     def get_literature(request: Request) -> JSONResponse:
