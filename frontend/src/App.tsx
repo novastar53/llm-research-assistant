@@ -269,7 +269,7 @@ export default function App() {
                 {copyError === link && <input readOnly aria-label="Experiment link"
                   value={new URL(link, window.location.origin).href} onFocus={e => e.target.select()} />}
                 <Inspector
-                  key={selected.manifest.id + selected.commit}
+                  key={`inspector:${selected.manifest.id}:${selected.commit}`}
                   graph={state.graph}
                   node={selected}
                   revision={state.revision}
@@ -279,7 +279,7 @@ export default function App() {
                   onClose={() => dispatch({ type: 'deselect' })}
                 />
                 <FilePanel
-                  key={selected.manifest.id + pin}
+                  key={`files:${selected.manifest.id}:${pin}`}
                   experimentId={selected.manifest.id}
                   revision={{ kind: 'pinned', commit: pin! }}
                   onRead={(listing, path) => setReader({
