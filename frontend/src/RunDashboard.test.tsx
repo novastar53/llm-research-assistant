@@ -132,3 +132,48 @@ it('suspends hidden checks, retains stale results on error, replaces snapshots a
   await tick()
   expect(api.dashboard).toHaveBeenCalledTimes(4)
 })
+
+it('pages and searches the snapshot locally and only rechecks visible history on demand', async () => {
+  const history = Array.from({ length: 45 }, (_, i) => ({
+    ...base, state: 'completed', run_id: 'job-' + String(i).padStart(2, '0'),
+    host: i === 42 ? 'cluster' : 'gpu', source_commit: i === 42 ? head : old,
+  }))
+  vi.mocked(api.dashboard).mockResolvedValue({
+    runs: history, unverified_count: 0, pending_count: 4, overflow_count: 2,
+  })
+  await act(async () => root.render(<App />))
+  await click('Runs')
+  expect(rows()).toHaveLength(20)
+  expect(div.textContent).toContain('4 repository records awaiting')
+  expect(div.textContent).toContain('2 records exceed')
+  await click('Next')
+  await click('Next')
+  expect(rows()).toHaveLength(5)
+  expect(rows()[0].textContent).toContain('job-40')
+  await click('Previous')
+  expect(rows()[0].textContent).toContain('job-20')
+  const search = (value: string) => act(async () => {
+    const input = div.querySelector<HTMLInputElement>('.run-dashboard input[type=search]')!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await search('ALPHA')
+  expect(rows()[0].textContent).toContain('job-00')
+  for (const query of ['cluster', 'JOB-42', head.slice(0, 10)]) {
+    await search(query)
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].textContent).toContain('job-42')
+  }
+  expect(api.dashboard).toHaveBeenCalledTimes(1)
+  await click('Refresh runs')
+  expect(api.dashboard).toHaveBeenLastCalledWith(expect.any(AbortSignal), ['job-42'])
+  await tick()
+  expect(api.dashboard).toHaveBeenLastCalledWith(expect.any(AbortSignal), [])
+  await click('Clear filters')
+  await click('Next')
+  vi.mocked(api.dashboard).mockResolvedValueOnce({ runs: history.slice(0, 2), unverified_count: 0 })
+  await click('Check next batch')
+  expect(api.dashboard).toHaveBeenLastCalledWith(expect.any(AbortSignal), [])
+  expect(rows()).toHaveLength(2)
+  expect(button('Next')).toBeUndefined()
+})

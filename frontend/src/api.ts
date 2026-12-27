@@ -78,13 +78,19 @@ function withQuery(base: string, params: string[]): string {
   return query ? `${base}?${query}` : base
 }
 
+function monitorUrl(path: string, recheck: string[] = []) {
+  const params = new URLSearchParams()
+  for (const id of recheck) params.append('recheck', id)
+  return params.size ? path + '?' + params.toString() : path
+}
+
 export const api = {
   searchFiles: (query: string, experiments: string[], signal: AbortSignal): Promise<SearchResults> =>
     postJson('/api/search', { query, experiments }, signal),
-  dashboard: (signal: AbortSignal): Promise<RunHistory<RepositoryRun>> =>
-    getJson('/api/runs', signal, { 'X-Scientist-Monitor': '1' }),
-  runs: (id: string, signal: AbortSignal): Promise<RunHistory> =>
-    getJson(`/api/experiments/${encodeURIComponent(id)}/runs`, signal, { 'X-Scientist-Monitor': '1' }),
+  dashboard: (signal: AbortSignal, recheck?: string[]): Promise<RunHistory<RepositoryRun>> =>
+    getJson(monitorUrl('/api/runs', recheck), signal, { 'X-Scientist-Monitor': '1' }),
+  runs: (id: string, signal: AbortSignal, recheck?: string[]): Promise<RunHistory> =>
+    getJson(monitorUrl(`/api/experiments/${encodeURIComponent(id)}/runs`, recheck), signal, { 'X-Scientist-Monitor': '1' }),
   heads: (signal: AbortSignal) => getJson<Record<string, string>>('/api/heads', signal),
   share: (experiments: { id: string; commit: string }[]) =>
     postJson('/api/selection', { experiments }),

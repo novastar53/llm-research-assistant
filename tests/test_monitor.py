@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from scientist import monitor, runner
 from scientist.api import create_app
 from scientist.models import NewExperiment
 from scientist.repository import ResearchRepository
@@ -86,7 +87,7 @@ else:
             self.assertEqual([row["run_id"] for row in body["runs"]], ["ok"])
             self.assertEqual(body["runs"][0]["source_commit"], self.pin)
             self.assertEqual(body["runs"][0]["exit_status"], 12)
-            self.assertEqual(
+            self.assertCountEqual(
                 (self.root / "calls").read_text().splitlines(),
                 [
                     "--version",
@@ -168,3 +169,165 @@ else:
                     "inspect --json -- malformed",
                 ],
             )
+
+    def _controller(self, states):
+        self.now = 100
+        self.calls = []
+        self.targets = {}
+        url = "https://github.com/example/lab.git"
+
+        def query(deadline, executable, action, *args):
+            if action == "list":
+                return [
+                    dict(run_id=k, repository=url, host=self.targets.get(k, "worker"))
+                    for k in states
+                ]
+            self.assertEqual(action, "inspect")
+            key = args[-1]
+            self.calls.append(key)
+            if states[key] == "offline":
+                raise runner.RunnerError("private diagnostic")
+            link = dict(
+                experiment_id="trial",
+                branch="experiments/trial",
+                source_commit=self.pin,
+                repository="github.com/example/lab",
+            )
+            return {
+                "manifest": {
+                    "run_id": key,
+                    "repository": url,
+                    "resolved_commit": self.pin,
+                    "host": self.targets.get(key, "worker"),
+                    "configuration": {"provenance": {"scientist": link}},
+                },
+                "status": {"state": states[key]},
+            }
+
+        self.enterContext(patch.object(monitor, "_query", query))
+        self.enterContext(patch.object(runner, "_executable", return_value="rex"))
+        clock = self.enterContext(patch.object(monitor, "time"))
+        clock.monotonic.side_effect = lambda: self.now
+        return self.enterContext(TestClient(create_app(self.repo, monitor_runs=True)))
+
+    def test_shared_cache_polls_active_and_rechecks_only_requested_history(self):
+        states = dict(done="completed", bad="failed", stop="interrupted", live="running")
+        client = self._controller(states)
+        client.get("/api/runs", headers=self.headers).raise_for_status()
+        self.assertCountEqual(self.calls, states)
+        self.calls.clear()
+        result = client.get(self.url, headers=self.headers).json()
+        self.assertEqual(len(result["runs"]), 4)
+        self.assertNotIn("experiment_id", result["runs"][0])
+        self.assertEqual(self.calls, [])
+        self.now += 30
+        states["live"] = "completed"
+        client.get(self.url, headers=self.headers).raise_for_status()
+        self.assertEqual(self.calls, ["live"])
+        self.now += 300
+        client.get("/api/runs?recheck=done&recheck=other", headers=self.headers).raise_for_status()
+        self.assertEqual(self.calls, ["live", "done"])
+        self.targets["done"] = "new-worker"
+        del states["bad"]
+        data = client.get("/api/runs", headers=self.headers).json()
+        self.assertEqual(self.calls, ["live", "done", "done"])
+        self.assertEqual(len(data["runs"]), 3)
+        self.assertEqual(data["runs"][0]["host"], "new-worker")
+
+    def test_backoff_and_recovery(self):
+        states = {"x": "offline"}
+        client = self._controller(states)
+        for seconds, attempts in [(0, 1), (30, 1), (60, 2), (120, 2), (179, 2)]:
+            self.now = 100 + seconds
+            result = client.get("/api/runs", headers=self.headers).json()
+            self.assertEqual(len(self.calls), attempts)
+            self.assertEqual(result["unverified_count"], 1)
+            self.assertEqual(result["runs"], [])
+        states["x"] = "running"
+        self.now += 1
+        result = client.get("/api/runs", headers=self.headers).json()
+        self.assertEqual(result["runs"][0]["state"], "running")
+        self.assertEqual(result["unverified_count"], 0)
+        self.now += 30
+        states["x"] = "offline"
+        result = client.get("/api/runs", headers=self.headers).json()
+        self.assertEqual(result["runs"], [])
+        self.now += 60
+        states["x"] = "completed"
+        result = client.get("/api/runs", headers=self.headers).json()
+        self.assertEqual(result["runs"][0]["state"], "completed")
+
+    def test_revalidate_cached_pins_when_branch_changes(self):
+        client = self._controller({"x": "completed"})
+        self.assertEqual(len(client.get("/api/runs", headers=self.headers).json()["runs"]), 1)
+        self.git("checkout", "-q", "main")
+        self.git("branch", "-D", "experiments/trial")
+        self.assertEqual(client.get("/api/runs", headers=self.headers).json()["runs"], [])
+        ResearchRepository(self.repo).create_experiment(
+            NewExperiment(id="trial", title="Rewritten"), base="main"
+        )
+        self.assertEqual(client.get("/api/runs", headers=self.headers).json()["runs"], [])
+        self.git("branch", "-f", "experiments/trial", self.pin)
+        self.assertEqual(len(client.get("/api/runs", headers=self.headers).json()["runs"]), 1)
+        self.assertEqual(self.calls, ["x"])
+
+    def test_bounded_discovery_prioritizes_new_registrations_and_reports_capacity(self):
+        states = {str(i): "completed" for i in range(25)}
+        client = self._controller(states)
+        with patch.object(monitor, "MAX_RECORDS", 26):
+            result = client.get("/api/runs", headers=self.headers).json()
+            self.assertEqual(result["pending_count"], 5)
+            self.assertEqual(len(self.calls), 20)
+            states.update(fresh="running", excess="ready")
+            result = client.get(self.url, headers=self.headers).json()
+            self.assertEqual(result["pending_count"], 0)
+            self.assertEqual(result["overflow_count"], 1)
+            self.assertIn("fresh", self.calls)
+            client.get("/api/runs", headers=self.headers).raise_for_status()
+            self.assertEqual(len(self.calls), 26)
+
+    def test_thousand_finished_runs_cost_no_repeat_worker_inspections(self):
+        states = {f"job-{i}": "completed" for i in range(1000)}
+        active = dict(a="running", b="launching", c="preparing")
+        states.update(active)
+        client = self._controller(states)
+        for _ in range(51):
+            result = client.get("/api/runs", headers=self.headers).json()
+        self.assertEqual(result["pending_count"], 0)
+        self.assertEqual(len(result["runs"]), 1003)
+        self.assertCountEqual(self.calls, states)
+        self.calls.clear()
+        self.now += 30
+        result = client.get("/api/runs", headers=self.headers).json()
+        self.assertEqual(len(result["runs"]), 1003)
+        self.assertCountEqual(self.calls, active)
+
+    def test_due_checks_are_bounded_and_overdue_rows_rotate(self):
+        states = {f"job-{i}": "running" for i in range(50)}
+        client = self._controller(states)
+        for _ in range(3):
+            client.get("/api/runs", headers=self.headers).raise_for_status()
+        self.calls.clear()
+        self.now += 30
+        result = client.get("/api/runs", headers=self.headers).json()
+        self.assertEqual(len(self.calls), 40)
+        self.assertEqual(sum(bool(row.get("stale")) for row in result["runs"]), 10)
+        result = client.get("/api/runs", headers=self.headers).json()
+        self.assertCountEqual(self.calls, states)
+        self.assertFalse(any(row.get("stale") for row in result["runs"]))
+
+    def test_same_origin_different_checkout_and_server_do_not_share_cache(self):
+        client = self._controller({"x": "completed"})
+        client.get("/api/runs", headers=self.headers).raise_for_status()
+        other = self.root / "other"
+        self.git("clone", "-q", str(self.repo), str(other))
+        subprocess.run(
+            ["git", "-C", other, "remote", "set-url", "origin", "https://github.com/example/lab"],
+            check=True,
+        )
+        app = create_app({"a": self.repo, "b": other}, monitor_runs=True)
+        with TestClient(app) as fresh:
+            for alias in ("a", "b", "a"):
+                result = fresh.get("/api/runs?repo=" + alias, headers=self.headers).json()
+                self.assertEqual(len(result["runs"]), 1)
+        self.assertEqual(self.calls, ["x", "x", "x"])

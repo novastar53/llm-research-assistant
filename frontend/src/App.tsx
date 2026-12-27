@@ -28,6 +28,8 @@ export default function App() {
   const [showRuns, setShowRuns] = useState(false)
   const monitoring = !!state.graph?.monitor_runs
   const monitor = useRunMonitor(monitoring && showRuns, api.dashboard)
+  const partial = !!(monitor.data?.pending_count || monitor.data?.overflow_count
+    || monitor.data?.unverified_count || monitor.data?.runs.some(run => run.stale))
   const indicators = useMemo(() => monitoring && monitor.data
     ? runIndicators(monitor.data.runs, monitor.checked, !!monitor.error) : undefined,
   [monitoring, monitor.data, monitor.checked, monitor.error])
@@ -198,7 +200,7 @@ export default function App() {
           {monitoring && <button onClick={() => setShowRuns(true)} aria-haspopup="dialog"
             title="Check rex runs across this repository">Runs</button>}
           {monitoring && monitor.checked > 0 && <span className="muted" title="Last dashboard snapshot across all commits">
-            {monitor.error ? 'Stale' : 'Snapshot'} · {new Date(monitor.checked).toLocaleTimeString()}
+            {monitor.error ? 'Stale' : partial ? 'Partial snapshot' : 'Snapshot'} · {new Date(monitor.checked).toLocaleTimeString()}
           </span>}
           {state.stale && <span className="badge badge--stale">stale (refresh failed)</span>}
           <button

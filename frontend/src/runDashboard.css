@@ -82,3 +82,21 @@
   .run-dashboard { width: 100vw; height: 100dvh; border-radius: 0; padding: 12px; }
   .run-dashboard__filters { gap: 8px; }
 }
+.run-dashboard__filters input {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  min-width: 0;
+  width: min(100%, 280px);
+}
+.runs-pages, .runs-discovery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.85rem;
+}
+.runs-pages { justify-content: center; }
+.runs-discovery { color: var(--warn-text); }
