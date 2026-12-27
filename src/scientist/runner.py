@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -287,7 +288,7 @@ def run_experiment(
 
 def list_runs(
     repo: ResearchRepository,
-    experiment_id: str,
+    experiment_id: str | None,
     *,
     revision: str | None,
     remote: str,
@@ -296,21 +297,28 @@ def list_runs(
 ) -> dict[str, Any]:
     executable = _executable(executable)
     query = query or _rex
-    experiment = repo.get_experiment(experiment_id)
-    if revision is not None:
-        repo.resolve_revision(experiment_id, commit=revision)
+    if experiment_id is None:
+        if revision is not None:
+            raise InvalidArgumentError("A revision requires an experiment")
+        branches = {node.manifest.id: node.branch for node in repo.list_experiments()}
+    else:
+        branches = {experiment_id: repo.get_experiment(experiment_id).branch}
+        if revision is not None:
+            repo.resolve_revision(experiment_id, commit=revision)
     identity = _repository_identity(repo.remote_url(remote))
     entries = query(executable, "list", "--json")
     if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
         raise RunnerError("rex returned an incompatible run listing; use rex v0.1.0")
-    runs = []
-    unverified = []
+    candidates = {}
     for entry in entries:
         if _known_repository(entry.get("repository")) != identity:
             continue
         run_id = entry.get("run_id")
         if not isinstance(run_id, str):
             raise RunnerError("rex returned a registry entry without a run ID")
+        candidates[run_id] = entry
+
+    def inspect(run_id: str) -> dict[str, Any] | None:
         try:
             result = query(executable, "inspect", "--json", "--", run_id)
             manifest, status = result["manifest"], result["status"]
@@ -318,48 +326,65 @@ def list_runs(
             if not isinstance(manifest, dict) or not isinstance(status, dict):
                 raise RunnerError("rex returned an incompatible run inspection")
         except (KeyError, TypeError, RunnerError) as exc:
-            unverified.append(
-                {
-                    "run_id": run_id,
-                    "host": entry.get("host"),
-                    "state": "unknown",
-                    "reason": str(exc),
-                }
-            )
-            continue
+            return {
+                "run_id": run_id,
+                "host": candidates[run_id].get("host"),
+                "state": "unknown",
+                "reason": str(exc),
+            }
         # rex merges workload data into top-level provenance on completion.
         link = provenance.get("scientist") if isinstance(provenance, dict) else None
+        if not isinstance(link, dict):
+            return None
+        linked_id = link.get("experiment_id")
         commit = manifest.get("resolved_commit")
         if (
-            not isinstance(link, dict)
+            not isinstance(linked_id, str)
+            or linked_id not in branches
             or not isinstance(commit, str)
             or (revision is not None and revision != commit)
             or manifest.get("run_id") != run_id
             or _known_repository(manifest.get("repository")) != identity
             or link.get("repository") != identity
-            or link.get("experiment_id") != experiment_id
-            or link.get("branch") != experiment.branch
+            or link.get("branch") != branches[linked_id]
             or link.get("source_commit") != commit
         ):
-            continue
+            return None
         try:
-            repo.resolve_revision(experiment_id, commit=commit)
+            repo.resolve_revision(linked_id, commit=commit)
         except InvalidArgumentError:
+            return None
+        row = {
+            "run_id": run_id,
+            "source_commit": commit,
+            "host": manifest.get("host"),
+            "state": status.get("state", "unknown"),
+            "start_at": manifest.get("start_at"),
+            "finish_at": manifest.get("finish_at"),
+            "exit_status": manifest.get("exit_status"),
+        }
+        if experiment_id is None:
+            row["experiment_id"] = linked_id
+        return row
+
+    # Bound simultaneous dashboard checks. Only keep summaries, never full manifests.
+    if experiment_id is None:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            inspections = pool.map(inspect, candidates)
+    else:
+        inspections = map(inspect, candidates)
+    runs = []
+    unverified = []
+    for record in inspections:
+        if record is None:
             continue
-        runs.append(
-            {
-                "run_id": run_id,
-                "source_commit": commit,
-                "host": manifest.get("host"),
-                "state": status.get("state", "unknown"),
-                "start_at": manifest.get("start_at"),
-                "finish_at": manifest.get("finish_at"),
-                "exit_status": manifest.get("exit_status"),
-            }
-        )
+        if "source_commit" in record:
+            runs.append(record)
+        else:
+            unverified.append(record)
     return {
         "experiment_id": experiment_id,
-        "branch": experiment.branch,
+        "branch": branches[experiment_id] if experiment_id is not None else None,
         "repository": identity,
         "revision": revision,
         "runs": runs,

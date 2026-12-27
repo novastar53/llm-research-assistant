@@ -338,27 +338,32 @@ verified snapshots and a disposable CPU walkthrough.
 ### Monitor runs in the Explorer
 
 Start the Explorer on the rex controller with `scientist serve --monitor-runs`
-or `scientist --repo PATH serve --monitor-runs`. Select an experiment and
-open **Runs · rex**. Monitoring is off by default. Keep the server on loopback.
-Opening the panel can contact SSH workers registered for that repository.
+or `scientist --repo PATH serve --monitor-runs`. Monitoring is off by default.
+Keep the server on loopback. Opening either run view can contact SSH workers
+registered for the selected repository.
 
-The panel shows verified runs across commits, newest starts first. Use
-**This revision only** to match the selected commit or click a run's commit
-to inspect its source. Execution state is independent of scientific status.
-A failed refresh labels previous results stale. Unverified records are counted
-for the repository because they cannot be assigned to a specific experiment.
+- Click **Runs** in the header for the repository dashboard. Active jobs
+  appear first. Filter by experiment, worker and state together. Click a
+  source commit to inspect the exact revision used by the run. **Copy command**
+  copies `rex stream RUN_ID` for use in a terminal on the controller.
+- Close the dashboard to see running (▶) and failed (×) counts on graph nodes.
+  These reflect the last successful dashboard check across **all commits**.
+  Reopen **Runs** to update them. Execution state is separate from scientific status.
+- For one experiment, open **Runs · rex** in its inspector. It lists newest starts
+  first. Use **This revision only** to filter to the selected commit.
 
-The panel checks every 30 seconds after each response while open and visible,
-independently of graph updates. Closing it stops polling. An in-flight server
-check may finish. The server permits one inspection at a time and budgets
-eight seconds per list or inspect call within a shared 30-second runner budget.
-Slow or inaccessible workers may leave the history incomplete.
+The visible run view checks again 30 seconds after each response, independently
+of graph updates. Closing a view stops its polling. An in-flight check may finish.
+A failed refresh marks previous results stale. Unverified records, including
+unreachable workers, are counted separately because they cannot be reliably
+assigned to an experiment. They do not count as failed runs.
 
-Use rex v0.1.0 on PATH or set `SCIENTIST_REX`. The adapter uses Git
-`origin` and the controller's existing registry. It only invokes version,
-list and inspect. For logs use `rex stream RUN_ID` in your terminal. Raw
-diagnostics, logs, artifact downloads and job controls stay outside the UI.
-The panel reports elapsed time without estimating percent complete.
+Use rex v0.1.0 on PATH or set `SCIENTIST_REX`. The server permits one monitoring
+request at a time. Each dashboard check lists the controller registry once and
+inspects matching Git `origin` records with up to four concurrent checks, eight
+seconds per list or inspect call and a shared 30-second rex budget. Slow workers
+can leave the snapshot incomplete. The adapter only invokes version, list and
+inspect. Logs, diagnostics, artifact downloads and job controls stay outside the UI.
 
 ## Optional research copilot
 

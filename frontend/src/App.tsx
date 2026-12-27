@@ -8,6 +8,8 @@ import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
 import { ContextBar } from './ContextBar'
 import { Reader, type ReaderSession } from './Reader'
+import { RunDashboard, runIndicators } from './RunDashboard'
+import { useRunMonitor } from './Runs'
 import { Inspector } from './Inspector'
 import { useLive } from './live'
 import { useExplorerSearch } from './search'
@@ -23,6 +25,12 @@ export default function App() {
   const [reader, setReader] = useState<(ReaderSession & { requestId?: number }) | null>(null)
   const [saved] = useState(restoreSession)
   const [state, dispatch] = useReducer(reducer, saved.state)
+  const [showRuns, setShowRuns] = useState(false)
+  const monitoring = !!state.graph?.monitor_runs
+  const monitor = useRunMonitor(monitoring && showRuns, api.dashboard)
+  const indicators = useMemo(() => monitoring && monitor.data
+    ? runIndicators(monitor.data.runs, monitor.checked, !!monitor.error) : undefined,
+  [monitoring, monitor.data, monitor.checked, monitor.error])
   const [repositories, setRepositories] = useState<string[]>([])
   const [linkError, setLinkError] = useState('')
   const [copyError, setCopyError] = useState('')
@@ -187,6 +195,11 @@ export default function App() {
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
           </label>
+          {monitoring && <button onClick={() => setShowRuns(true)} aria-haspopup="dialog"
+            title="Check rex runs across this repository">Runs</button>}
+          {monitoring && monitor.checked > 0 && <span className="muted" title="Last dashboard snapshot across all commits">
+            {monitor.error ? 'Stale' : 'Snapshot'} · {new Date(monitor.checked).toLocaleTimeString()}
+          </span>}
           {state.stale && <span className="badge badge--stale">stale (refresh failed)</span>}
           <button
             onClick={() => setChatOpen((open) => !open)}
@@ -246,6 +259,7 @@ export default function App() {
       {state.graph && state.graph.nodes.length > 0 && (
         <main className="app__main">
           <GraphPane
+            runIndicators={indicators}
             key={state.graph.github_url ?? state.graph.repository}
             graph={state.graph}
             selectedId={state.selectedId}
@@ -283,6 +297,7 @@ export default function App() {
                 {copyError === link && <input readOnly aria-label="Experiment link"
                   value={new URL(link, window.location.origin).href} onFocus={e => e.target.select()} />}
                 <Inspector
+                  pauseRuns={showRuns}
                   key={`inspector:${selected.manifest.id}:${selected.commit}`}
                   graph={state.graph}
                   node={selected}
@@ -323,6 +338,14 @@ export default function App() {
           )}
         </main>
       )}
+      {showRuns && state.graph?.monitor_runs && <RunDashboard
+        repository={route.alias || state.graph.repository || 'Repository'}
+        monitor={monitor}
+        onClose={() => setShowRuns(false)}
+        onInspect={(id, commit) => {
+          dispatch({ type: 'select_pinned', id, commit })
+          setShowRuns(false)
+        }} />}
       {reader && <Reader key={reader.requestId}
         session={reader} onClose={() => setReader(null)} />}
     </div>

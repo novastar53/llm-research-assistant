@@ -8,6 +8,7 @@ import type {
   ExperimentCommit,
   FileListing,
   Graph,
+  RepositoryRun,
   RunHistory,
   SearchResults,
   TextFile,
@@ -80,6 +81,8 @@ function withQuery(base: string, params: string[]): string {
 export const api = {
   searchFiles: (query: string, experiments: string[], signal: AbortSignal): Promise<SearchResults> =>
     postJson('/api/search', { query, experiments }, signal),
+  dashboard: (signal: AbortSignal): Promise<RunHistory<RepositoryRun>> =>
+    getJson('/api/runs', signal, { 'X-Scientist-Monitor': '1' }),
   runs: (id: string, signal: AbortSignal): Promise<RunHistory> =>
     getJson(`/api/experiments/${encodeURIComponent(id)}/runs`, signal, { 'X-Scientist-Monitor': '1' }),
   heads: (signal: AbortSignal) => getJson<Record<string, string>>('/api/heads', signal),

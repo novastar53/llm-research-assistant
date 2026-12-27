@@ -96,3 +96,75 @@ else:
                     "inspect --json -- offline",
                 ],
             )
+
+    def test_dashboard_is_guarded(self):
+        with TestClient(create_app(self.repo)) as client:
+            self.assertEqual(client.get("/api/runs", headers=self.headers).status_code, 404)
+        with TestClient(create_app(self.repo, monitor_runs=True)) as client:
+            self.assertEqual(client.get("/api/runs").status_code, 403)
+            for extra in (
+                {"Origin": "https://other.test"},
+                {"Host": "other.test"},
+                {"Sec-Fetch-Site": "cross-site"},
+            ):
+                response = client.get("/api/runs", headers={**self.headers, **extra})
+                self.assertEqual(response.status_code, 403)
+            self.assertEqual(client.get("/api/runs", headers=self.headers).status_code, 503)
+
+    def test_dashboard_single_pass_across_experiments(self):
+        second = (
+            ResearchRepository(self.repo)
+            .create_experiment(NewExperiment(id="second", title="Second"), base="main")
+            .commit
+        )
+        self.rex.write_text(
+            """#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+with Path(__file__).with_name("calls").open("a") as f:
+    print(" ".join(sys.argv[1:]), file=f)
+url = "https://github.com/example/lab.git"
+if sys.argv[1] == "--version":
+    print("rex 0.1.0")
+elif sys.argv[1] == "list":
+    ids = ["first", "next", "next", "offline", "wrong-pin", "malformed"]
+    print(json.dumps([dict(repository=url, run_id=k) for k in ids] +
+                     [dict(repository="https://github.com/else/lab", run_id="foreign")]))
+else:
+    key = sys.argv[-1]
+    if key == "offline":
+        sys.exit("SECRET")
+    name = "trial" if key == "first" else "second"
+    pin = "FIRST" if key in ("first", "wrong-pin") else "SECOND"
+    link = dict(experiment_id=[] if key == "malformed" else name, branch="experiments/"+name,
+                source_commit=pin, repository="github.com/example/lab")
+    manifest = dict(repository=url, resolved_commit=pin, run_id=key, host="worker",
+                    configuration=dict(provenance=dict(scientist=link)), token="SECRET")
+    state = "running" if key == "first" else "unknown"
+    print(json.dumps(dict(manifest=manifest, status=dict(state=state, reason="SECRET"))))
+""".replace("FIRST", self.pin).replace("SECOND", second)
+        )
+        self.rex.chmod(0o700)
+        with TestClient(create_app({"lab": self.repo}, monitor_runs=True)) as client:
+            response = client.get("/api/runs?repo=lab", headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("SECRET", response.text)
+            self.assertNotIn("github.com", response.text)
+            data = response.json()
+            self.assertEqual(data["unverified_count"], 1)
+            self.assertEqual(
+                [(r["experiment_id"], r["source_commit"], r["state"]) for r in data["runs"]],
+                [("trial", self.pin, "running"), ("second", second, "unknown")],
+            )
+            self.assertCountEqual(
+                (self.root / "calls").read_text().splitlines(),
+                [
+                    "--version",
+                    "list --json",
+                    "inspect --json -- first",
+                    "inspect --json -- next",
+                    "inspect --json -- offline",
+                    "inspect --json -- wrong-pin",
+                    "inspect --json -- malformed",
+                ],
+            )
