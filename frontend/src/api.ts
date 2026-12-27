@@ -104,10 +104,12 @@ export const api = {
     path: string,
     commit: string | null,
     signal?: AbortSignal,
+    reader = false,
   ): Promise<TextFile> =>
     getJson(
       withQuery(`/api/experiments/${encodeURIComponent(id)}/file`, [
         revisionQuery(commit),
+        reader ? 'reader=true' : '',
         `path=${encodeURIComponent(path)}`,
       ]),
       signal,

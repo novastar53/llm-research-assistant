@@ -43,7 +43,9 @@ BRANCH_PREFIX = "refs/heads/"  #: Git prefix for all local branches.
 EXPERIMENT_PREFIX = "refs/heads/experiments/"  #: Reserved experiment namespace.
 MANIFEST_PATH = "experiment.json"  #: Required manifest path, repo-relative.
 MAX_MANIFEST_BYTES = 256 * 1024  #: Manifests larger than this are invalid.
-MAX_PREVIEW_BYTES = 256 * 1024  #: Text previews larger than this are rejected.
+MAX_PREVIEW_BYTES = 256 * 1024  #: Default text preview limit.
+MAX_RESULT_BYTES = 4 * 1024 * 1024  #: Full reader only, including saved notebook plots.
+RESULT_SUFFIXES = (".csv", ".tsv", ".json", ".ipynb")
 MAX_BINARY_PREVIEW_BYTES = 20 * 1024 * 1024  #: Inline image previews: 20 MiB.
 MAX_LISTING_ENTRIES = 10_000  #: Recursive listings larger than this are rejected.
 
@@ -263,9 +265,13 @@ class ResearchRepository:
         entries.sort(key=lambda entry: entry[0].path)
         return entries
 
-    def read_text(self, experiment_id: str, path: str, *, commit: str | None = None) -> TextFile:
-        """Read a committed regular file as strict UTF-8 text (spec limits:
-        256 KiB, no truncation, no smudge filters, no worktree reads).
+    def read_text(
+        self, experiment_id: str, path: str, *, commit: str | None = None, reader: bool = False
+    ) -> TextFile:
+        """Read a committed regular file as strict UTF-8 text without truncation.
+
+        Only the full reader can opt into the larger structured result limit.
+        No smudge filters or worktree reads are used.
 
         Raises :class:`NotFoundError` for missing paths,
         :class:`UnsupportedContentError` for symlinks/submodules/binary data,
@@ -282,9 +288,11 @@ class ResearchRepository:
         if kind != "blob" or mode == "120000":
             what = "a symlink" if mode == "120000" else "a submodule entry"
             raise UnsupportedContentError(f"{path} is {what}; only regular files can be previewed")
-        if size > MAX_PREVIEW_BYTES:
+        result = reader and path.lower().endswith(RESULT_SUFFIXES)
+        limit = MAX_RESULT_BYTES if result else MAX_PREVIEW_BYTES
+        if size > limit:
             raise FileTooLargeError(
-                f"{path} is {size} bytes; the preview limit is {MAX_PREVIEW_BYTES} "
+                f"{path} is {size} bytes; the preview limit is {limit} "
                 "and content is never truncated"
             )
         raw = self._git.cat_file_bytes("blob", blob_oid)

@@ -89,6 +89,15 @@ export function Reader({ session, onClose }: { session: ReaderSession; onClose: 
     onCancel={event => { event.preventDefault(); onClose() }}
     onKeyDown={event => {
       if (event.altKey || event.nativeEvent.isComposing) return
+      // Preserve typing and native keyboard controls in the results viewer.
+      const control = event.target as HTMLElement
+      if (control.closest('input, textarea, select, [contenteditable]')) {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          control.blur()
+        }
+        return
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
         onClose()

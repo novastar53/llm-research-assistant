@@ -460,10 +460,14 @@ def create_app(
 
     @app.get("/api/experiments/{experiment_id}/file", response_model=TextFile)
     def read_file(
-        request: Request, experiment_id: str, path: str, commit: str | None = None
+        request: Request,
+        experiment_id: str,
+        path: str,
+        commit: str | None = None,
+        reader: bool = False,
     ) -> TextFile:
         repo: ResearchRepository = request.state.research_repo
-        return repo.read_text(experiment_id, path, commit=commit)
+        return repo.read_text(experiment_id, path, commit=commit, reader=reader)
 
     #: Raster formats served inline. SVG is deliberately absent: it can carry
     #: script and must never be served from the API origin.
