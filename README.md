@@ -231,8 +231,9 @@ merge against its first parent. Only content changes to eligible files still
 under `results/` count. Deletions, executable-bit changes and inherited parent
 history do not count. A document edited in the same commit as the result
 counts as updated. Missing, blank and unreadable documents are skipped.
-Shallow or insufficient history produces a partial report when a comparison
-cannot be made. This check cannot determine whether the writing is accurate.
+If shallow history, the commit limit or an unreadable historical manifest
+prevents a comparison, Health marks the report partial. This check cannot
+determine whether the writing is accurate.
 
 ### Check rex evidence on demand
 

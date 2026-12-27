@@ -309,3 +309,26 @@ def test_transient_history_error_retries_without_losing_other_checks(repo, monke
     for _ in range(2):
         assert set(findings(research)) == {"journal_behind", "blog_behind"}
     assert len(attempts) == 2
+
+
+def test_repaired_manifest_with_unreadable_owner_is_partial(repo):
+    record(repo)
+    result(repo)
+    manifest = (repo / "experiment.json").read_text()
+    advance_branch(repo, "experiments/study", "experiment.json", "invalid")
+    advance_branch(repo, "experiments/study", "experiment.json", manifest)
+    report = audit(ResearchRepository(repo))
+    assert report["incomplete"]
+    assert [item["code"] for item in report["findings"]] == ["history_limited"]
+
+
+def test_first_manifest_is_a_known_boundary_for_existing_results(repo):
+    (repo / "experiment.md").write_text("Prior notes")
+    (repo / "blog.md").write_text("Prior blog")
+    (repo / "references.md").write_text("Prior sources")
+    commit(repo)
+    result(repo)
+    add_experiment(repo, "study")
+    report = audit(ResearchRepository(repo))
+    assert not report["incomplete"]
+    assert not report["findings"]
