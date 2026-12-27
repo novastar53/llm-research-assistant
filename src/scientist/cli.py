@@ -26,6 +26,7 @@ from .chat import DEFAULT_ENDPOINT, ChatConfig, ChatProfile
 from .errors import InvalidArgumentError, ScientistError
 from .models import ExperimentStatus, NewExperiment
 from .repository import ResearchRepository
+from .search import IMAGE_SUFFIXES, file_link, search
 
 MERGE_EPILOG = """\
 This creates a new experiment that scientifically combines the parents:
@@ -55,7 +56,13 @@ def build_parser() -> argparse.ArgumentParser:
     link = sub.add_parser("link", help="print a commit-pinned Explorer URL")
     link.add_argument("id")
     link.add_argument("--revision", help="full commit ID (default: experiment HEAD)")
+    link.add_argument("--file", help="committed file path")
+    link.add_argument("--line", type=int, help="one-based line within --file")
     link.add_argument("--base-url", default="http://127.0.0.1:8000")
+    find = sub.add_parser("search", help="search committed text at experiment branch tips")
+    find.add_argument("query", help="literal phrase with optional file: glob and status: filter")
+    find.add_argument("--limit", type=int, default=100)
+    find.add_argument("--base-url", default="http://127.0.0.1:8000")
     sub.add_parser("graph", help="print the experiment graph as JSON")
 
     p_create = sub.add_parser("create", help="create a root experiment (no scientific parents)")
@@ -401,7 +408,7 @@ def _target(args: argparse.Namespace) -> tuple[str | Path, str | None]:
     return name, None
 
 
-def _link(args: argparse.Namespace, repo: ResearchRepository, alias: str | None) -> str:
+def _base_url(args: argparse.Namespace) -> str:
     try:
         url = urlsplit(args.base_url)
         if (
@@ -416,9 +423,27 @@ def _link(args: argparse.Namespace, repo: ResearchRepository, alias: str | None)
             raise ValueError
     except ValueError as exc:
         raise InvalidArgumentError("expected an HTTP(S) Explorer base URL") from exc
+    return args.base_url.rstrip("/")
+
+
+def _link(args: argparse.Namespace, repo: ResearchRepository, alias: str | None) -> str:
+    base = _base_url(args)
     commit = repo.resolve_revision(args.id, commit=args.revision)
+    if args.file is not None:
+        if args.file.lower().endswith(IMAGE_SUFFIXES):
+            if args.line is not None:
+                raise InvalidArgumentError("image links cannot specify a line")
+            repo.read_binary(args.id, args.file, commit=commit)
+        else:
+            content = repo.read_text(args.id, args.file, commit=commit).content
+            lines = content.count("\n") + int(bool(content) and not content.endswith("\n"))
+            if args.line is not None and not 1 <= args.line <= lines:
+                raise InvalidArgumentError("line outside the selected file")
+        return base + file_link(args.id, commit, args.file, args.line, alias)
+    if args.line is not None:
+        raise InvalidArgumentError("--line requires --file")
     prefix = f"/repos/{alias}" if alias else ""
-    return f"{args.base_url.rstrip('/')}{prefix}/experiments/{args.id}?commit={commit}"
+    return f"{base}{prefix}/experiments/{args.id}?commit={commit}"
 
 
 def _selection(args: argparse.Namespace) -> None:
@@ -473,6 +498,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         repo = ResearchRepository(path, use_replace_refs=args.command not in {"run", "runs"})
         if args.command == "link":
             print(_link(args, repo, alias))
+        elif args.command == "search":
+            base = _base_url(args)
+            result = search(repo, args.query, alias=alias, limit=args.limit)
+            for hit in result["hits"]:
+                hit["url"] = base + hit["url"]
+            print(json.dumps(result, indent=2, ensure_ascii=False))
         elif args.command == "graph":
             print(repo.get_graph().model_dump_json(indent=2))
         elif args.command == "create":

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { fileLink } from './workspace'
 import { FileTreeList } from './FilePanel'
 import { ReaderContent } from './ReaderContent'
 import { buildFileTree } from './fileTree'
@@ -11,6 +12,7 @@ export interface ReaderSession {
   experimentId: string
   listing: FileListing
   path: string
+  line?: number
 }
 
 function initialSize() {
@@ -31,6 +33,16 @@ export function Reader({ session, onClose }: { session: ReaderSession; onClose: 
   const currentTab = useRef<HTMLButtonElement>(null)
   const [tabs, setTabs] = useState([session.path])
   const [active, setActive] = useState(session.path)
+  const [copied, setCopied] = useState('')
+  const [fallback, setFallback] = useState('')
+  const line = active === session.path ? session.line : undefined
+  const link = fileLink(experimentId, listing.commit, active, line)
+  const url = new URL(link, window.location.origin).href
+  useEffect(() => {
+    const previous = window.location.href
+    history.replaceState(null, '', link)
+    return () => history.replaceState(null, '', previous)
+  }, [link])
   const [expanded, setExpanded] = useState(() => new Set(parents(session.path)))
   const [showTree, setShowTree] = useState(() => window.innerWidth > 760)
   const [full, setFull] = useState(false)
@@ -98,6 +110,17 @@ export function Reader({ session, onClose }: { session: ReaderSession; onClose: 
         <code title={listing.commit}>{listing.commit.slice(0, 10)}</code>
         <strong title={active}>{active}</strong>
       </div>
+      <button onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(url)
+          setCopied(url)
+          setFallback('')
+        } catch {
+          setFallback(url)
+        }
+      }}>{copied === url ? 'Link copied' : line ? 'Copy line ' + line + ' link' : 'Copy file link'}</button>
+      {fallback === url && <input aria-label="File link" readOnly value={url}
+        onFocus={event => event.target.select()} />}
       <div className="reader-size">
         <button aria-label="Decrease text size" disabled={size <= 12} onClick={() => adjust(-1)}>A−</button>
         <button title="Reset text size" onClick={() => setSize(18)}>{size}px</button>
@@ -134,7 +157,8 @@ export function Reader({ session, onClose }: { session: ReaderSession; onClose: 
         </nav>}
         {tabs.map(path => <section key={path} className="reader-page" hidden={active !== path}
           aria-label={path} tabIndex={0} style={{ fontSize: size }}>
-          <ReaderContent path={path} listing={listing} experimentId={experimentId} />
+          <ReaderContent path={path} listing={listing} experimentId={experimentId}
+            line={path === session.path ? session.line : undefined} />
         </section>)}
       </div>
     </div>

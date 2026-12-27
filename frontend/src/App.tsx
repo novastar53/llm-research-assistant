@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { api, isAbortError, toApiError } from './api'
 import { ChatPanel } from './ChatPanel'
 import { defaults, matchesFor, Progress } from './Filters'
+import { FileSearch, loadTarget } from './FileSearch'
 import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
 import { ContextBar } from './ContextBar'
@@ -10,7 +11,7 @@ import { Reader, type ReaderSession } from './Reader'
 import { Inspector } from './Inspector'
 import { useLive } from './live'
 import { reducer } from './state'
-import { experimentLink, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
+import { experimentLink, parseFileTarget, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
 
 const DEFAULT_SIDE_WIDTH = 420
 const MIN_SIDE_WIDTH = 280
@@ -19,6 +20,18 @@ type Theme = 'dark' | 'light'
 
 export default function App() {
   const [reader, setReader] = useState<ReaderSession | null>(null)
+  const [finding, setFinding] = useState(false)
+  const [fileMatches, setFileMatches] = useState<string[] | null>(null)
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setFinding(true)
+      }
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [])
   const [saved] = useState(restoreSession)
   const [state, dispatch] = useReducer(reducer, saved.state)
   const [repositories, setRepositories] = useState<string[]>([])
@@ -80,7 +93,13 @@ export default function App() {
         const id = route.experiment
         try {
           if (!graph.nodes.some(node => node.manifest.id === id)) throw new Error('Unknown experiment.')
-          if (route.commit !== null) {
+          const target = parseFileTarget(new URL(window.location.href))
+          if (target) {
+            const file = await loadTarget(target, signal)
+            if (signal?.aborted) return
+            dispatch({ type: 'select_pinned', id, commit: file.listing.commit })
+            setReader({ ...file, repository: route.alias || graph.repository || 'Repository' })
+          } else if (route.commit !== null) {
             const commit = resolvePin(route.commit, await api.commits(id, signal))
             if (signal?.aborted) return
             dispatch({ type: 'select_pinned', id, commit })
@@ -138,15 +157,17 @@ export default function App() {
   }, [state.graph, state.selection, state.selectedId, filters, search])
 
   useEffect(() => {
-    if (opened.current && !linkError && route.experiment) {
+    if (opened.current && !linkError && route.experiment && !reader) {
       history.replaceState(null, '', link || root || '/')
     }
-  }, [link, linkError])
+  }, [link, linkError, reader])
 
-  const active = Boolean(normalizedSearch) || Object.values(filters).some(Boolean)
-  const searchMatches = useMemo(() => state.graph && active
-    ? matchesFor(state.graph, filters, normalizedSearch) : new Set<string>(),
-    [state.graph, active, filters, normalizedSearch])
+  const active = fileMatches !== null || Boolean(normalizedSearch) || Object.values(filters).some(Boolean)
+  const searchMatches = useMemo(() => {
+    if (!state.graph || !active) return new Set<string>()
+    const matches = matchesFor(state.graph, filters, normalizedSearch)
+    return fileMatches ? new Set(fileMatches.filter(id => matches.has(id))) : matches
+  }, [state.graph, active, filters, normalizedSearch, fileMatches])
 
   return (
     <div className="app">
@@ -169,6 +190,9 @@ export default function App() {
             <span className="search-box__label">Search experiments</span>
             <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search experiments…" aria-label="Search experiments" />
           </label>
+          <button aria-keyshortcuts="Meta+k Control+k" onClick={() => setFinding(true)}
+            title="Search committed experiment files (⌘K / Ctrl+K)">Search files</button>
+          {fileMatches && <button onClick={() => setFileMatches(null)}>Clear file matches ×</button>}
           <label title="Check local experiment branches every five seconds">
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
@@ -195,7 +219,7 @@ export default function App() {
       {state.graph && state.graph.nodes.length > 0 && (
         <Progress graph={state.graph} filters={filters} change={setFilters}
           active={active} count={searchMatches.size}
-          reset={() => { setFilters(defaults); setSearch('') }} />
+          reset={() => { setFilters(defaults); setSearch(''); setFileMatches(null) }} />
       )}
       {state.graph && (
         <ContextBar graph={state.graph} selection={state.selection}
@@ -309,7 +333,15 @@ export default function App() {
           )}
         </main>
       )}
-      {reader && <Reader session={reader} onClose={() => setReader(null)} />}
+      {reader && <Reader key={JSON.stringify([reader.experimentId, reader.listing.commit, reader.path, reader.line])}
+        session={reader} onClose={() => setReader(null)} />}
+      <FileSearch open={finding} onClose={() => setFinding(false)} onMatches={setFileMatches}
+        onGraph={() => { setFinding(false); setReader(null) }}
+        onRead={file => {
+          dispatch({ type: 'select_pinned', id: file.experimentId, commit: file.listing.commit })
+          setFinding(false)
+          setReader({ ...file, repository: route.alias || state.graph?.repository || 'Repository' })
+        }} />
     </div>
   )
 }

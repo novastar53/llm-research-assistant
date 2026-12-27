@@ -94,6 +94,48 @@ polling pauses while reading and resumes after returning. The graph remains
 mounted, preserving selection, filters, folds and viewport. File size and
 type limits are unchanged.
 
+## Search experiment files and share a source line
+
+Press **⌘K** or **Ctrl+K** in the graph or reader, or choose **Search files**.
+Enter a phrase and press **Enter**. Each result shows the experiment, commit,
+file, line number and matching excerpt. Choose a result to open the highlighted
+line in the reader. Markdown opens in source mode for line links. Use the
+reader’s copy button to share the pinned URL. **Show on graph** highlights
+matching experiments within the active graph filters. **Clear file matches**
+keeps your other filters. Reopen search to return to the results.
+
+Search takes a snapshot of the current local `experiments/*` branch tips.
+It ignores working tree edits and older revisions, including revisions selected
+in the inspector. Run the search again to pick up new commits. Existing links
+keep their original commit as long as it remains in the experiment’s history.
+Open links in an Explorer serving the same repository and alias.
+
+The CLI uses the same search and prints JSON, including a URL for each hit.
+
+```bash
+scientist --repo @compression search "arithmetic coding"
+scientist --repo @compression search 'file:references.md Shannon'
+scientist --repo @compression search 'file:*.py arithmetic_encode'
+scientist --repo @compression search 'file:experiment.md "working memory"'
+scientist --repo @compression search 'status:completed perplexity'
+scientist --repo @compression link 05-linguistic-structure --file experiment.md --line 12
+```
+
+- Search matches one case-insensitive literal phrase per line. Double quotes
+  preserve spaces. Use one optional `file:` glob (case-sensitive basename,
+  or full path when it contains `/`) and one optional `status:` manifest
+  value, including `unspecified`.
+- Only regular UTF-8 text files up to 256 KiB are eligible. Search skips
+  images, binary data, symlinks, submodules and known credential filenames.
+  Ordinary text files can still contain sensitive information.
+- The Explorer lists up to 100 matching lines. The CLI accepts `--limit`
+  from 1 to 500. Counts and graph matches cover all scanned lines. A scan
+  that cannot list a tree or would exceed 20,000 files or 64 MiB reports
+  partial results (`incomplete: true`). Narrow the search with filters.
+- Use `--base-url` on either command for a different Explorer address.
+  Use `link ID --revision FULL_SHA --file PATH` for a specific historical
+  file. Add `--line N` for a one-based text line.
+
 ## Switch repositories and share experiment links
 
 Create `~/.config/scientist/repos.toml` with the local repositories you want
@@ -146,7 +188,7 @@ scientist --repo @compression link 05-linguistic-structure
 default configuration returns `{}`. Use `scientist --repos PATH repos` or
 `scientist --repos PATH --repo @compression graph` for a custom file.
 Non-server commands default to the current directory, never the first alias.
-For graph, link, mutations and rex commands, a bare name matching both an
+For graph, search, link, mutations and rex commands, a bare name matching both an
 alias and an existing path fails. Use `@compression` to require the alias
 or `./compression` to require the path. Explicit `--repo PATH serve` remains
 path-only and starts a single-repository server.

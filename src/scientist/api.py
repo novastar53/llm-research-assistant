@@ -39,6 +39,7 @@ from .chat_provider import ChatProvider
 from .errors import InvalidArgumentError, ScientistError, UnsupportedContentError
 from .models import HEX_PATTERN, ID_PATTERN, Experiment, ExperimentGraph, FileListing, TextFile
 from .repository import ResearchRepository
+from .search import search
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +198,7 @@ def create_app(
     dist = Path(static_dir) if static_dir is not None else _default_static_dir()
 
     inspection = threading.Lock()
+    searching = threading.Lock()
 
     # One active selection per single-user server. Assign the request order
     # before parsing so an older, slower request cannot overwrite a newer one.
@@ -208,7 +210,7 @@ def create_app(
         nonlocal order
         sharing = request.url.path.rstrip("/") == "/api/selection"
         monitoring = bool(re.fullmatch(r"/api/experiments/[^/]+/runs/?", request.url.path))
-        if sharing or monitoring:
+        if sharing or monitoring or request.url.path.rstrip("/") == "/api/search":
             origin = request.headers.get("origin")
             if (
                 request.url.hostname not in hosts
@@ -381,6 +383,16 @@ def create_app(
             "updated_at": updated,
             **body.model_dump(),
         }
+
+    @app.get("/api/search")
+    def search_files(request: Request, q: str, limit: int = 100) -> JSONResponse:
+        if not searching.acquire(blocking=False):
+            return JSONResponse(_error_body("busy", "Search busy. Retry soon."), 429)
+        try:
+            alias = request.state.alias if configured else None
+            return JSONResponse(search(request.state.research_repo, q, limit=limit, alias=alias))
+        finally:
+            searching.release()
 
     @app.get("/api/graph")
     def get_graph(request: Request) -> ExplorerGraph:
