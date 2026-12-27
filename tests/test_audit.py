@@ -69,7 +69,7 @@ def test_completed_requires_nonempty_regular_results_and_ignores_worktree(repo):
     assert report["revisions"] == {"study": pin}
     assert [f["code"] for f in report["findings"]] == ["missing_results"]
     commit(repo)
-    assert audit(research)["findings"] == []
+    assert {f["code"] for f in audit(research)["findings"]} == {"journal_behind", "blog_behind"}
 
 
 def test_local_links_images_titles_and_exact_source_line(repo):
@@ -99,12 +99,13 @@ def test_local_links_images_titles_and_exact_source_line(repo):
     assert report["counts"]["errors"] == 3
     assert not report["incomplete"]
     assert "private" not in str(report)
-    assert {f["target"] for f in report["findings"]} == {
+    broken = [f for f in report["findings"] if f["code"] == "broken_link"]
+    assert {f["target"] for f in broken} == {
         "results/missing_(1).png",
         "papers/missing.pdf",
         "results/score.csv",
     }
-    for finding in report["findings"]:
+    for finding in broken:
         assert finding["code"] == "broken_link"
         link = urlsplit(finding["url"])
         assert link.path == "/repos/lab/experiments/study"

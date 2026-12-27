@@ -263,6 +263,11 @@ export interface TimelinePage {
 }
 
 export interface AuditFinding {
+  parent_id?: string | null
+  parent_pin?: string | null
+  evidence_commit?: string | null
+  run_id?: string | null
+  last_commit_at?: string | null
   code: string
   severity: 'error' | 'warning' | 'info'
   message: string
@@ -275,6 +280,14 @@ export interface AuditFinding {
 }
 
 export interface HealthReport {
+  inactive_days: number
+  run_check: { status: 'off' | 'unavailable' | 'changed' | 'replaced' } | {
+    status: 'checked' | 'partial'
+    checked: number
+    unverified: number
+    pending: number
+    overflow: number
+  }
   counts: {
     experiments: number
     scanned: number

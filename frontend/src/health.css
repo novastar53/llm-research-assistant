@@ -53,5 +53,27 @@
   .health header, .health-controls, .health-summary, .health-note, .health-feed { padding: 10px 12px; }
   .health-controls select { min-width: 0; flex: 1; }
   .health-feed li { grid-template-columns: 1fr auto; gap: 4px; }
-  .health-feed li div { grid-row: 2; grid-column: span 2; }
+  .health-feed li > div { grid-row: 2; grid-column: span 2; }
+}
+.health-scan, .health-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 0.82rem;
+}
+.health-scan { padding: 4px 20px 16px; }
+.health-scan input {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 5px 7px;
+  border-radius: 6px;
+  font: inherit;
+  width: 72px;
+}
+.health-evidence button { color: var(--accent); font-size: inherit; }
+.health .health-note + .health-controls { margin-top: 8px; }
+@media (max-width: 740px) {
+  .health-scan { padding: 0 12px; }
 }

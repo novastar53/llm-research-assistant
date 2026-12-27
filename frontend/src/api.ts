@@ -89,7 +89,10 @@ function monitorUrl(path: string, recheck: string[] = []) {
 }
 
 export const api = {
-  audit: (signal: AbortSignal) => getJson<HealthReport>('/api/audit', signal),
+  audit: (signal: AbortSignal, inactiveDays = 30, includeRuns = false) =>
+    getJson<HealthReport>(withQuery('/api/audit', [
+      'inactive_days=' + inactiveDays, includeRuns ? 'include_runs=true' : '',
+    ]), signal, includeRuns ? { 'X-Scientist-Monitor': '1' } : undefined),
   timeline: (query: TimelineQuery, signal: AbortSignal) =>
     postJson<TimelinePage>('/api/timeline', query, signal),
   literature: (signal: AbortSignal): Promise<LiteratureReport> => getJson('/api/literature', signal),

@@ -202,14 +202,59 @@ revisions until you rescan.
 | Warning | A root `experiment.md` or `references.md` is absent or blank. |
 | Warning | A `completed` experiment has no nonempty regular file under `results/`, excluding placeholders (`.gitkeep`, `.keep`, `.gitignore`) and sensitive paths. |
 | Info | A root `blog.md` is absent or blank, or a check could not be completed. |
+| Info | A result changed after the last journal or blog edit. The documents are checked independently. |
+| Info | A parent has advanced beyond the commit pinned by the child. |
+| Info | An `in_progress` experiment's latest commit is at least 30 days old by default. |
+| Info | An optional rex scan found a successful run without a matching result directory or journal link. |
 
 These are advisory conventions. Older experiments may store evidence
-elsewhere. The scan does not judge scientific quality, inspect result
+elsewhere. The default scan does not judge scientific quality, inspect result
 contents, contact external sites or change any files. It checks simple
 single-line inline Markdown links and images in those three documents.
 Reference-style definitions, heading anchors, external URLs, sensitive
 paths and paths outside the experiment are out of scope. Symlinks and
 submodules are never followed.
+
+### Check activity and provenance
+
+Set **Inactive after** to 1–3,650 whole days and click **Rescan**. The summary
+shows the threshold applied to the displayed snapshot. This check uses the
+tip's Git committer date. It cannot see uncommitted work. An advanced parent
+is a prompt to review changes. The child's original pin remains valid. Click
+**Pinned parent** or **Newer parent** to inspect either captured revision.
+
+**Results commit** opens the change that triggered a journal or blog finding.
+The document link opens the copy at the scanned tip. Health follows up to
+128 first-parent commits per eligible experiment and stops when ownership
+changes. It compares commit order, even when clocks disagree, and compares a
+merge against its first parent. Only content changes to eligible files still
+under `results/` count. Deletions, executable-bit changes and inherited parent
+history do not count. A document edited in the same commit as the result
+counts as updated. Missing, blank and unreadable documents are skipped.
+Shallow or insufficient history produces a partial report when a comparison
+cannot be made. This check cannot determine whether the writing is accurate.
+
+### Check rex evidence on demand
+
+Ordinary Health scans read local Git only. If the server was started with
+`--monitor-runs`, **Scan with rex** can contact registered workers. This uses
+one bounded monitoring pass and shares the Runs dashboard cache. It does not
+poll, fetch artifacts or start jobs. Repeat the explicit scan to advance
+pending discovery. **Rescan** returns to local checks.
+
+Only verified `completed` runs with exit status zero are compared with their
+own experiment's scanned tip. Health recognizes an exact `results/RUN_ID/`
+directory containing an eligible file, or a journal link such as
+`[rex:cpu-001](result.json)` to a nonempty committed evidence file. The link
+label is case-sensitive. These are optional conventions. A matching source
+SHA by itself cannot distinguish repeated runs. An unmatched run may have
+evidence elsewhere. **Run source** opens the original revision.
+
+Pending, unverified, stale and over-limit records make coverage partial.
+Unavailable monitoring, local Git replacement refs or branches moving during
+inspection also leave the local findings available without guessing run links.
+
+### Audit from the command line
 
 Get the same JSON report from the CLI with `scientist --repo PATH audit`
 or `scientist --repo @lab audit` for a configured alias. Findings alone
@@ -217,6 +262,15 @@ do not cause a nonzero exit. Check `incomplete`, `counts` and `revisions`
 before interpreting the findings. Source URLs are relative to the Explorer.
 For bibliography classification and missing paper details, use
 `scientist --repo PATH literature audit`.
+
+```bash
+scientist --repo PATH audit --inactive-days 14
+scientist --repo PATH audit --include-runs  # optional, may contact SSH workers
+```
+
+The CLI starts with a fresh monitor cache and checks one batch. Inspect
+`run_check` for status and coverage. Use the Explorer for incremental discovery.
+The default CLI and API response reports `run_check.status` as `off`.
 
 The server caches findings in memory for up to 256 experiment revisions.
 Only regular UTF-8 documents up to 256 KiB are checked. The report flags
@@ -867,7 +921,7 @@ Unknown or repeated aliases return 404.
 | Endpoint | Response |
 | --- | --- |
 | `GET /api/experiments/{id}/runs` | opt-in verified history, requires `X-Scientist-Monitor: 1` |
-| `GET /api/audit` | on-demand research health findings, coverage counts, pinned revisions and an `incomplete` flag |
+| `GET /api/audit` | on-demand health findings, coverage and pinned revisions. Optional `inactive_days` (1–3650, default 30). `include_runs=true` requires enabled monitoring and `X-Scientist-Monitor: 1`. |
 | `POST /api/timeline` | read-only JSON query with optional `experiments`, `activity`, `start`, `end`, `limit` (1–50) and `cursor`. Use `next_cursor` to continue the same query. |
 | `GET /api/literature` | committed source groups, relationship classifications and audit findings |
 | `GET /api/experiments/{id}/file/pdf?path=...&commit=...` | download a regular committed PDF at a full source SHA |
