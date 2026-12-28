@@ -42,8 +42,17 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 })
 
 /** Render untrusted markdown source to sanitized HTML safe for inline display. */
-export function renderMarkdown(source: string, resolveImage?: ImageResolver): string {
-  return DOMPurify.sanitize(md.render(source, { resolveImage }), {
+export function renderMarkdown(source: string, resolveImage?: ImageResolver, mapLines = false): string {
+  const env = { resolveImage }
+  const tokens = md.parse(source, env)
+  if (mapLines) {
+    for (const token of tokens) {
+      if (token.map && (token.nesting === 1 || token.type === 'fence' || token.type === 'code_block')) {
+        token.attrSet('data-source-lines', token.map.join(':'))
+      }
+    }
+  }
+  return DOMPurify.sanitize(md.renderer.render(tokens, md.options, env), {
     FORBID_TAGS: resolveImage ? ['style'] : ['img', 'style'],
     FORBID_ATTR: ['style'],
   })

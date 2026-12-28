@@ -494,7 +494,7 @@ time and experiments with full commit IDs. No model is called.
   Clearing the selection sends an empty list. Closing a tab leaves its last
   snapshot available. Restarting the server clears it. Refocus a tab to resync.
 - The CLI contacts 127.0.0.1 directly. A separate cloud session needs a pasted
-  link or **Copy research context**. Keep the server on loopback. Other local
+  link or **••• → Copy research context**. Keep the server on loopback. Other local
   processes can read or replace the snapshot. Verify the target before acting.
 - Live updates poll `GET /api/heads` only in visible tabs. The graph reloads on
   tip changes, additions or deletions, keeping existing pins and filters.
@@ -504,6 +504,30 @@ time and experiments with full commit IDs. No model is called.
   changes. `GET /api/selection` verifies the snapshot against Git before
   returning it. Removed or invalid revisions fail instead of falling back to
   HEAD. No files, Git refs or experiment records are written.
+
+#### Ask about highlighted text or code
+
+Open a committed file in the reader or quick preview. Highlight a passage or
+some code with the mouse or keyboard. **Agent context** shows the experiment,
+path and source lines. Switch to your local coding agent and ask it to explain
+the selection. The agent can run `scientist selection` without clipboard access,
+**Follow agent**, **Live updates** or a browser copilot.
+
+- The JSON keeps the existing `experiments` list and adds one optional
+  `excerpt` with `id`, full `commit`, `path`, `type` (`text`), `start`, `end`,
+  `start_line`, `end_line` and `content`. Line numbers are one-based and inclusive.
+  Offsets count UTF-16 units from zero with an exclusive end.
+- Only coordinates are shared. The server reads the exact committed source
+  on demand, including intervening Markdown syntax. If a rendered selection
+  is ambiguous, switch to **Source** in the reader. Use **Source** for
+  structured results too. Images and interactive table cells are outside
+  text selection.
+- Select at most 16,384 UTF-16 units. Credential-like filenames are blocked.
+  Other processes on your machine can read the snapshot. Avoid selecting
+  sensitive passages, and clear the excerpt before closing the browser tab.
+- Choose **×** on **Agent context** to clear just the passage. Changing files,
+  revisions or reader views also clears it. Switching focus to the terminal
+  keeps it available. A new highlight replaces the previous one.
 
 ### Let a coding agent navigate the Explorer
 
@@ -566,7 +590,7 @@ the same menu.
 
 The graph follows scientific relationships in the current branch manifests.
 Selected experiments retain their chosen revisions when still included.
-New selections start at HEAD. Use **Copy research context** to copy the
+New selections start at HEAD. Use **••• → Copy research context** to copy the
 selected revisions and their recorded parent pins. Search matches remain
 visible alongside the selection.
 

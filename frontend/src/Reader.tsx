@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { fileLink } from './workspace'
+import type { ReportEvidence } from './evidence'
 import { FileTreeList } from './FilePanel'
 import { ReaderContent } from './ReaderContent'
 import { buildFileTree } from './fileTree'
@@ -27,8 +28,9 @@ function parents(path: string) {
   return path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))
 }
 
-export function Reader({ session, onClose, stopFollowing }: {
+export function Reader({ session, onClose, stopFollowing, onEvidence, contextBar }: {
   session: ReaderSession; onClose: () => void; stopFollowing?: () => void
+  onEvidence?: ReportEvidence; contextBar?: React.ReactNode
 }) {
   const { repository, experimentId, listing } = session
   const dialog = useRef<HTMLDialogElement>(null)
@@ -170,9 +172,11 @@ export function Reader({ session, onClose, stopFollowing }: {
         {tabs.map(path => <section key={path} className="reader-page" hidden={active !== path}
           aria-label={path} tabIndex={0} style={{ fontSize: size }}>
           <ReaderContent path={path} listing={listing} experimentId={experimentId}
+            onEvidence={active === path ? onEvidence : undefined}
             line={path === session.path ? session.line : undefined} />
         </section>)}
       </div>
     </div>
+    {contextBar}
   </dialog>
 }

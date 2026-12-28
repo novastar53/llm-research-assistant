@@ -831,6 +831,22 @@ button:hover {
 .context-chip button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .context-bar textarea { flex-basis: 100%; min-height: 6rem; }
 
+.context-more { position: relative; }
+.context-more summary { cursor: pointer; list-style: none; padding: 4px 9px; border-radius: 5px; }
+.context-more summary:hover, .context-more[open] summary { color: var(--accent); background: var(--accent-soft); }
+.context-more button {
+  position: absolute; right: 0; top: calc(100% + 5px); z-index: 20;
+  white-space: nowrap; padding: 10px 14px; background: var(--panel); box-shadow: 0 4px 14px #0002;
+}
+.agent-evidence {
+  display: flex; align-items: center; gap: 10px; padding: 5px 16px;
+  color: var(--text); background: var(--accent-soft); font-size: 13px;
+  border-top: 1px solid var(--border);
+}
+.agent-evidence strong { color: var(--accent); white-space: nowrap; }
+.agent-evidence span[title] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-evidence button { margin-left: auto; }
+
 .graph-pane { display: flex; flex-direction: column; }
 .graph-canvas { flex: 1; min-height: 0; }
 .graph-actions {

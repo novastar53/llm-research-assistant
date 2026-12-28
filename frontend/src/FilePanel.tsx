@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { api, isAbortError, isImagePath, toApiError } from './api'
 import { buildFileTree, directoryPaths } from './fileTree'
+import { useEvidenceSource, type ReportEvidence } from './evidence'
 import { isMarkdownPath, renderMarkdown } from './markdown'
 import type { FileRequest, Revision } from './state'
 import type { ApiError, FileEntry, FileKind, FileListing, TextFile } from './types'
@@ -12,6 +13,7 @@ interface FilePanelProps {
   revision: Revision
   requestedFile?: FileRequest | null
   onRead?: (listing: FileListing, path: string) => void
+  onEvidence?: ReportEvidence
 }
 
 interface FileTreeListProps {
@@ -102,11 +104,16 @@ export function FileTreeList({
  * resets whenever the node or revision changes, so stale content can never
  * be shown under a new revision.
  */
-export function FilePanel({ experimentId, revision, requestedFile, onRead }: FilePanelProps) {
+export function FilePanel({ experimentId, revision, requestedFile, onRead, onEvidence }: FilePanelProps) {
   const commit = revision.kind === 'pinned' ? revision.commit : null
   const [listing, setListing] = useState<FileListing | null>(null)
   const [listingError, setListingError] = useState<ApiError | null>(null)
   const [preview, setPreview] = useState<TextFile | null>(null)
+  const markdown = !!preview && isMarkdownPath(preview.path)
+  const sourceRef = useEvidenceSource(onEvidence, experimentId, preview?.commit ?? '',
+    preview?.path ?? '', preview?.content, markdown)
+  const prose = useMemo(() => preview && markdown
+    ? { __html: renderMarkdown(preview.content, undefined, true) } : null, [preview, markdown])
   const [imagePreview, setImagePreview] = useState<{ path: string; url: string } | null>(null)
   const [previewError, setPreviewError] = useState<ApiError | null>(null)
   const [expandedDirectories, setExpandedDirectories] = useState<Set<string>>(() => new Set())
@@ -264,15 +271,16 @@ export function FilePanel({ experimentId, revision, requestedFile, onRead }: Fil
           <p className="muted mono">
             {preview.path} @ {preview.commit.slice(0, 12)}
           </p>
-          {isMarkdownPath(preview.path) ? (
+          {prose ? (
             // HTML is produced by markdown-it (raw source HTML escaped) and
             // sanitized by DOMPurify before injection; see markdown.ts.
             <div
+              ref={sourceRef}
               className="markdown-preview"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(preview.content) }}
+              dangerouslySetInnerHTML={prose}
             />
           ) : (
-            <pre className="file-preview">{preview.content}</pre>
+            <pre ref={sourceRef} className="file-preview">{preview.content}</pre>
           )}
         </>
       )}
