@@ -67,7 +67,8 @@ scientist --repo . serve      # then open http://127.0.0.1:8000
 
 In the browser: click a node to inspect its manifest, navigate to parents at
 their pinned historical revisions, browse committed files, and read text
-previews. Visible tabs check local experiment branches every five seconds.
+previews. Visible tabs check local branches every five seconds during use
+and back off to once a minute when idle.
 Turn off **Live updates** to use **Refresh** manually.
 
 ## Read experiment files
@@ -500,10 +501,15 @@ time and experiments with full commit IDs. No model is called.
 - The CLI contacts 127.0.0.1 directly. A separate cloud session needs a pasted
   link or **••• → Copy research context**. Keep the server on loopback. Other local
   processes can read or replace the snapshot. Verify the target before acting.
-- Live updates poll `GET /api/heads` only in visible tabs. The graph reloads on
-  tip changes, additions or deletions, keeping existing pins and filters.
-  Hidden tabs check again when visible. The toggle controls graph polling only.
-  Selection sharing works independently, including when polling is off.
+- Live updates check `GET /api/heads` after 5 seconds. When idle, the next
+  checks wait 10, 30, then 60 seconds after each response. A change made
+  elsewhere can therefore take about a minute to appear in an idle tab.
+  Focus, pointer, keyboard and wheel input restore the short interval.
+  Returning to a hidden tab checks immediately. **Refresh** and Follow Agent
+  commands work independently of the schedule, even with live updates off.
+- Tip changes, additions and deletions reload the graph while preserving
+  existing pins and filters. Polling stops during full refreshes and while
+  reading a file. Selection sharing remains independent of polling.
 - The Explorer automatically reuses validated experiments when refreshing the
   graph. It reads current Git refs on every graph request. A broken update
   returns an error and the UI marks a retained view stale. Correct the branch
@@ -750,10 +756,13 @@ While a run view is open and visible, it checks again 30 seconds after each
 response. Closing it stops polling. An in-flight check may finish. Each check
 reads the local registry and verifies up to 20 unseen records alongside due
 active jobs and requested rechecks, with at most 40 inspections total.
-Completed, failed and interrupted runs stay cached until manually rechecked,
-the registration changes or disappears, or the Explorer restarts. Source pins
-are revalidated in Git when a branch tip changes. The cache holds up to
-10,000 registrations per checkout. Excess records are counted separately.
+Completed, failed and interrupted runs stay cached until eviction, a manual
+recheck, a registration change or a server restart. Source pins are revalidated
+in Git when a branch tip changes. The server retains up to 10,000 registrations
+in total across at most four checkouts. It evicts the least recently used
+checkout as a unit. Reopening an evicted checkout restarts discovery in
+batches. Registrations beyond the per-checkout limit of 10,000 still count
+as overflow. Eviction never changes a worker, a run or its results.
 
 Unreachable workers are retried after one minute, doubling up to 15 minutes.
 Unverified records are counted separately from failures. A failed refresh
@@ -1136,6 +1145,31 @@ node. A parent moving triggers fresh reachability checks for its historical
 pins. Updated graphs still undergo full structural validation. Shallow
 repositories, Git replacements and grafts bypass reuse. The standalone
 CLI and ordinary library calls keep their original uncached behavior.
+
+### Idle memory and long sessions
+
+Graph snapshots and run summaries have separate server-wide budgets.
+Health findings retain at most 256 revisions and the timeline retains one
+history walk. The Explorer expires each cache entry after 30 minutes without
+use. Cleanup happens on the next access to that cache or the next graph or
+branch check. A completely idle server keeps its bounded entries until
+activity resumes. There is no background cleanup timer. Saved selections,
+pinned evidence and Git data are independent of these caches.
+
+Measure a long session using temporary repositories from the project root.
+
+```sh
+uv run python benchmarks/git_reads/session.py --repos 6 --nodes 50 --rounds 10
+```
+
+Each round switches through all repositories, reads graphs and dates, lists
+files and opens a pinned 128 KiB preview. The report includes peak and
+retained Python allocations per round after a warmup. Use
+`--max-growth-kib 256` to fail if the last round exceeds warmup by more than
+256 KiB. Adjust the threshold for your environment. A separate synthetic
+comparison uses 3,000 registrations per checkout by default
+(`--registrations`) and contacts no workers. These measurements use
+`tracemalloc` and exclude browser memory, child processes and native allocations.
 
 ### Explorer startup
 

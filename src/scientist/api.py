@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import monitor
-from .audit import DEFAULT_INACTIVE_DAYS, audit
+from .audit import DEFAULT_INACTIVE_DAYS, audit, tip_cache
 from .chat import (
     ChatCancelledError,
     ChatConfig,
@@ -46,7 +46,7 @@ from .models import Experiment, ExperimentGraph, FileListing, TextFile
 from .navigation import register_navigation
 from .repository import ResearchRepository
 from .search import search
-from .timeline import TimelineQuery, timeline
+from .timeline import TimelineQuery, timeline, walk_cache
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +211,15 @@ def create_app(
     dist = Path(static_dir) if static_dir is not None else _default_static_dir()
 
     inspection = threading.Lock()
-    run_caches = {repo.path: monitor.RunCache() for repo in repositories.values()}
+    run_caches = monitor.RunCaches()
+
+    def expire_idle() -> None:
+        # Piggyback on graph activity. No timer, worker queries or Git reads.
+        graph_cache.expire()
+        run_caches.expire()
+        tip_cache.expire()
+        walk_cache.expire()
+
     searching = threading.Lock()
     scanning = threading.Lock()
     auditing = threading.Lock()
@@ -388,6 +396,7 @@ def create_app(
 
     @app.get("/api/heads")
     def heads(request: Request) -> dict[str, str]:
+        expire_idle()
         return request.state.research_repo.experiment_heads()
 
     @app.post("/api/selection")
@@ -471,7 +480,7 @@ def create_app(
                 if not inspection.acquire(blocking=False):
                     raise StarletteHTTPException(429, "Another run check is in progress")
                 try:
-                    return run_caches[repo.path].read(repo.path, None, [])
+                    return run_caches.read(repo.path, None, [])
                 finally:
                     inspection.release()
 
@@ -516,6 +525,7 @@ def create_app(
 
     @app.get("/api/graph")
     def get_graph(request: Request) -> ExplorerGraph:
+        expire_idle()
         repo: ResearchRepository = request.state.research_repo
         graph = repo.get_graph()
         return ExplorerGraph(
@@ -545,7 +555,7 @@ def create_app(
         try:
             path = request.state.research_repo.path
             recheck = request.query_params.getlist("recheck")
-            return JSONResponse(run_caches[path].read(path, experiment_id, recheck))
+            return JSONResponse(run_caches.read(path, experiment_id, recheck))
         except ScientistError:
             return JSONResponse(
                 _error_body("unavailable", "Check rex v0.1.0, Git origin and worker access"), 503

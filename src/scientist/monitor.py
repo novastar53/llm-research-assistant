@@ -17,6 +17,7 @@ from typing import Any
 
 from . import runner
 from .errors import InvalidArgumentError
+from .recent import RecentCache
 from .repository import ResearchRepository
 
 
@@ -205,3 +206,23 @@ class RunCache:
             "pending_count": sum(item.pending for item in self.records.values()),
             "overflow_count": len(candidates) - len(self.records),
         }
+
+
+class RunCaches:
+    """Share a registration budget across checkouts under the API inspection lock."""
+
+    def __init__(self) -> None:
+        self._recent = RecentCache[Path, RunCache](4, budget=MAX_RECORDS)
+
+    def expire(self) -> None:
+        self._recent.expire()
+
+    def read(self, path: Path, experiment_id: str | None, recheck: list[str]) -> dict[str, Any]:
+        # Check out the mutable snapshot for this request. Its record count
+        # can change even if inspection fails, so reweigh it on every return.
+        cache = self._recent.pop(path) or RunCache()
+        try:
+            return cache.read(path, experiment_id, recheck)
+        finally:
+            if cache.records:
+                self._recent.put(path, cache, len(cache.records))

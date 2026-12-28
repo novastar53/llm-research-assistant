@@ -9,6 +9,7 @@ import { restoreViewport, route, sessionKey } from './workspace'
 import { branchIndex, loadBranches } from './branches'
 import { StatusLabel } from './Filters'
 import type { Status } from './Filters'
+import { graphIndex } from './graphIndex'
 import { layoutGraph } from './layout'
 import { matchPapers, paperLayout } from './literatureGraph'
 import type { GraphMode } from './literatureGraph'
@@ -151,7 +152,7 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
   useLayoutEffect(() => {
     priorLayout.current = layout ? undefined : { graph: visible, positions: positioned }
   }, [layout, visible, positioned])
-  const byId = useMemo(() => new Map(visible.nodes.map(n => [n.manifest.id, n])), [visible])
+  const byId = graphIndex(visible)
   const cull = mode === 'experiments' && positioned.length >= cullingThreshold
   const [flow, setFlow] = useState<{ mode: GraphMode; instance: ReactFlowInstance<FlowNode> } | null>(null)
   const handleInit = useCallback((instance: ReactFlowInstance<FlowNode>) => {

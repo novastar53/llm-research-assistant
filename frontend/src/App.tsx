@@ -19,6 +19,7 @@ import { Inspector } from './Inspector'
 import type { GraphMode } from './literatureGraph'
 import { useLiterature } from './useLiterature'
 import type { ExperimentManifest, Paper } from './types'
+import { graphIndex } from './graphIndex'
 import { changed, publishSelection, snapshot, useLive } from './live'
 import { useExplorerSearch } from './search'
 import { reducer } from './state'
@@ -130,7 +131,7 @@ export default function App() {
       if (!opened.current && route.experiment) {
         const id = route.experiment
         try {
-          const node = graph.nodes.find(n => n.manifest.id === id)
+          const node = graphIndex(graph).get(id)
           if (!node) throw new Error('Unknown experiment.')
           const target = parseFileTarget(new URL(window.location.href))
           if (target) {
@@ -195,7 +196,7 @@ export default function App() {
     return () => controller.abort()
   }, [loadGraph])
 
-  const selected = state.graph?.nodes.find((node) => node.manifest.id === state.selectedId)
+  const selected = state.graph && state.selectedId !== null ? graphIndex(state.graph).get(state.selectedId) : undefined
   const pin = state.revision.kind === 'pinned' ? state.revision.commit : selected?.commit
   const [evidence, setEvidence] = useState<Evidence | null>(null)
   const excerpt = evidence?.excerpt
@@ -203,7 +204,7 @@ export default function App() {
   const comparison = useComparison()
   const pins = useMemo(() => comparison.pins.map(item => item.excerpt), [comparison.pins])
   const { live, setLive, offline, syncError, excerptError, canPin } = useLive(
-    state, onRefresh, refreshing || reader !== null, current?.excerpt, pins)
+    state, onRefresh, refreshing || reader !== null, current?.excerpt, pins, navigation?.request)
   function read(file: ReadTarget) {
     dispatch({ type: 'select_pinned', id: file.experimentId, commit: file.listing.commit })
     // Reopen even the same file after tab or Markdown mode changes.
@@ -238,7 +239,7 @@ export default function App() {
     }
     const graph = reload ? await api.graph(signal) : state.graph!
     if (signal.aborted) return
-    const available = new Set(graph.nodes.map(n => n.manifest.id))
+    const available = graphIndex(graph)
     let ids = 'id' in command ? [command.id] : 'ids' in command ? command.ids : []
     if (ids.some(id => !available.has(id))) throw new Error('Experiment disappeared')
     if (command.action === 'highlight' && command.direction) {
@@ -316,8 +317,8 @@ export default function App() {
   // A literature highlight is a view of specific tips, never an agent selection.
   const citations = useMemo(() => {
     if (!paper || !state.graph) return null
-    const heads = new Map(state.graph.nodes.map(node => [node.manifest.id, node.commit]))
-    return new Set(paper.references.filter(ref => heads.get(ref.experiment_id) === ref.commit)
+    const heads = graphIndex(state.graph)
+    return new Set(paper.references.filter(ref => heads.get(ref.experiment_id)?.commit === ref.commit)
       .map(ref => ref.experiment_id))
   }, [state.graph, paper])
 
