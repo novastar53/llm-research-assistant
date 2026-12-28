@@ -62,6 +62,29 @@ PY
   vary across machines. The process ceilings allow both the current Git
   protocol and the compatibility path for versions without `%(objectmode)`.
 
+## Incremental Explorer refreshes
+
+```sh
+uv run python benchmarks/git_reads/benchmark.py --incremental --nodes 100 --history 100 --repeat 5
+```
+
+The optional `refresh` section pairs a full rebuild with an Explorer read
+at the same tips. Both include commit dates. Every pair must produce the
+same complete graph and date digest or the benchmark fails. The five
+original cases remain available under `results`.
+
+| Case | What happens before the timed read |
+| --- | --- |
+| `unchanged` | Warm the graph with an existing historical parent pin. Leave all tips unchanged. |
+| `leaf_advance` | Advance the final leaf. The existing historical pin stays valid. |
+| `parent_advance` | Advance the root again. Its children still reference their original parent revision. |
+
+For each changed case, the harness restores the original tip, primes the
+cached view and reapplies the same commit **before every timed or traced
+sample**. These setup operations are excluded from the reported process
+counts and timings. The allocation sample excludes memory already retained
+by the warm cache. The first cold load still needs a full graph build.
+
 ## Scaling and limits
 
 Metadata is grouped in batches of 256 commits. Each batch reads each
@@ -70,7 +93,10 @@ declared object data and retain the 256 KiB per-manifest limit. On older
 Git, the adapter reads bounded root trees to recover file modes and uses
 `ls-tree` for oversized trees. It never follows a manifest symlink.
 
-No validation cache survives the request. Historical reachability still
-requires one `merge-base --is-ancestor` call per distinct historical
-parent ID and pin. Repositories with many distinct old pins, large trees
-or frequently changing manifests can cost more than the default fixture.
+Full rebuilds require one `merge-base --is-ancestor` call per distinct
+historical parent ID and pin. An incremental refresh can reuse that proof
+only for the same parent ID, pinned commit and current parent tip. Branch
+additions, deletions and changes still trigger endpoint and cycle checks.
+Large graphs that exceed the Explorer budget fall back to full rebuilds.
+The budget counts serialized nodes and edges plus 128 bytes per node for
+commit metadata. It does not cap process RSS.

@@ -502,6 +502,10 @@ time and experiments with full commit IDs. No model is called.
   tip changes, additions or deletions, keeping existing pins and filters.
   Hidden tabs check again when visible. The toggle controls graph polling only.
   Selection sharing works independently, including when polling is off.
+- The Explorer automatically reuses validated experiments when refreshing the
+  graph. It reads current Git refs on every graph request. A broken update
+  returns an error and the UI marks a retained view stale. Correct the branch
+  and refresh to recover. No database or cache files are created.
 - The UI posts IDs, commits and optional evidence coordinates to
   `POST /api/selection` on focus or selection
   changes. `GET /api/selection` verifies the snapshot against Git before
@@ -1116,9 +1120,20 @@ with `uv run python benchmarks/git_reads/benchmark.py`. It builds a temporary
 repository and reports timing, Git process counts, peak Python allocations
 and result digests. It never needs your research data.
 
+Add `--incremental` to compare warm Explorer refreshes, a new leaf commit
+and a parent advancing against full rebuilds of the same Git snapshots.
+
 Graph and history reads check object types, file modes and sizes before
-batching manifest contents. Validation is scoped to one read. Each distinct
-historical parent still needs a reachability check against the captured tip.
+batching manifest contents. The Explorer keeps the latest validated graph
+for up to four recently used repositories under a shared 4 MiB metadata
+budget. The budget uses serialized sizes as an estimate. Actual Python
+memory use varies. Restarting the server clears these snapshots.
+
+Changed and new tips get fresh manifests. Removing a branch removes its
+node. A parent moving triggers fresh reachability checks for its historical
+pins. Updated graphs still undergo full structural validation. Shallow
+repositories, Git replacements and grafts bypass reuse. The standalone
+CLI and ordinary library calls keep their original uncached behavior.
 
 ### Manual browser smoke test
 

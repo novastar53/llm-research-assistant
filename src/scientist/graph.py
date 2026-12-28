@@ -8,7 +8,7 @@ starting node excluded.
 
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 
 from .errors import GraphError
 from .models import Edge, Experiment, ExperimentGraph
@@ -23,7 +23,7 @@ def assemble_graph(nodes: list[Experiment], edges: list[Edge]) -> ExperimentGrap
     ids: list[str] = []
     for node in nodes:
         ids.append(node.manifest.id)
-    duplicates = sorted({exp_id for exp_id in ids if ids.count(exp_id) > 1})
+    duplicates = sorted(exp_id for exp_id, count in Counter(ids).items() if count > 1)
     if duplicates:
         raise GraphError(f"duplicate experiment ID(s): {', '.join(duplicates)}")
 

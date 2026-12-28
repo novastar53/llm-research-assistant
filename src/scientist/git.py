@@ -156,11 +156,21 @@ class Git:
 
     # --- refs and objects -------------------------------------------------
 
-    def for_each_ref(self, prefix: str) -> list[tuple[str, str]]:
-        """Return ``(refname, object ID)`` pairs under *prefix*, one snapshot."""
-        out = self.run_checked("for-each-ref", "--format=%(refname) %(objectname)", prefix).decode(
-            "utf-8", errors="strict"
-        )
+    def history_override_paths(self) -> tuple[Path, ...]:
+        """Locate history overrides in the common Git directory, including worktrees."""
+        if any(
+            k in _SAFE_ENV for k in ("GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE")
+        ):
+            return ()  # An empty set of paths disables reuse.
+        raw = self.run_checked("rev-parse", "--git-path", "shallow", "--git-path", "info/grafts")
+        paths = tuple(Path(os.fsdecode(line)) for line in raw.splitlines())
+        return paths if len(paths) == 2 and all(p.is_absolute() for p in paths) else ()
+
+    def for_each_ref(self, prefix: str, *others: str) -> list[tuple[str, str]]:
+        """Return ``(refname, object ID)`` pairs for the given prefixes in one snapshot."""
+        out = self.run_checked(
+            "for-each-ref", "--format=%(refname) %(objectname)", prefix, *others
+        ).decode("utf-8", errors="strict")
         pairs: list[tuple[str, str]] = []
         for line in out.splitlines():
             if not line:
