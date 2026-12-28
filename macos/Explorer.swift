@@ -94,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let server: ExplorerServer
     private(set) var page = ExplorerPage()
     private(set) var preferences: Preferences?
+    private(set) var activity: ActivityMenu?
     private var preferencesWindow: NSWindow?
     private(set) var window: NSWindow!
 
@@ -104,6 +105,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
+        server.onActivity = { [weak self] snapshot in
+            guard let self else { return }
+            if let snapshot {
+                self.activity?.update(snapshot)
+            } else {
+                self.activity?.remove()
+                self.activity = nil
+                if self.server.phase == .ready && self.server.settings.background {
+                    self.activity = ActivityMenu(app: self, notify: self.server.settings.alerts)
+                }
+            }
+        }
         let frame = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1280, height: 800)
         let size = NSSize(width: min(1440, frame.width * 0.92), height: min(960, frame.height * 0.9))
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
@@ -137,12 +150,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if add { preferences?.chooseFolders() }
             return
         }
-        let model = Preferences(server: server) { [weak self] monitor in
+        let model = Preferences(server: server) { [weak self] settings in
             guard let self else { return }
             self.preferencesWindow?.close()
             // Drop the old WebKit session, including history for removed or renamed aliases.
             self.page.view.stopLoading()
-            self.server.restart(monitor: monitor)
+            self.server.restart(settings: settings)
             self.page = ExplorerPage()
             self.installContent()
             self.showWindow()
@@ -167,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    @objc private func showWindow() {
+    @objc func showWindow() {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -186,6 +199,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if preferences?.busy == true { return .terminateCancel }
+        server.onActivity = nil
+        activity?.remove()
+        activity = nil
         page.view.stopLoading()
         window.orderOut(nil)
         let stopping = server.stop { sender.reply(toApplicationShouldTerminate: true) }

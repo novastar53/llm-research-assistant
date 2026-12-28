@@ -99,3 +99,20 @@ def test_missing_build_or_invalid_config_never_signals_ready(frontend, tmp_path,
         with child(dist, 0, flag, path) as (process, signal):
             assert not signal
         assert process.returncode == expected
+
+
+def test_watch_requires_opt_in_and_uses_private_pipe(frontend, repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("SCIENTIST_REX", str(tmp_path / "missing"))
+    with child(frontend, 0, "--repo", repo, "--watch-runs") as (process, signal):
+        assert not signal
+    assert process.returncode == 2
+    with child(frontend, 0, "--repo", repo, "--monitor-runs") as (process, signal):
+        assert signal == b"R"
+        assert not select.select([process.stdout], [], [], 0.25)[0]
+    with child(frontend, 0, "--repo", repo, "--monitor-runs", "--watch-runs") as (process, signal):
+        assert signal == b"R"
+        assert select.select([process.stdout], [], [], 5)[0]
+        packet = json.loads(process.stdout.readline())
+        assert packet["unavailable"] and not packet["finished"]
+        assert str(tmp_path) not in json.dumps(packet)
+    assert process.returncode == 0

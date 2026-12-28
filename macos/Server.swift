@@ -2,6 +2,22 @@ import AppKit
 import Combine
 import Darwin
 
+struct RunSettings: Equatable {
+    var monitor: Bool {
+        didSet { if !monitor { background = false } }
+    }
+    var background: Bool {
+        didSet { if !background { alerts = false } }
+    }
+    var alerts: Bool
+
+    init(defaults: UserDefaults, monitorDefault: Bool) {
+        monitor = defaults.object(forKey: "MonitorRuns") as? Bool ?? monitorDefault
+        background = monitor && defaults.bool(forKey: "BackgroundRuns")
+        alerts = background && defaults.bool(forKey: "RunAlerts")
+    }
+}
+
 /// All state changes happen on the main thread, including process callbacks.
 @MainActor
 final class ExplorerServer: ObservableObject {
@@ -12,7 +28,10 @@ final class ExplorerServer: ObservableObject {
         case failed(String)
     }
 
-    @Published private(set) var phase = Phase.starting
+    var onActivity: ((ActivitySnapshot?) -> Void)?
+    @Published private(set) var phase = Phase.starting {
+        didSet { onActivity?(nil) }
+    }
     private var child: Process?
     private var lifetime: Pipe?
     private var onStopped: (() -> Void)?
@@ -20,14 +39,14 @@ final class ExplorerServer: ObservableObject {
     private let checkout: URL
     let config: URL
     private let defaults: UserDefaults
-    private(set) var monitor: Bool
+    private(set) var settings: RunSettings
     var standalone: String? { defaults.string(forKey: "StandaloneRepository") }
 
     init(checkout: URL, config: URL, monitor: Bool, defaults: UserDefaults = .standard) {
         self.checkout = checkout
         self.config = config
         self.defaults = defaults
-        self.monitor = defaults.object(forKey: "MonitorRuns") as? Bool ?? monitor
+        settings = RunSettings(defaults: defaults, monitorDefault: monitor)
     }
 
     var usesConfig: Bool { FileManager.default.fileExists(atPath: config.path) }
@@ -59,11 +78,13 @@ final class ExplorerServer: ObservableObject {
         return process
     }
 
-    func restart(monitor: Bool) {
-        if monitor != self.monitor {
-            self.monitor = monitor
-            defaults.set(monitor, forKey: "MonitorRuns")
+    func restart(settings: RunSettings) {
+        if settings.monitor != self.settings.monitor {
+            defaults.set(settings.monitor, forKey: "MonitorRuns")
         }
+        defaults.set(settings.background, forKey: "BackgroundRuns")
+        defaults.set(settings.alerts, forKey: "RunAlerts")
+        self.settings = settings
         phase = .starting
         let stopping = stop { [weak self] in self?.start() }
         if !stopping { start() }
@@ -86,7 +107,9 @@ final class ExplorerServer: ObservableObject {
             phase = .chooseRepository
             return
         }
-        if monitor { arguments.append("--monitor-runs") }
+        if settings.monitor { arguments.append("--monitor-runs") }
+        let watch = settings.background && settings.monitor
+        if watch { arguments.append("--watch-runs") }
 
         let process = pythonProcess(arguments)
         let input = Pipe()
@@ -116,6 +139,25 @@ final class ExplorerServer: ObservableObject {
                 guard let self, self.child === process, process.isRunning,
                       !self.timedOut, self.onStopped == nil else { return }
                 self.phase = .ready
+            }
+            guard watch else { return }
+            // The child writes a compact JSON line per check on its private readiness pipe.
+            var buffer = Data()
+            while true {
+                let data = output.fileHandleForReading.availableData
+                if data.isEmpty { return }
+                buffer.append(data)
+                guard buffer.count <= 128 * 1024 else { return }
+                while let end = buffer.firstIndex(of: 10) {
+                    let packet = try? JSONDecoder().decode(ActivitySnapshot.self, from: buffer[..<end])
+                    buffer.removeSubrange(...end)
+                    guard let packet else { continue }
+                    DispatchQueue.main.async {
+                        guard let self, self.child === process, self.phase == .ready,
+                              self.onStopped == nil, process.isRunning else { return }
+                        self.onActivity?(packet)
+                    }
+                }
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self, weak process] in

@@ -25,22 +25,22 @@ private struct SettingsResponse: Decodable {
 final class Preferences: ObservableObject {
     let server: ExplorerServer
     @Published var rows: [RepositorySetting] = []
-    @Published var monitor: Bool
+    @Published var settings: RunSettings
     @Published private(set) var busy = false
     @Published private(set) var error: String?
     @Published private(set) var revision: String?
     private var original: [RepositorySetting] = []
-    private let apply: (Bool) -> Void
+    private let apply: (RunSettings) -> Void
 
-    init(server: ExplorerServer, apply: @escaping (Bool) -> Void) {
+    init(server: ExplorerServer, apply: @escaping (RunSettings) -> Void) {
         self.server = server
-        self.monitor = server.monitor
+        self.settings = server.settings
         self.apply = apply
     }
 
     var edited: Bool { rows != original }
     var canSave: Bool {
-        !busy && revision != nil && (edited || monitor != server.monitor)
+        !busy && revision != nil && (edited || settings != server.settings)
             && (!rows.isEmpty || !edited)
     }
 
@@ -83,7 +83,7 @@ final class Preferences: ObservableObject {
         guard !busy else { return }
         revision = nil
         rows = []
-        monitor = server.monitor
+        settings = server.settings
         request(SettingsRequest(action: "load")) { response in
             self.revision = response.revision
             self.rows = response.repositories ?? []
@@ -133,11 +133,11 @@ final class Preferences: ObservableObject {
     func save() {
         guard canSave else { return }
         if !edited {
-            apply(monitor)
+            apply(settings)
             return
         }
         request(SettingsRequest(action: "save", revision: revision, repositories: rows)) { _ in
-            self.apply(self.monitor)
+            self.apply(self.settings)
         }
     }
 }
@@ -162,7 +162,7 @@ struct PreferencesView: View {
                 VStack(spacing: 0) {
                     if model.rows.isEmpty {
                         Text(model.busy ? "Loading…" : "Add a Git repository to get started.")
-                            .foregroundStyle(.secondary).padding(.top, 86)
+                            .foregroundStyle(.secondary).padding(.top, 68)
                     }
                     ForEach($model.rows) { $row in
                         repositoryRow($row)
@@ -170,7 +170,7 @@ struct PreferencesView: View {
                     }
                 }.frame(maxWidth: .infinity)
             }
-            .frame(height: 224).background(Color(nsColor: .controlBackgroundColor))
+            .frame(height: 176).background(Color(nsColor: .controlBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.25)))
             HStack {
@@ -185,9 +185,17 @@ struct PreferencesView: View {
                 if model.busy { ProgressView().controlSize(.small) }
             }
             Divider()
-            Toggle("Enable read-only run monitoring", isOn: $model.monitor)
-            Text("Opening Runs can contact registered rex workers over SSH.")
-                .foregroundStyle(.secondary).font(.callout)
+            VStack(alignment: .leading, spacing: 7) {
+                Toggle("Enable read-only run monitoring", isOn: $model.settings.monitor)
+                Toggle("Show active runs in the menu bar", isOn: $model.settings.background)
+                    .disabled(!model.settings.monitor).padding(.leading, 20)
+                Toggle("Notify me when runs complete or fail", isOn: $model.settings.alerts)
+                    .disabled(!model.settings.background).padding(.leading, 40)
+                Text(model.settings.background
+                    ? "Checks all repositories over SSH about every 30 seconds, even with the window closed."
+                    : "Opening Runs can contact registered rex workers over SSH.")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
             if let message = model.error {
                 Text(message).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             } else if model.edited && model.rows.isEmpty {

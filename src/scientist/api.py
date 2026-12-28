@@ -93,6 +93,7 @@ def create_app(
     *,
     static_dir: str | Path | None = None,
     monitor_runs: bool = False,
+    run_caches: monitor.RunCaches | None = None,
     allowed_hosts: frozenset[str] | set[str] | None = None,
 ) -> FastAPI:
     """Build the app around a single path or a startup allowlist of research repositories.
@@ -120,10 +121,10 @@ def create_app(
     )
     dist = Path(static_dir) if static_dir is not None else _default_static_dir()
 
-    inspection = threading.Lock()
+    run_caches = run_caches or monitor.RunCaches()
+    inspection = run_caches.inspection
     sampling = threading.Lock()
     billing = threading.Lock()
-    run_caches = monitor.RunCaches()
 
     def expire_idle() -> None:
         # Piggyback on graph activity. No timer, worker queries or Git reads.
