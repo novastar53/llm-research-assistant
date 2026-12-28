@@ -32,7 +32,9 @@ test -s "$resources/Web/index.html"
 fixture="$work/research project"
 git init -q -b experiments/trial "$fixture"
 echo '{"id":"trial","title":"Trial","description":"","parents":[]}' > "$fixture/experiment.json"
-git -C "$fixture" add experiment.json
+git -C "$fixture" remote add origin https://github.com/example/lab.git
+printf '[project]\nrepository = "https://github.com/example/lab.git"\n' > "$fixture/remote.toml"
+git -C "$fixture" add experiment.json remote.toml
 git -C "$fixture" -c user.name=Test -c user.email=test@example.com commit -qm Initial
 git clone -q "$fixture" "$work/another project"
 printf '[repositories]\nlab = "%s"\n' "$fixture" > "$work/repos.toml"
@@ -52,9 +54,13 @@ repo = ResearchRepository(Path(sys.argv[2]))
 assert repo.get_experiment("trial").manifest.id == "trial"
 print("Verified bundled Git, backend, native dependencies and a real experiment")
 PY
+home="$work/agent home"
+mkdir "$home"
+env -i HOME="$home" PATH="$home/.local/bin:$runtime/bin" \
+  "$runtime/bin/python3.12" -IB macos/verify-agent.py "$resources" "$fixture"
 codesign --verify --strict --deep "$app"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
-  macos/Smoke.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift \
+  macos/Smoke.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift \
   -o "$app/Contents/MacOS/ResearchExplorer"
 codesign --force --sign - "$app"
 SCIENTIST_REX="$work/no-rex" "$app/Contents/MacOS/ResearchExplorer" \

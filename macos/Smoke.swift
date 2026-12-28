@@ -101,6 +101,20 @@ struct Smoke {
             if let error = model.error { fatalError(error) }
             precondition(model.rows.map { $0.alias } == ["lab"] && model.settings.monitor && !model.canSave)
             precondition(model.settings.background && !model.settings.alerts)
+            model.showingAgents = true
+            checkIntegration(delegate)
+        }
+    }
+
+    static func checkIntegration(_ delegate: AppDelegate) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard let model = delegate.preferences else { fatalError("Missing preferences") }
+            if let error = model.agentError { fatalError(error) }
+            guard let status = model.agents, !model.busy else { return checkIntegration(delegate) }
+            precondition(Set(status.links.keys) == ["cli", "codex", "claude"])
+            precondition(!model.canSave)
+            model.showingAgents = false
+            print("Verified Agent Integration tab and read-only status")
             model.settings.alerts = true
             precondition(model.canSave)
             model.append(URL(fileURLWithPath: CommandLine.arguments[2]))

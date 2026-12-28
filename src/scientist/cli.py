@@ -459,7 +459,7 @@ def _selection(args: argparse.Namespace) -> None:
         client.close()
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, static_dir: Path | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     # Only skip unrelated subparsers for known local client invocations. Argparse
     # still validates the entire original argument list, including the alias.
@@ -486,6 +486,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             app = create_app(
                 _serve_paths(args),
                 allowed_hosts=allowed,
+                static_dir=static_dir,
                 monitor_runs=args.monitor_runs,
             )  # raises early on an invalid repository
             uvicorn.run(app, host=args.host, port=args.port)

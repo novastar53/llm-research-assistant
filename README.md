@@ -62,14 +62,66 @@ cd frontend && npm install && npm run build && cd ..   # browser UI (optional)
    web interface. It requires macOS 13 or later. You can move the app or
    remove the build checkout afterward.
 
-Run monitoring is optional and requires a separately installed `rex` on
-your controller. Use **Preferences…** to enable it. The app leaves your
-terminal's `scientist` command untouched. Keep the CLI installed separately
-if you use agent navigation or run experiments.
+For a local coding agent, open **Preferences… → Agent Integration**.
+Run monitoring and experiment execution use an optional, separate `rex`
+installation. Browsing repositories works without it.
 
-To update, quit the app and replace it with a newer build. Preferences and
-research repositories live outside the app. To uninstall, move the app to
-the Trash.
+To update, quit the app and replace it in the same location. Preferences and
+research repositories live outside the app. Before moving or uninstalling,
+remove any agent links in Preferences, then move the app. You can reinstall
+the links after a move.
+
+### Connect a local coding agent
+
+1. Open the installed app in **Applications**, press **⌘,** and select
+   **Agent Integration**. Click **Install** next to **Scientist CLI** and
+   the instructions for **Codex**, **Claude Code**, or both. Each choice
+   applies immediately for this Mac user. The standalone app supplies the
+   runtime, launcher, research workflow, CLI guide and runner references.
+2. Click **Verify Installation**. This checks the links, runs the linked CLI
+   to list saved aliases, checks local Git commits and queries the optional
+   runner version. It never contacts workers or starts jobs. Agent discovery
+   and the agent's shell PATH are separate from these local checks.
+3. Restart your local agent with access to the research folders. Ask it to
+   use `research-explorer` to inspect the selected evidence. The app needs
+   to be running for selection and navigation. Graph queries work with
+   the app closed. A cloud session needs its own tools and repository access.
+
+| Component | Per-user link |
+|---|---|
+| Scientist CLI | `~/.local/bin/scientist` |
+| Codex | `~/.agents/skills/research-explorer` |
+| Claude Code | `~/.claude/skills/research-explorer` |
+
+The app leaves shell profiles, existing files, unrelated symlinks and
+repository instructions untouched. Use **Show Conflict** to inspect an
+occupied path. **Remove Link** only removes a link to this app. Links
+follow app upgrades at the same location. If you already moved the app,
+inspect any stale links before replacing them.
+
+Try these from any working directory, substituting a saved alias for `lab`.
+Use the full launcher path if another `scientist` is active or the agent
+doesn’t have `~/.local/bin` on PATH.
+
+```bash
+~/.local/bin/scientist repos
+~/.local/bin/scientist --repo @lab graph
+~/.local/bin/scientist selection
+```
+
+A single folder chosen without a saved list has no CLI alias. Use
+`--repo /absolute/path/to/research` or edit and save its alias in
+**Repositories & Runs**. The agent still needs permission to read those
+files. Use a full Git installation for direct Git and remote operations.
+
+**Optional runner.** If Explorer finds `rex`, verify its version first.
+Otherwise **Install rex…** offers an explicit, per-user installation of
+the [pinned runner](docs/rex.md#installation) with uv, Git and your existing
+access to the private GitHub repository. This may download Python. If
+authentication requires a terminal, choose **Copy Command** and review it
+there. The app does not request credentials or enable monitoring automatically.
+Use `rex doctor` and the [runner guide](docs/rex.md) for worker setup and
+preflight. The uv tool remains installed independently of Explorer.
 
 ### Build a disk image
 
