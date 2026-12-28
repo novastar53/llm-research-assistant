@@ -1,5 +1,7 @@
 """Git-native, registry-free research experiment explorer."""
 
+from typing import TYPE_CHECKING
+
 from .errors import (
     FileTooLargeError,
     GitError,
@@ -15,20 +17,43 @@ from .errors import (
     UnsupportedContentError,
     UnsupportedPathError,
 )
-from .models import (
-    Edge,
-    Experiment,
-    ExperimentGraph,
-    ExperimentManifest,
-    FileEntry,
-    FileKind,
-    FileListing,
-    NewExperiment,
-    ParentRef,
-    Relationship,
-    TextFile,
-)
-from .repository import ResearchRepository
+
+if TYPE_CHECKING:
+    from .models import (
+        Edge,
+        Experiment,
+        ExperimentGraph,
+        ExperimentManifest,
+        FileEntry,
+        FileKind,
+        FileListing,
+        NewExperiment,
+        ParentRef,
+        Relationship,
+        TextFile,
+    )
+    from .repository import ResearchRepository
+
+
+def __getattr__(name: str):
+    """Defer repository and schema imports for the loopback-only CLI commands."""
+    if name not in __all__:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if name == "ResearchRepository":
+        from .repository import ResearchRepository
+
+        value = ResearchRepository
+    else:
+        from . import models
+
+        value = getattr(models, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
 
 __all__ = [
     "Edge",

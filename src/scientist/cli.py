@@ -16,19 +16,15 @@ import tomllib
 from collections.abc import Sequence
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-
-from . import monitor, runner
-from .audit import DEFAULT_INACTIVE_DAYS, audit
-from .chat import DEFAULT_ENDPOINT, ChatConfig, ChatProfile
 from .errors import InvalidArgumentError, ScientistError
-from .literature import literature
-from .models import ExperimentStatus, NewExperiment
-from .repository import ResearchRepository
-from .search import IMAGE_SUFFIXES, file_link, search
+
+if TYPE_CHECKING:
+    from .chat import ChatConfig, ChatProfile
+    from .models import NewExperiment
+    from .repository import ResearchRepository
 
 MERGE_EPILOG = """\
 This creates a new experiment that scientifically combines the parents:
@@ -116,7 +112,7 @@ def _explorer(args: argparse.Namespace) -> None:
         client.close()
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scientist",
         description="Git-native research experiment graph tool (read + graph mutations)",
@@ -133,6 +129,13 @@ def build_parser() -> argparse.ArgumentParser:
     _explorer_parser(sub)
     selection = sub.add_parser("selection", help="read the local Explorer selection as JSON")
     selection.add_argument("--port", type=int, default=8000)
+    if client_only:
+        return parser
+
+    from .audit import DEFAULT_INACTIVE_DAYS
+    from .chat import DEFAULT_ENDPOINT
+    from .models import ExperimentStatus
+
     link = sub.add_parser("link", help="print a commit-pinned Explorer URL")
     link.add_argument("id")
     link.add_argument("--revision", help="full commit ID (default: experiment HEAD)")
@@ -308,6 +311,8 @@ def _optional_env_bool(value: str | None) -> bool | None:
 def _chat_config_from_args(
     args: argparse.Namespace, env: dict[str, Any] | None = None
 ) -> ChatConfig | None:
+    from .chat import DEFAULT_ENDPOINT, ChatConfig
+
     environ = os.environ if env is None else env
     requested = bool(
         args.chat
@@ -353,28 +358,11 @@ def _chat_config_from_args(
         raise InvalidArgumentError(f"invalid chat configuration: {exc}") from exc
 
 
-class _ProfileSpec(BaseModel):
-    """Extra profile from SCIENTIST_CHAT_PROFILES; credentials are never accepted in JSON."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    model: str = Field(min_length=1, max_length=200)
-    label: str | None = Field(default=None, max_length=128)
-    base_url: str = DEFAULT_ENDPOINT
-    allow_hosted: bool = False
-    timeout_seconds: float = 60.0
-    max_steps: int = 6
-    max_output_tokens: int = 1024
-    max_tool_chars: int = 16_000
-    max_total_tool_chars: int = 80_000
-    max_context_chars: int = 120_000
-    turn_timeout_seconds: float = 240.0
-    enable_thinking: bool | None = None
-
-
 def _chat_profiles_from_args(
     args: argparse.Namespace, env: dict[str, Any] | None = None
 ) -> list[ChatProfile]:
+    from .chat import DEFAULT_ENDPOINT, ChatConfig, ChatProfile
+
     environ = os.environ if env is None else env
     default_cfg = _chat_config_from_args(args, env)
     if default_cfg is None or not default_cfg.model:
@@ -384,6 +372,26 @@ def _chat_profiles_from_args(
 
     raw_specs = environ.get("SCIENTIST_CHAT_PROFILES")
     if raw_specs:
+        from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+        class _ProfileSpec(BaseModel):
+            """Extra profile from SCIENTIST_CHAT_PROFILES. Credentials stay outside JSON."""
+
+            model_config = ConfigDict(extra="forbid")
+
+            model: str = Field(min_length=1, max_length=200)
+            label: str | None = Field(default=None, max_length=128)
+            base_url: str = DEFAULT_ENDPOINT
+            allow_hosted: bool = False
+            timeout_seconds: float = 60.0
+            max_steps: int = 6
+            max_output_tokens: int = 1024
+            max_tool_chars: int = 16_000
+            max_total_tool_chars: int = 80_000
+            max_context_chars: int = 120_000
+            turn_timeout_seconds: float = 240.0
+            enable_thinking: bool | None = None
+
         try:
             decoded = json.loads(raw_specs)
         except json.JSONDecodeError as exc:
@@ -435,6 +443,10 @@ def _chat_profiles_from_args(
 
 
 def _load_specs(path: str) -> list[NewExperiment]:
+    from pydantic import ValidationError
+
+    from .models import NewExperiment
+
     try:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -521,6 +533,8 @@ def _base_url(args: argparse.Namespace) -> str:
 
 
 def _link(args: argparse.Namespace, repo: ResearchRepository, alias: str | None) -> str:
+    from .search import IMAGE_SUFFIXES, file_link
+
     base = _base_url(args)
     commit = repo.resolve_revision(args.id, commit=args.revision)
     if args.file is not None:
@@ -567,7 +581,16 @@ def _selection(args: argparse.Namespace) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    # Only skip unrelated subparsers for known local client invocations. Argparse
+    # still validates the entire original argument list, including the alias.
+    command = argv
+    if argv and argv[0] == "--repo":
+        command = argv[2:]
+    elif argv and argv[0].startswith("--repo="):
+        command = argv[1:]
+    client_only = bool(command and command[0] in {"explorer", "selection"})
+    args = build_parser(client_only=client_only).parse_args(argv)
     try:
         if args.command == "explorer":
             _explorer(args)
@@ -595,18 +618,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise InvalidArgumentError("repos lists all aliases, omit --repo")
             print(json.dumps(_configured_paths(args.repos), default=str, indent=2))
             return 0
+        from .models import NewExperiment
+        from .repository import ResearchRepository
+
         path, alias = _target(args)
         # Replacement refs are local overlays; a worker fetches the original object.
         repo = ResearchRepository(path, use_replace_refs=args.command not in {"run", "runs"})
         if args.command == "link":
             print(_link(args, repo, alias))
         elif args.command == "search":
+            from .search import search
+
             base = _base_url(args)
             result = search(repo, args.query, alias=alias, limit=args.limit)
             for hit in result["hits"]:
                 hit["url"] = base + hit["url"]
             print(json.dumps(result, indent=2, ensure_ascii=False))
         elif args.command == "audit":
+            from . import monitor
+            from .audit import audit
 
             def read_runs():
                 return monitor.RunCache().read(repo.path, None, [])
@@ -619,6 +649,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(json.dumps(report, indent=2, ensure_ascii=False))
         elif args.command == "literature":
+            from .literature import literature
+
             report = literature(repo, alias)
             if args.view == "audit":
                 report["findings"] = [
@@ -674,6 +706,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(experiment.model_dump_json(indent=2))
         elif args.command == "run":
+            from . import runner
+
             result = runner.run_experiment(
                 repo,
                 args.id,
@@ -689,6 +723,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(json.dumps(result, indent=2))
         elif args.command == "runs":
+            from . import runner
+
             result = runner.list_runs(
                 repo,
                 args.id,

@@ -16,6 +16,12 @@ the external coding agent for research, code changes, and experiment runs.
 
 ## Start a research session
 
+For an Explorer navigation request with a known repository and target, go
+straight to [Show evidence](#show-evidence-in-a-following-explorer-tab).
+Reuse an already verified repository mapping. Capture any selection needed
+for the task before navigating. Run the research checks below when needed
+for analysis, without delaying a known view.
+
 1. From this checkout, run `scientist repos` to discover the Explorer's local
    alias-to-path mapping. For a custom TOML file put `--repos PATH` before
    the command on every invocation. An empty mapping means use an explicit
@@ -88,6 +94,20 @@ configured server guard the current repository with `--repo @alias`.
 Standalone navigation takes no repository flags. Use `--port N` for a
 custom port. The running server owns the repository mapping.
 
+When asked to show and explain something, navigate as soon as you have a
+verified target. Capture any selection the question depends on first, since
+navigation changes it. If the experiment and file are already known, open
+the file directly before doing the broader analysis. For a request about
+the latest version, the server resolves the tip and returns its full commit.
+Use that revision for your explanation. Always pass the exact revision for
+historical or selected evidence.
+
+Use one command per requested view. `open` already selects the experiment,
+`show` already frames it, and `highlight` accepts multiple IDs or a traversal
+with `--fit`. Skip redundant graph scans, intermediate views and confirmation
+queries. The command waits for the tab's acknowledgment. Check its result
+before issuing another command or reporting success.
+
 ```sh
 scientist --repo @compression explorer show ID --revision FULL_SHA
 scientist --repo @compression explorer highlight ID --ancestors --fit
@@ -97,9 +117,8 @@ scientist --repo @compression explorer open ID --revision FULL_SHA --file PATH -
 Use verified IDs, pins and paths. Use `explorer graph` to return to the
 graph, `explorer fit` to frame the selection and `explorer clear` to clear
 it. This preserves comparison pins. Use `explorer switch ALIAS` for a
-requested repository change, which resets the tab's pins. Wait for
-each command to succeed before continuing. If the tab is unavailable or
-the agent is remote, share a pinned link. Navigation changes the shared
+requested repository change, which resets the tab's pins. If the tab is
+unavailable or the agent is remote, share a pinned link. Navigation changes the shared
 selection and grants no permission to run experiments or modify files.
 
 ## Global and experiment-specific instructions

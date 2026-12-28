@@ -610,6 +610,19 @@ scientist explorer switch compression
 Substitute IDs, paths, lines and configured aliases from your repository.
 For a custom port use `scientist explorer --port 9000 show double-q`.
 
+For quick navigation, ask for the final view directly. For example,
+“Open line 12 of double-q's experiment.md and explain the result” needs
+only the `open` command above. The agent can display the file before
+starting its analysis. To see a whole lineage, combine `--ancestors` and
+`--fit` in a single `highlight` command.
+
+The `explorer` and `selection` commands contact the local server directly
+without loading the Git or analysis modules. Before navigating to an
+experiment, the tab checks the current branch tips, even with **Live updates**
+off. It reuses the graph if they match. Changed tips, a stale graph or a
+failed tip check trigger a full graph load. Historical targets still open
+at the exact commit requested.
+
 - **show** and **open** select one experiment at its current commit. Supply
   `--revision FULL_SHA` for a historical revision. File paths are relative
   to that commit. A one-based `--line` opens text at the requested source line.

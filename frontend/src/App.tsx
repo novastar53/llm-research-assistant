@@ -23,7 +23,7 @@ import { Literature } from './Literature'
 import type { GraphMode } from './literatureGraph'
 import { useLiterature } from './useLiterature'
 import type { Paper } from './types'
-import { publishSelection, snapshot, useLive } from './live'
+import { changed, publishSelection, snapshot, useLive } from './live'
 import { useExplorerSearch } from './search'
 import { reducer } from './state'
 import { experimentLink, parseFileTarget, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
@@ -203,7 +203,16 @@ export default function App() {
   const agent = useAgent(initialized && !!state.graph, async (command, signal) => {
     if (command.action === 'switch') return
     const targeted = 'id' in command || 'ids' in command
-    const graph = targeted ? await api.graph(signal) : state.graph!
+    // Verify tips even with live updates off or the terminal in focus.
+    // A failed check must never turn a cached graph into a verified one.
+    let reload = false
+    if (targeted) {
+      const heads = state.stale ? null : await api.heads(signal).catch(() => null)
+      if (signal.aborted) return
+      reload = !heads || changed(state.graph!, heads)
+    }
+    const graph = reload ? await api.graph(signal) : state.graph!
+    if (signal.aborted) return
     const available = new Set(graph.nodes.map(n => n.manifest.id))
     let ids = 'id' in command ? [command.id] : 'ids' in command ? command.ids : []
     if (ids.some(id => !available.has(id))) throw new Error('Experiment disappeared')
@@ -218,7 +227,7 @@ export default function App() {
     if (signal.aborted) return
     // Apply the complete target before acknowledging. A failed load leaves the old view intact.
     const actions: Parameters<typeof reducer>[1][] = []
-    if (targeted) {
+    if (reload) {
       graphLoad.current++
       actions.push({ type: 'graph_loaded', graph })
     }
