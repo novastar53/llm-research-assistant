@@ -50,7 +50,7 @@ jobs:
       - name: Prepare the local Scientist installation
         run: |
           uv sync --dev --locked
-          uv run --no-sync pytest -q tests/test_desktop.py tests/test_desktop_watch.py tests/test_desktop_preferences.py
+          uv run --no-sync pytest -q tests/test_desktop.py tests/test_desktop_watch.py tests/test_desktop_preferences.py tests/test_macos_release.py
           npm ci --prefix frontend
           npm run build --prefix frontend
       - name: Compile the Apple Silicon app as well as the native Intel build
@@ -125,7 +125,7 @@ jobs:
 
   verify-release:
     name: Verify release assets
-    needs: [desktop, package]
+    needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -149,7 +149,7 @@ jobs:
 
   publish:
     name: Publish macOS release
-    needs: verify-release
+    needs: [desktop, verify-release]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'novastar53/llm-research-assistant'
     permissions:
       contents: write
