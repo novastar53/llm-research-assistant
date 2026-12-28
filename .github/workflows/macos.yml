@@ -1,0 +1,65 @@
+name: macOS Explorer
+
+on:
+  pull_request:
+    paths:
+      - 'macos/**'
+      - 'src/scientist/desktop.py'
+      - 'tests/test_desktop.py'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-explorer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: macOS app and WebKit smoke test
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.5.20"
+      - name: Prepare the local Scientist installation
+        run: |
+          uv sync --dev --locked
+          uv run --no-sync pytest -q tests/test_desktop.py
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+      - name: Compile the Apple Silicon app as well as the native Intel build
+        run: |
+          xcrun swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx13.0 \
+            macos/main.swift macos/Explorer.swift macos/Server.swift -o "$RUNNER_TEMP/explorer-arm64"
+          lipo "$RUNNER_TEMP/explorer-arm64" -verify_arch arm64
+      - name: Build the native window and verify the installed bundle
+        run: |
+          bash macos/install.sh --monitor-runs --output-dir "$RUNNER_TEMP/Apps"
+          app="$RUNNER_TEMP/Apps/Research Explorer.app"
+          codesign --verify --strict "$app"
+          test -s "$app/Contents/Resources/AppIcon.icns"
+          plutil -lint "$app/Contents/Info.plist"
+      - name: Exercise the window and server lifecycle
+        run: |
+          app="$RUNNER_TEMP/Apps/Research Explorer.app"
+          fixture="$RUNNER_TEMP/research repository"
+          git init -q -b main "$fixture"
+          git -C "$fixture" -c user.name=Test -c user.email=test@example.com commit --allow-empty -qm Initial
+          printf '[repositories]\nlab = "%s"\n' "$fixture" > "$RUNNER_TEMP/repos.toml"
+          # Swap only the entry point for the smoke harness, never ship test hooks.
+          xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
+            macos/Smoke.swift macos/Explorer.swift macos/Server.swift \
+            -o "$app/Contents/MacOS/ResearchExplorer"
+          codesign --force --sign - "$app"
+          "$app/Contents/MacOS/ResearchExplorer" "$RUNNER_TEMP/repos.toml"
+          .venv/bin/python -c 'import socket; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1",8000)); s.listen()'
