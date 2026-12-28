@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from itertools import islice
 from pathlib import Path
+from threading import Lock
 
 from pydantic import ValidationError
 
@@ -27,6 +28,7 @@ from .errors import (
     UnsupportedPathError,
 )
 from .git import Git, TreeEntry, resolve_git_dir
+from .graph_cache import GraphCache, detached
 from .models import (
     HEX_PATTERN,
     ID_PATTERN,
@@ -62,7 +64,13 @@ class ResearchRepository:
     of this class hold no open Git resources and never modify the repository.
     """
 
-    def __init__(self, path: str | Path, *, use_replace_refs: bool = True) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        use_replace_refs: bool = True,
+        graph_cache: GraphCache | None = None,
+    ) -> None:
         self.path = Path(path)
         git_dir = resolve_git_dir(self.path)
         self._git = Git(git_dir, use_replace_refs=use_replace_refs)
@@ -73,6 +81,9 @@ class ResearchRepository:
                 "needs at least one commit"
             )
         self._oid_length = 64 if self._object_format == "sha256" else 40
+        self._graph_cache = graph_cache
+        self._graph_lock = Lock()
+        self._overrides = self._git.history_override_paths() if graph_cache else ()
 
     # --- public read API ---------------------------------------------------
 
@@ -93,35 +104,77 @@ class ResearchRepository:
     def get_graph(self) -> ExperimentGraph:
         """Discover experiment branches and build the validated DAG.
 
-        Refs are read once into a captured snapshot; each manifest is then
-        read at its captured object ID. A malformed branch in the reserved
-        namespace fails the whole request with a typed error naming the
-        branch and reason.
+        Always capture fresh refs. Only the Explorer opts into reusing
+        previously validated objects. Invalid updates fail the whole request.
         """
-        refs = self._git.for_each_ref(EXPERIMENT_PREFIX)
-        nodes: dict[str, Experiment] = {}
-        manifests = self._manifests(oid for _, oid in refs)
-        for (refname, oid), manifest in zip(refs, manifests, strict=True):
+        cache = self._graph_cache
+        if cache is None or not self._overrides:
+            return self._build_graph(self._git.for_each_ref(EXPERIMENT_PREFIX))
+
+        with self._graph_lock:
+            captured = self._git.for_each_ref(EXPERIMENT_PREFIX, "refs/replace/")
+            refs = [(ref, oid) for ref, oid in captured if ref.startswith(EXPERIMENT_PREFIX)]
+            if len(refs) != len(captured) or any(path.exists() for path in self._overrides):
+                # Replacements, grafts and shallow boundaries can change the meaning
+                # of a commit or its ancestry without advancing a branch.
+                cache.discard(self._git)
+                return self._build_graph(refs)
+            previous = cache.get(self._git)
+            prior = {BRANCH_PREFIX + n.branch: n for n in previous.graph.nodes} if previous else {}
+            changed = [
+                (ref, oid) for ref, oid in refs if ref not in prior or prior[ref].commit != oid
+            ]
+            if previous and not changed and len(refs) == len(prior):
+                return detached(previous.graph)
+            retained = {
+                prior[ref].manifest.id: prior[ref]
+                for ref, oid in refs
+                if ref in prior and prior[ref].commit == oid
+            }
+            graph = self._build_graph(changed, retained, previous.graph if previous else None)
+            if cache.store(self._git, graph, previous):
+                return detached(graph)
+            return graph
+
+    def _build_graph(
+        self,
+        changed: list[tuple[str, str]],
+        retained: dict[str, Experiment] | None = None,
+        previous: ExperimentGraph | None = None,
+    ) -> ExperimentGraph:
+        nodes = dict(retained or {})
+        manifests = self._manifests(oid for _, oid in changed)
+        for (refname, oid), manifest in zip(changed, manifests, strict=True):
             node = self._discover_node(refname, oid, manifest)
             if node.manifest.id in nodes:
                 raise GraphError(f"duplicate experiment ID: {node.manifest.id}")
             nodes[node.manifest.id] = node
 
-        # All tips have already passed branch, commit and manifest checks.
-        # Historical pins need their own identity and reachability checks.
+        # An immutable commit keeps its identity. Ancestry proofs, however,
+        # apply only while the parent experiment still has the same tip.
+        identities: dict[str, str | ManifestError | None] = {}
+        verified: set[tuple[str, str]] = set()
+        edges: list[Edge] = []
+        if previous:
+            identities.update((n.commit, n.manifest.id) for n in previous.nodes)
+            for edge in previous.edges:
+                # The child manifest defines the edge, even if its parent has moved.
+                if retained and edge.target in retained:
+                    edges.append(edge)
+                identities[edge.source_commit] = edge.source
+                if retained and edge.source in retained:
+                    verified.add((edge.source, edge.source_commit))
         historical = dict.fromkeys(
             parent.commit
             for node in nodes.values()
             for parent in node.manifest.parents
             if parent.id in nodes
             and parent.commit != nodes[parent.id].commit
+            and parent.commit not in identities
             and len(parent.commit) == self._oid_length
         )
-        identities = {}
         for oid, result in zip(historical, self._manifests(historical), strict=True):
             identities[oid] = result.id if isinstance(result, ExperimentManifest) else result
-        verified: set[tuple[str, str]] = set()
-        edges: list[Edge] = []
         for node in nodes.values():
             child_id = node.manifest.id
             for parent in node.manifest.parents:
@@ -137,6 +190,8 @@ class ResearchRepository:
                         node.branch, parent, parent_node.commit, identities.get(parent.commit)
                     )
                     verified.add(key)
+                if retained and child_id in retained:
+                    continue
                 edges.append(
                     Edge(
                         source=parent.id,
@@ -181,10 +236,22 @@ class ResearchRepository:
     # --- committed file inspection (spec section 3.3) ------------------------
 
     def commit_dates(self, graph: ExperimentGraph) -> dict[str, str]:
-        """Read committer dates for the captured heads in a single Git process."""
-        if not graph.nodes:
+        """Look up only missing dates. Never mix a newer ref view into this response."""
+        commits = [node.commit for node in graph.nodes]
+        if self._graph_cache is None:
+            return self._read_dates(commits)
+        with self._graph_lock:
+            snapshot = self._graph_cache.get(self._git)
+            if snapshot is None or commits != [n.commit for n in snapshot.graph.nodes]:
+                return self._read_dates(commits)
+            missing = [oid for oid in commits if oid not in snapshot.dates]
+            snapshot.dates.update(self._read_dates(missing))
+            return dict(snapshot.dates)
+
+    def _read_dates(self, commits: list[str]) -> dict[str, str]:
+        if not commits:
             return {}
-        revisions = "".join(f"{node.commit}\n" for node in graph.nodes)
+        revisions = "".join(f"{commit}\n" for commit in commits)
         output = self._git.run_checked(
             "log",
             "--no-walk",

@@ -40,6 +40,7 @@ from .chat import (
 from .chat_provider import ChatProvider
 from .errors import InvalidArgumentError, ScientistError, UnsupportedContentError
 from .evidence import IMAGE_MEDIA_TYPES, Selection
+from .graph_cache import GraphCache
 from .literature import literature
 from .models import Experiment, ExperimentGraph, FileListing, TextFile
 from .navigation import register_navigation
@@ -177,7 +178,10 @@ def create_app(
     """
     configured = isinstance(repo_path, dict)
     paths = repo_path if isinstance(repo_path, dict) else {"default": repo_path}
-    repositories = {key: ResearchRepository(path) for key, path in paths.items()}
+    graph_cache = GraphCache()
+    repositories = {
+        key: ResearchRepository(path, graph_cache=graph_cache) for key, path in paths.items()
+    }
     default = next(iter(repositories))
     app = FastAPI(title="LLM Scientist Explorer")
     if chat_config is not None and chat_profiles is not None:
