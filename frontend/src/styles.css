@@ -788,6 +788,10 @@ img[role=button]:hover, img[role=button][aria-pressed=true], .reader-canvas[aria
 .comparison button { border: none; background: transparent; color: inherit; font-size: inherit; }
 .comparison .comparison-tools button:first-child { color: var(--accent); font-weight: 600; }
 .comparison .pin-open {
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  padding: 5px 8px;
   min-width: 0;
   flex: 1;
   display: grid;
@@ -798,7 +802,13 @@ img[role=button]:hover, img[role=button][aria-pressed=true], .reader-canvas[aria
 }
 .comparison .pin-open > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .comparison .pin-open strong, .comparison .pin-open span:nth-child(4) { color: var(--text); }
-.comparison button:hover { background: var(--accent-soft); color: var(--accent); }
+.comparison .pin-open small {
+  display: block;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.comparison button:hover, .comparison a.pin-open:hover { background: var(--accent-soft); color: var(--accent); }
 @media (max-width: 640px) {
   .agent-evidence { flex-wrap: wrap; gap: 4px 8px; padding: 5px 8px; }
   .agent-evidence span[title] { max-width: 60vw; }

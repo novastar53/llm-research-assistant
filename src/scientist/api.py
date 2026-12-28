@@ -264,7 +264,7 @@ def create_app(
             raise InvalidArgumentError("select a repository alias")
         if (body.excerpt or body.pinned_excerpts) and not _loopback(request):
             raise InvalidArgumentError("sharing evidence requires a local Explorer")
-        body.validate_targets()
+        body.validate_targets(request.state.alias if configured else None, repositories)
         if selection is None or request.state.order > selection[0]:
             updated = datetime.now(UTC).isoformat()
             selection = (request.state.order, request.state.alias, body, updated)
@@ -276,7 +276,10 @@ def create_app(
         if snapshot is None:
             raise InvalidArgumentError("no Explorer selection has been shared")
         _, alias, body, updated = snapshot
-        if "repo" in request.query_params and alias != request.state.alias:
+        active = alias if configured else None
+        if "repo" in request.query_params and (
+            alias != request.state.alias or any(pin.alias != active for pin in body.pinned_excerpts)
+        ):
             raise InvalidArgumentError("selection belongs to another repository")
         repo = repositories[alias]
         # Recheck against Git at read time. Never silently substitute a newer tip.
@@ -284,9 +287,9 @@ def create_app(
             raise InvalidArgumentError("sharing evidence requires a local Explorer")
         return {
             "repository": alias if configured else repo.path.resolve().name,
-            "alias": alias if configured else None,
+            "alias": active,
             "updated_at": updated,
-            **body.resolve(repo),
+            **body.resolve(repo, active, repositories),
         }
 
     def perform_search(

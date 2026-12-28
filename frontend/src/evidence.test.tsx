@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api, ApiClientError } from './api'
+import { route, sessionKey } from './workspace'
 import { capture } from './evidence'
 import { renderMarkdown } from './markdown'
 
@@ -91,6 +92,8 @@ afterEach(async () => {
   await act(async () => root.unmount())
   document.getSelection()?.removeAllRanges()
   host.remove()
+  route.alias = ''
+  sessionStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -346,4 +349,89 @@ it('caps the comparison at eight and permits another pin after removing one', as
   await click('.pin-evidence')
   const pins = vi.mocked(api.share).mock.calls.at(-1)![2]!
   expect(pins.map(p => 'record' in p ? p.record : null)).toEqual([2, 3, 5, 6, 7, 8, 9, 10])
+})
+
+// The picker and Follow agent switch both mount a fresh App in this tab.
+async function visit(alias: string, names = ['alpha', 'beta']) {
+  await act(async () => root.unmount())
+  document.getSelection()?.removeAllRanges()
+  // In production a full page load recomputes sessionKey from the new URL.
+  sessionStorage.removeItem(sessionKey)
+  route.alias = alias
+  vi.mocked(api.repositories).mockResolvedValue(alias ? names : [])
+  vi.mocked(api.share).mockClear()
+  root = createRoot(host)
+  await act(async () => root.render(<App />))
+}
+
+it('keeps distinct pins for identical commits and paths across repository switches', async () => {
+  const start = code.indexOf('return')
+  const coordinates = { id, commit: head, path: 'train.py', start, end: start + 6 }
+  const first = { ...coordinates, alias: 'alpha' }
+  const second = { ...coordinates, alias: 'beta' }
+  async function pin() {
+    await click('.select-trial')
+    await click('.files-toggle')
+    await click('[aria-label="Quick preview train.py"]')
+    const text = host.querySelector('.file-preview')!.firstChild!
+    await highlight(range(text, start, text, start + 6))
+    expect(host.querySelector<HTMLButtonElement>('.pin-evidence')!.disabled).toBe(false)
+    await click('.pin-evidence')
+  }
+
+  await visit('alpha')
+  await pin()
+  expect(api.share).toHaveBeenLastCalledWith([{ id, commit: head }], coordinates, [first])
+  expect(JSON.stringify(sessionStorage)).not.toContain('return 13')
+  await visit('beta')
+  expect(api.share).toHaveBeenLastCalledWith([], undefined, [first])
+  expect(host.querySelector('.pin-open small')?.textContent).toBe('alpha')
+  const link = host.querySelector<HTMLAnchorElement>('a.pin-open')!
+  expect(link.getAttribute('href')).toBe('/repos/alpha/experiments/trial?commit=' + head + '&file=train.py&line=3')
+  await pin()
+  expect(api.share).toHaveBeenLastCalledWith([{ id, commit: head }], coordinates, [first, second])
+  expect(host.querySelectorAll('.comparison li')).toHaveLength(2)
+  await visit('alpha')
+  expect(api.share).toHaveBeenLastCalledWith(expect.any(Array), undefined, [first, second])
+  expect(host.querySelector('button.pin-open small')?.textContent).toBe('alpha')
+  expect(host.querySelector('a.pin-open small')?.textContent).toBe('beta')
+  await click('[aria-label="Remove pin 1"]')
+  await visit('beta')
+  expect(api.share).toHaveBeenLastCalledWith(expect.any(Array), undefined, [second])
+  await click('.comparison-tools button:last-child')
+  await visit('alpha')
+  expect(host.querySelector('.comparison')).toBeNull()
+  expect(api.share).toHaveBeenLastCalledWith(expect.any(Array))
+})
+
+it('isolates standalone mode and allows removing pins for unavailable repositories', async () => {
+  await visit('alpha')
+  await click('.select-trial')
+  await click('.files-toggle')
+  await open('curve.png')
+  await click('.reader-canvas img')
+  await click('.pin-evidence')
+  await visit('')
+  expect(host.querySelector('.comparison')).toBeNull()
+  expect(api.share).toHaveBeenLastCalledWith([])
+  await visit('beta', ['beta'])
+  expect(host.querySelector('.comparison [role=alert]')?.textContent).toContain('unavailable')
+  expect(host.querySelector('a.pin-open')).toBeNull()
+  expect(host.querySelector<HTMLButtonElement>('button.pin-open')!.disabled).toBe(true)
+  await click('[aria-label="Remove pin 1"]')
+  expect(host.querySelector('.comparison')).toBeNull()
+})
+
+it('retains in-memory pins and warns if the browser refuses storage', async () => {
+  await visit('alpha')
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
+  await click('.select-trial')
+  await click('.files-toggle')
+  await open('curve.png')
+  await click('.reader-canvas img')
+  await click('.pin-evidence')
+  expect(host.querySelector('.comparison [role=status]')?.textContent).toContain('Storage unavailable')
+  expect(api.share).toHaveBeenLastCalledWith([{ id, commit: head }],
+    { id, commit: head, path: 'curve.png', type: 'image' },
+    [{ id, alias: 'alpha', commit: head, path: 'curve.png', type: 'image' }])
 })

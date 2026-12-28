@@ -73,5 +73,8 @@ installation, and publication.
 
 When the user asks about selected evidence, run `scientist selection` on
 the Explorer host. Check the repository, experiment IDs and full commits
-before reading the pinned files. Use `scientist explorer open` to show a
+before reading the pinned files. For comparisons, resolve each entry in
+`pinned_excerpts` using its own `alias` and full commit. Only fall back to
+the active repository when the pin omits its alias.
+Use `scientist explorer open` to show a
 file when requested and **Follow agent** is enabled.

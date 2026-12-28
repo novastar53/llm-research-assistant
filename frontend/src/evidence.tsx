@@ -13,6 +13,8 @@ export type Excerpt = {
   path: string
 } & ({ start: number; end: number } | ResultSelector)
 
+export type PinnedExcerpt = Excerpt & { alias?: string }
+
 export interface Evidence {
   excerpt?: Excerpt
   label: string

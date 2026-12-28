@@ -21,7 +21,8 @@ for analysis, without delaying a known view.
    alias-to-path mapping. For a custom TOML file put `--repos PATH` before
    the command on every invocation. An empty mapping means use an explicit
    repository path. A remote session needs its own accessible checkouts.
-2. Match the user's project to one alias and verify its path. Ask if ambiguous.
+2. Match the user's project to its alias and verify its path. For a comparison
+   spanning repositories, verify each alias separately. Ask if ambiguous.
    For "these experiments", "the selected experiments" or a question about
    a selected passage, row, JSON value, image or notebook plot, run
    `scientist selection` on the Explorer host (use `--port N` if needed).
@@ -59,10 +60,13 @@ for analysis, without delaying a known view.
 ## Interpret selected evidence
 
 For a comparison of pinned items, use the ordered `pinned_excerpts` from
-one `scientist selection` snapshot. Check each item's ID and full commit
-against the repository independently of the current `experiments` list,
-which may be empty. One experiment can appear at multiple revisions.
-Do not count a matching active `excerpt` twice. Cite each item's path,
+one `scientist selection` snapshot. Resolve each pin's own `alias` via
+`scientist repos` using the same server configuration. An omitted pin alias
+uses the snapshot's top-level alias. Verify the path separately in standalone
+mode. Check the ID and full commit in that checkout even if another pin has
+the same coordinates. The top-level `experiments` list and active `excerpt`
+belong only to the current repository. The list may be empty.
+Do not count a matching active `excerpt` twice. Cite each item's alias, path,
 revision and coordinates. Check that metrics, units, datasets and splits
 are comparable before drawing conclusions. If a pin fails to resolve,
 report which one and ask for it to be replaced or removed.
@@ -112,7 +116,8 @@ scientist --repo @compression explorer open ID --revision FULL_SHA --file PATH -
 Use verified IDs, pins and paths. Use `explorer graph` to return to the
 graph, `explorer fit` to frame the selection and `explorer clear` to clear
 it. This preserves comparison pins. Use `explorer switch ALIAS` for a
-requested repository change, which resets the tab's pins. If the tab is
+requested repository change. This preserves comparison pins in the same tab.
+If the tab is
 unavailable or the agent is remote, share a pinned link. Navigation changes the shared
 selection and grants no permission to run experiments or modify files.
 

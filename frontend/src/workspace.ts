@@ -23,8 +23,9 @@ export function scoped(url: string, alias = route.alias) {
   return alias ? url + (url.includes('?') ? '&' : '?') + 'repo=' + encodeURIComponent(alias) : url
 }
 
-export function experimentLink(id: string, commit: string) {
-  return root + '/experiments/' + encodeURIComponent(id) + '?commit=' + encodeURIComponent(commit)
+export function experimentLink(id: string, commit: string, alias = route.alias) {
+  const base = alias ? '/repos/' + encodeURIComponent(alias) : ''
+  return base + '/experiments/' + encodeURIComponent(id) + '?commit=' + encodeURIComponent(commit)
 }
 
 export function resolvePin(prefix: string, commits: ExperimentCommit[]) {
@@ -67,8 +68,8 @@ export function restoreViewport() {
   return undefined
 }
 
-export function fileLink(id: string, commit: string, path: string, line?: number) {
-  return experimentLink(id, commit) + '&file=' + encodeURIComponent(path) +
+export function fileLink(id: string, commit: string, path: string, line?: number, alias = route.alias) {
+  return experimentLink(id, commit, alias) + '&file=' + encodeURIComponent(path) +
     (line === undefined ? '' : '&line=' + line)
 }
 

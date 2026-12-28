@@ -1,4 +1,4 @@
-import type { Excerpt } from './evidence'
+import type { Excerpt, PinnedExcerpt } from './evidence'
 import { scoped } from './workspace'
 import type {
   ApiError,
@@ -105,7 +105,7 @@ export const api = {
   runs: (id: string, signal: AbortSignal, recheck?: string[]): Promise<RunHistory> =>
     getJson(monitorUrl(`/api/experiments/${encodeURIComponent(id)}/runs`, recheck), signal, { 'X-Scientist-Monitor': '1' }),
   heads: (signal: AbortSignal) => getJson<Record<string, string>>('/api/heads', signal),
-  share: (experiments: { id: string; commit: string }[], excerpt?: Excerpt, pins?: Excerpt[]) =>
+  share: (experiments: { id: string; commit: string }[], excerpt?: Excerpt, pins?: PinnedExcerpt[]) =>
     postJson('/api/selection', { experiments, excerpt, pinned_excerpts: pins }),
   repositories: (signal?: AbortSignal): Promise<string[]> => getJson('/api/repositories', signal),
   graph: (signal?: AbortSignal): Promise<Graph> => getJson('/api/graph', signal),
