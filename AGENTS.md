@@ -458,7 +458,11 @@ starting. Use the repository's documented workflow.
    returned fingerprint as permission. Reuse the run ID during recovery.
    With approval, use `collect` and verify the final snapshot before
    `release --confirm-pod`. Report the Pod ID and continuing charges if
-   cleanup is unconfirmed.
+   cleanup is unconfirmed. When resuming Runpod work or checking for
+   ongoing charges, use `scientist runpod orphans` on the controller.
+   Scope with `scientist --repo PATH runpod orphans` for a single project.
+   Preserve uncertain Pods and investigate them. A candidate is a prompt
+   to check results and ask for cleanup approval, never a deletion order.
 5. **Monitor and preserve evidence.** Use `rex status`, `rex inspect`, and
    `rex stream` for rex workloads. Retrieve checksum-verified snapshots using
    `rex pull --json` and check snapshot finality, run state, and exit status.

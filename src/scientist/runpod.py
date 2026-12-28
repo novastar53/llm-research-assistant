@@ -199,17 +199,23 @@ def _pod(api, state, *, missing_ok=False):
     require(re.fullmatch(r"[A-Za-z0-9_-]+", pod_id), "Invalid Pod ID")
     pod = api.request("/pods/" + pod_id, missing_ok=missing_ok)
     if pod is not None:
-        expected = rental["pod"]
-        require(
-            pod["id"] == pod_id
-            and pod["createdAt"] == state["created_at"]
-            and all(pod[k] == expected[k] for k in ("name", "image", "disk", "cloud"))
-            and pod["dataCenterId"] == expected["dataCenterIds"][0]
-            and all(pod["gpu"][k] == expected["gpu"][k] for k in ("count", "id"))
-            and pod["mounts"]["persistent"] == expected["mounts"]["persistent"],
-            "Pod identity or configuration changed",
-        )
+        _verify_pod(state, pod)
     return pod
+
+
+def _verify_pod(state, pod):
+    rental = state["plan"]["rental"]
+    pod_id = state["pod_id"]
+    expected = rental["pod"]
+    require(
+        pod["id"] == pod_id
+        and pod["createdAt"] == state["created_at"]
+        and all(pod[k] == expected[k] for k in ("name", "image", "disk", "cloud"))
+        and pod["dataCenterId"] == expected["dataCenterIds"][0]
+        and all(pod["gpu"][k] == expected["gpu"][k] for k in ("count", "id"))
+        and pod["mounts"]["persistent"] == expected["mounts"]["persistent"],
+        "Pod identity or configuration changed",
+    )
 
 
 def _allocate(repo, binary, api, path, state, preview):
@@ -329,6 +335,7 @@ def _linked(plan, inspection):
     run = runner.run_summary(inspection, plan["run_id"], plan["repository"])
     require(
         run
+        and inspection["status"].get("run_id") == plan["run_id"]
         and all(run[k] == plan[k] for k in ("experiment_id", "source_commit", "host"))
         and digest(inspection["manifest"]["configuration"]) == plan["config_sha256"],
         "Unverified rex manifest or run identity",
@@ -391,6 +398,16 @@ def _verify_final(state):
     _snapshot(state["plan"], directory, index)
 
 
+def _inspect(plan, binary, query):
+    run_id = plan["run_id"]
+    target = query(binary, "pull", run_id, "--dry-run", "--json")["target"]
+    require(
+        all(target[k] == plan[k] for k in ("host", "root", "run_id")),
+        "Registered rex target differs",
+    )
+    return _linked(plan, query(binary, "inspect", run_id, "--json"))
+
+
 def _monitor(args, api, path, state):
     plan = state["plan"]
     summary = _summary(state)
@@ -404,13 +421,7 @@ def _monitor(args, api, path, state):
         require(args.action == "status", "No launch to collect")
         return summary
     binary = runner._executable(args.rex or plan["rex_binary"], resources=True)
-    target = runner._rex(binary, "pull", args.run_id, "--dry-run", "--json")["target"]
-    require(
-        all(target[k] == plan[k] for k in ("host", "root", "run_id")),
-        "Registered rex target differs",
-    )
-    inspection = runner._rex(binary, "inspect", args.run_id, "--json")
-    summary["run"] = _linked(plan, inspection)
+    summary["run"] = _inspect(plan, binary, runner._rex)
     if args.action == "collect":
         root = args.destination.expanduser().resolve()
         result = runner._rex(binary, "pull", args.run_id, "--destination", str(root), "--json")
@@ -481,17 +492,32 @@ def _dispatch(repo_path, args, api, path, state):
 
 
 def execute(repo_path, args):
-    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,78}", args.run_id), "Invalid rex run ID")
     # Keep the API secret out of Git, ssh, rex, and local workload subprocesses.
     token = os.environ.pop("RUNPOD_API_KEY", None)
     state = {}
     try:
         root = Path.home() / ".local/state/scientist/runpod"
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        scanning = args.action == "orphans"
+        if not scanning:
+            require(
+                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,78}", args.run_id), "Invalid rex run ID"
+            )
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(
-            not root.is_symlink() and not root.stat().st_mode & 0o077,
+            not root.is_symlink()
+            and (not root.exists() or (root.is_dir() and not root.stat().st_mode & 0o077)),
             "Use a private Runpod receipt directory (0700)",
         )
+        if scanning:
+            from .runpod_orphans import scan
+
+            require(args.grace_minutes >= 0, "--grace-minutes must be nonnegative")
+            identity = None
+            if args.repo is not None:
+                repo = ResearchRepository(repo_path, use_replace_refs=False)
+                identity = runner._repository_identity(repo.remote_url(args.remote))
+            api = Client(token)
+            return scan(root, api, _account(api), identity, args)
         path = root / (args.run_id + ".json")
         with path.with_suffix(".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
