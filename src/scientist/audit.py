@@ -7,7 +7,6 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from functools import lru_cache
 from html import unescape
 from posixpath import normpath
 from typing import Any
@@ -24,6 +23,7 @@ from .errors import (
 )
 from .freshness import newer_results
 from .models import ExperimentStatus, FileKind
+from .recent import RepositoryReads
 from .repository import MAX_PREVIEW_BYTES, ResearchRepository
 from .search import _texts, file_link
 
@@ -97,7 +97,10 @@ def _links(text: str):
                 yield number, path, link["label"]
 
 
-@lru_cache(maxsize=256)
+tip_cache = RepositoryReads(256)
+
+
+@tip_cache.memoize
 def _check_tip(
     repo: ResearchRepository, commit: str, experiment_id: str, completed: bool, shallow: bool
 ):

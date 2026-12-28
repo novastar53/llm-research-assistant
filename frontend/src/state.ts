@@ -1,3 +1,4 @@
+import { graphIndex } from './graphIndex'
 import type { ApiError, Graph } from './types'
 
 /** Which revision of the selected experiment is being viewed. */
@@ -84,7 +85,7 @@ export function reducer(state: ExplorerState, action: Action): ExplorerState {
   const selection = new Map(action.type === 'select' && !state.selection.has(action.id)
     ? [] : state.selection)
   if (action.type === 'graph_loaded') {
-    const ids = new Set(action.graph.nodes.map((node) => node.manifest.id))
+    const ids = graphIndex(action.graph)
     for (const id of selection.keys()) if (!ids.has(id)) selection.delete(id)
   }
   if (next.selectedId) selection.set(next.selectedId, next.revision)
@@ -118,9 +119,7 @@ function inspect(state: ExplorerState, action: Exclude<Action, { type: 'toggle' 
     case 'deselect':
       return { ...state, selectedId: null, revision: { kind: 'head' }, requestedFile: null }
     case 'graph_loaded': {
-      const stillThere = action.graph.nodes.some(
-        (node) => node.manifest.id === state.selectedId,
-      )
+      const stillThere = state.selectedId !== null && graphIndex(action.graph).has(state.selectedId)
       return {
         ...state,
         graph: action.graph,

@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from itertools import chain
-from threading import Lock
 
 from .git import Git
 from .models import ExperimentGraph
+from .recent import RecentCache
 
 
 def detached(graph: ExperimentGraph) -> ExperimentGraph:
@@ -22,7 +21,6 @@ def detached(graph: ExperimentGraph) -> ExperimentGraph:
 @dataclass
 class Snapshot:
     graph: ExperimentGraph
-    weight: int
     dates: dict[str, str] = field(default_factory=dict)
 
 
@@ -35,23 +33,17 @@ class GraphCache:
     """
 
     def __init__(self, *, max_repos: int = 4, max_bytes: int = 4 * 1024 * 1024) -> None:
-        if max_repos < 1 or max_bytes < 1:
-            raise ValueError("graph cache limits must be positive")
-        self._max_repos = max_repos
         self._max_bytes = max_bytes
-        self._lock = Lock()
-        self._recent: OrderedDict[Git, Snapshot] = OrderedDict()
+        self._recent = RecentCache[Git, Snapshot](max_repos, budget=max_bytes)
 
     def get(self, key: Git) -> Snapshot | None:
-        with self._lock:
-            snapshot = self._recent.get(key)
-            if snapshot is not None:
-                self._recent.move_to_end(key)
-            return snapshot
+        return self._recent.get(key)
+
+    def expire(self) -> None:
+        self._recent.expire()
 
     def discard(self, key: Git) -> None:
-        with self._lock:
-            self._recent.pop(key, None)
+        self._recent.pop(key)
 
     def store(self, key: Git, graph: ExperimentGraph, previous: Snapshot | None) -> bool:
         # Use serialized metadata as a size proxy. Stop before serializing a
@@ -64,12 +56,4 @@ class GraphCache:
                 return False
         dates = previous.dates if previous else {}
         retained = {n.commit: dates[n.commit] for n in graph.nodes if n.commit in dates}
-        with self._lock:
-            self._recent.pop(key, None)
-            self._recent[key] = Snapshot(graph, weight, retained)
-            while (
-                len(self._recent) > self._max_repos
-                or sum(item.weight for item in self._recent.values()) > self._max_bytes
-            ):
-                self._recent.popitem(last=False)
-        return True
+        return self._recent.put(key, Snapshot(graph, retained), weight)

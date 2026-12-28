@@ -6,7 +6,6 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from functools import lru_cache
 from io import BytesIO
 from typing import Annotated, Any, Literal
 
@@ -15,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .chat_tools import is_secret_path
 from .errors import GitError, InvalidArgumentError, ManifestError, RefConflictError
 from .models import ID_PATTERN, ExperimentManifest
+from .recent import RepositoryReads
 from .repository import MANIFEST_PATH, MAX_MANIFEST_BYTES, ResearchRepository
 
 MAX_HISTORY = 20_000
@@ -95,7 +95,8 @@ def _walk(repo: ResearchRepository, heads: tuple[tuple[str, str], ...]):
     return rows[:MAX_HISTORY], len(rows) > MAX_HISTORY
 
 
-_cached_walk = lru_cache(maxsize=1)(_walk)
+walk_cache = RepositoryReads(1)
+_cached_walk = walk_cache.memoize(_walk)
 
 
 def _owners(repo: ResearchRepository, commits: list[str]) -> dict[str, str]:
