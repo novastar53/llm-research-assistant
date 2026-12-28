@@ -26,7 +26,8 @@ import { experimentLink, parseFileTarget, resolvePin, restoreSession, root, rout
 import { deferred } from './deferred'
 
 const ChatPanel = deferred('Copilot', () => import('./ChatPanel').then(m => m.ChatPanel))
-const Reader = deferred('reader', () => import('./Reader').then(m => m.Reader))
+const loadReader = () => import('./Reader').then(m => m.Reader)
+const LazyReader = deferred('reader', loadReader)
 const RunDashboard = deferred('runs', () => import('./RunDashboard').then(m => m.RunDashboard))
 const HealthDashboard = deferred('health dashboard', () => import('./HealthDashboard').then(m => m.HealthDashboard))
 const Timeline = deferred('timeline', () => import('./Timeline').then(m => m.Timeline))
@@ -36,9 +37,11 @@ const DEFAULT_SIDE_WIDTH = 420
 const MIN_SIDE_WIDTH = 280
 
 type Theme = 'dark' | 'light'
+type ActiveReader = ReaderSession & { requestId?: number; view?: typeof LazyReader }
 
 export default function App() {
-  const [reader, setReader] = useState<(ReaderSession & { requestId?: number }) | null>(null)
+  const [reader, setReader] = useState<ActiveReader | null>(null)
+  const Reader = reader?.view ?? LazyReader
   const [saved] = useState(restoreSession)
   const [state, dispatch] = useReducer(reducer, saved.state)
   const [health, setHealth] = useState(false)
@@ -240,9 +243,14 @@ export default function App() {
       ids = [...options[command.direction]]
     }
     if (command.action === 'fit' && !ids.length) ids = [...included].filter(id => available.has(id))
-    const file = command.action === 'open' ? await loadTarget({
-      experiment_id: command.id, path: command.path, commit: command.commit, line: command.line,
-    }, signal) : null
+    // Verify the reader can load before replacing the user's view or acknowledging
+    // an agent open. Fetch the module alongside the pinned directory listing.
+    const [file, view] = command.action === 'open' ? await Promise.all([
+      loadTarget({
+        experiment_id: command.id, path: command.path, commit: command.commit, line: command.line,
+      }, signal),
+      loadReader(),
+    ]) : [null]
     if (signal.aborted) return
     // Apply the complete target before acknowledging. A failed load leaves the old view intact.
     const actions: Parameters<typeof reducer>[1][] = []
@@ -271,7 +279,7 @@ export default function App() {
       }
       actions.forEach(dispatch)
       setReader(previous => file ? {
-        ...file, requestId: (previous?.requestId ?? 0) + 1,
+        ...file, view, requestId: (previous?.requestId ?? 0) + 1,
         repository: route.alias || graph.repository || 'Repository',
       } : null)
       setNavigation({ request: command.request_id, ids, fit: command.action === 'fit' ||

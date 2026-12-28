@@ -120,7 +120,13 @@ it('reveals hidden branches, fits and traverses with the original pins, then cle
 
 it('opens the requested historical source line, returns to graph and stops inside the reader', async () => {
   const open = { action: 'open', id: 'trial', commit: old, path: 'blog.md', line: 2 }
+  let visibleAtAck = false
+  ack.mockImplementationOnce(async () => {
+    visibleAtAck = !!host.querySelector('dialog.reader[open]')
+    return { ok: true }
+  })
   await send(open)
+  expect(visibleAtAck).toBe(true)
   expect(host.querySelector('dialog.reader mark')?.textContent?.trim()).toBe('two')
   expect(host.querySelector('.reader-crumbs code')?.getAttribute('title')).toBe(old)
   await send({ action: 'graph' })
@@ -248,4 +254,17 @@ it('does not apply a late full graph response after opt-out', async () => {
   await act(async () => { resolve(graph); await pending })
   expect(selected()).toEqual([])
   expect(ack).not.toHaveBeenCalled()
+})
+
+it('rejects an agent open without changing selection if the reader module is unavailable', async () => {
+  await send({ action: 'show', id: 'base', commit: current })
+  vi.doMock('./Reader', () => { throw new Error('Reader download failed') })
+  try {
+    await send({ action: 'open', id: 'trial', commit: old, path: 'blog.md' })
+    expect(JSON.parse(ack.mock.calls.at(-1)![1].body).ok).toBe(false)
+    expect(selected()).toEqual(['base'])
+    expect(host.querySelector('dialog.reader')).toBeNull()
+  } finally {
+    vi.doUnmock('./Reader')
+  }
 })

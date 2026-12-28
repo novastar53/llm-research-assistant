@@ -148,3 +148,42 @@ it('keeps the graph accessible and lets users dismiss a failed module download',
   await click('[role=alert] button')
   expect(close).toHaveBeenCalledOnce()
 })
+
+it('does not replay a dismissed Copilot preview when reopening Files', async () => {
+  const panel = (nonce: number) => <FilePanel experimentId="baseline" revision={{ kind: 'pinned', commit }}
+    requestedFile={{ path: 'run.py', commit, nonce }} />
+  await act(async () => root.render(panel(1)))
+  expect(div.querySelector('.file-preview')?.textContent).toBe(python)
+  await click('.files-toggle')
+  await click('.files-toggle')
+  expect(api.files).toHaveBeenCalledTimes(2)
+  expect(api.file).toHaveBeenCalledTimes(1)
+  expect(div.querySelector('.file-preview')).toBeNull()
+  await click('.files-toggle')
+  await act(async () => root.render(panel(2)))
+  expect(api.file).toHaveBeenCalledTimes(2)
+  expect(div.querySelector('.file-preview')?.textContent).toBe(python)
+})
+
+it('rejects quick preview content from the wrong path or commit', async () => {
+  await act(async () => root.render(<FilePanel experimentId="baseline"
+    revision={{ kind: 'pinned', commit }} onRead={vi.fn()} />))
+  await click('.files-toggle')
+  for (const wrong of [{ commit, path: 'wrong.py' }, { commit: 'a'.repeat(40), path: 'run.py' }]) {
+    vi.mocked(api.file).mockResolvedValueOnce({ ...wrong, content: 'wrong content' })
+    await click('[aria-label="Quick preview run.py"]')
+    expect(div.querySelector('.file-preview')).toBeNull()
+    expect(div.textContent).toContain('Unexpected file revision.')
+  }
+})
+
+it('skips image indexing until Markdown actually references a figure', () => {
+  const files = vi.fn(() => listing.files)
+  const resolve = figureResolver({ ...session, listing: { commit, get files() { return files() } } })
+  expect(files).not.toHaveBeenCalled()
+  expect(resolve('https://outside.example/x.png')).toBeUndefined()
+  expect(files).not.toHaveBeenCalled()
+  expect(resolve('plot%201.png')).toBeTruthy()
+  expect(resolve('plot%201.png')).toBeTruthy()
+  expect(files).toHaveBeenCalledTimes(1)
+})

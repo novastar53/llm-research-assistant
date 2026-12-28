@@ -18,8 +18,7 @@ interface DocumentProps {
 }
 
 export function figureResolver({ experimentId, listing, path }: DocumentProps) {
-  const images = new Set(listing.files.filter(file => file.kind === 'file' && isImagePath(file.path))
-    .map(file => file.path))
+  let images: Set<string> | undefined
   return (src: string) => {
     let relative: string
     try { relative = decodeURIComponent(src.split(/[?#]/)[0]) } catch { return }
@@ -32,6 +31,13 @@ export function figureResolver({ experimentId, listing, path }: DocumentProps) {
       } else if (part && part !== '.') parts.push(part)
     }
     const file = parts.join('/')
+    if (!isImagePath(file)) return
+    if (!images) {
+      images = new Set()
+      for (const entry of listing.files) {
+        if (entry.kind === 'file' && isImagePath(entry.path)) images.add(entry.path)
+      }
+    }
     if (images.has(file)) return api.rawFileUrl(experimentId, file, listing.commit)
   }
 }

@@ -100,16 +100,22 @@ export function FileTreeList({
 
 export function FilePanel(props: FilePanelProps) {
   const { requestedFile, revision } = props
-  const requested = revision.kind === 'pinned' && requestedFile?.commit === revision.commit
-  const [open, setOpen] = useState(requested)
-  useEffect(() => {
-    if (requested) setOpen(true)
-  }, [requested, requestedFile])
+  // A citation is a one-time request. Remounting the file list after a manual
+  // collapse must not replay it. A fresh click creates a new request object.
+  const [dismissed, setDismissed] = useState<FileRequest | null>()
+  const request = revision.kind === 'pinned' && requestedFile?.commit === revision.commit
+    && requestedFile !== dismissed ? requestedFile : null
+  const [expanded, setExpanded] = useState(false)
+  const open = expanded || !!request
+  function toggle() {
+    if (request) setDismissed(request)
+    setExpanded(!open)
+  }
   return <section className="file-panel">
-    <h3><button className="files-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <h3><button className="files-toggle" aria-expanded={open} onClick={toggle}>
       <span aria-hidden="true">{open ? '▾' : '▸'}</span> Files
     </button></h3>
-    {open && <FileContents {...props} />}
+    {open && <FileContents {...props} requestedFile={request} />}
   </section>
 }
 
@@ -187,9 +193,15 @@ function FileContents({ experimentId, revision, requestedFile, onRead, onEvidenc
     previewAbort.current = controller
     api
       .file(experimentId, path, commit, controller.signal)
-      .then(value => { if (!controller.signal.aborted) setPreview(value) })
+      .then(value => {
+        if (controller.signal.aborted) return
+        if (value.path !== path || (commit && value.commit !== commit)) {
+          throw new Error('Unexpected file revision.')
+        }
+        setPreview(value)
+      })
       .catch((error: unknown) => {
-        if (!isAbortError(error)) setPreviewError(toApiError(error))
+        if (!controller.signal.aborted && !isAbortError(error)) setPreviewError(toApiError(error))
       })
   }
 
