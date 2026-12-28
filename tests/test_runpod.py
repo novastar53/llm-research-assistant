@@ -109,6 +109,9 @@ class Rex:
         self.state = "completed"
         self.config = None
         self.dispatched = False
+        self.artifacts = {}
+        self.result = None
+        self.skipped = []
 
     def __call__(self, binary, cmd, *args):
         assert "RUNPOD_API_KEY" not in os.environ
@@ -172,6 +175,8 @@ class Rex:
                 run_id="demo",
                 repository=URL,
                 configuration=self.config,
+                artifact_files=self.artifacts,
+                skipped_artifacts=self.skipped,
                 resolved_commit=self.config["provenance"]["scientist"]["source_commit"],
             ),
             "status": {"state": self.state},
@@ -189,6 +194,13 @@ class Rex:
             "files": {},
             "skipped": [],
         }
+        if self.result is not None:
+            (directory / "artifacts").mkdir()
+            (directory / "artifacts/result.json").write_bytes(self.result)
+            index["files"]["artifacts/result.json"] = {
+                "bytes": len(self.result),
+                "sha256": hashlib.sha256(self.result).hexdigest(),
+            }
         for name, data in inspect.items():
             contents = json.dumps(data).encode()
             filename = name + ".json"
@@ -434,3 +446,34 @@ def test_published_commit_probe(repo):
     runpod._check_published(project, pin)
     with pytest.raises(RunpodError, match="Publish"):
         runpod._check_published(project, "0" * 40)
+
+
+def test_start_waits_through_container_startup(lab, monkeypatch):
+    request = lab.api.request
+    statuses = iter(["PROVISIONING", "STARTING", "RUNNING"])
+    sleeps = []
+
+    def transition(path, **kwargs):
+        result = request(path, **kwargs)
+        if path == "/pods/pod1":
+            return dict(result, status=next(statuses, "RUNNING"))
+        return result
+
+    monkeypatch.setattr(lab.api, "request", transition)
+    monkeypatch.setattr(runpod.time, "sleep", sleeps.append)
+    assert lab.start(lab.plan())["phase"] == "launched"
+    assert len(sleeps) == 2 and lab.api.count == lab.rex.launched == 1
+
+
+@pytest.mark.parametrize("problem", ["missing", "changed", "skipped"])
+def test_incomplete_finish_inventory_cannot_authorize_release(lab, problem):
+    lab.start(lab.plan())
+    if problem == "skipped":
+        lab.rex.skipped = [{"path": "artifacts/result.json", "reason": "OSError"}]
+    else:
+        lab.rex.artifacts = {"artifacts/result.json": {"bytes": 1, "sha256": "0" * 64}}
+    if problem == "changed":
+        lab.rex.result = b"1"
+    lab.collect(error="artifact inventory")
+    lab.release(error="final snapshot")
+    assert lab.api.pod and all(m != "DELETE" for m, *_ in lab.api.calls)

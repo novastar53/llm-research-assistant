@@ -143,7 +143,9 @@ controller. For progress, collect a partial snapshot. Collect again after
 completion, before the stop deadline. Check `snapshot.final`, run state,
 exit status and actual outputs. Final failed or interrupted runs can contain
 useful diagnostics. Only files covered by rex's artifact rules and metadata
-are retrieved. Preserve the raw download. Review and commit selected results
+are retrieved. Scientist checks the final download against the artifact
+inventory recorded at run completion. If an artifact was skipped, changed
+or lost, preserve the worker and investigate before cleanup. Preserve the raw download. Review and commit selected results
 separately. For a rental, after confirming that nothing else needs saving and
 obtaining permission to destroy the Pod and volume, run
 

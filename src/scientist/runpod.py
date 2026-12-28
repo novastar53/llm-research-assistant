@@ -236,7 +236,10 @@ def _ready(api, state):
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         pod = _pod(api, state)
-        require(pod["status"] in ("PROVISIONING", "RUNNING"), "Pod is not starting or running")
+        require(
+            pod["status"] in ("PROVISIONING", "STARTING", "RUNNING"),
+            "Pod is not starting or running",
+        )
         _check_terms(pod, rental)
         if (
             pod["status"] == "RUNNING"
@@ -324,16 +327,26 @@ def _snapshot(plan, directory, index):
         and {"manifest.json", "status.json"} <= index["files"].keys(),
         "Unverified snapshot identity",
     )
-    run = _linked(
-        plan,
-        {k: json.loads((directory / (k + ".json")).read_text()) for k in ("manifest", "status")},
-    )
+    inspection = {
+        k: json.loads((directory / (k + ".json")).read_text()) for k in ("manifest", "status")
+    }
+    run = _linked(plan, inspection)
     if index["final"]:
         require(
             index["final"] is True
             and run["state"] == index["state"] in TERMINAL
             and index["skipped"] == [],
             "Inconsistent final snapshot",
+        )
+        # rex verifies the pull-time inventory. A file lost before the pull
+        # would be absent from that inventory, even with a valid final index.
+        manifest = inspection["manifest"]
+        artifacts = manifest.get("artifact_files")
+        require(
+            isinstance(artifacts, dict)
+            and manifest.get("skipped_artifacts", []) == []
+            and all(index["files"].get(name) == info for name, info in artifacts.items()),
+            "Final snapshot does not match the run's artifact inventory. Preserve the worker",
         )
     return run
 
