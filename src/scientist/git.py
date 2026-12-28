@@ -9,12 +9,18 @@ attempting index locks.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+from collections.abc import Iterator
+from io import BytesIO
 from pathlib import Path
 
 from .errors import GitError, GitTimeoutError, RepositoryError
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
+TreeEntry = tuple[str, str, str, int]
+_OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_BATCH_BYTES = 1024 * 1024
 
 _SAFE_ENV = {
     **os.environ,
@@ -22,6 +28,42 @@ _SAFE_ENV = {
     "GIT_OPTIONAL_LOCKS": "0",
     "LC_ALL": "C",  # stable, parseable command output
 }
+
+
+def _object_info(fields: list[bytes], width: int) -> tuple[str, str, int]:
+    if len(fields) != 3 or not fields[2].isdigit() or len(fields[2]) > 20:
+        raise GitError("invalid metadata in Git batch")
+    oid, kind, size = (part.decode("ascii", errors="replace") for part in fields)
+    if (
+        len(oid) != width
+        or not _OID.fullmatch(oid)
+        or kind not in {"tree", "blob", "commit", "tag"}
+    ):
+        raise GitError("unexpected object in Git batch")
+    return oid, kind, int(size)
+
+
+def _is_commit(header: list[bytes], expected: str) -> bool:
+    if header == [expected.encode(), b"missing"]:
+        return False
+    oid, kind, _ = _object_info(header, len(expected))
+    if oid != expected:
+        raise GitError("unexpected commit in Git batch")
+    return kind == "commit"
+
+
+def _tree_target(raw: bytes, path: bytes, width: int) -> tuple[str, str]:
+    # Tree records are mode SP filename NUL followed by a fixed-width binary ID.
+    start = 0
+    while start < len(raw):
+        end = raw.find(b"\0", start)
+        if end == -1 or end + 1 + width > len(raw):
+            break
+        mode, _, name = raw[start:end].partition(b" ")
+        start = end + 1 + width
+        if name == path and mode.isdigit():
+            return mode.decode("ascii").zfill(6), raw[end + 1 : start].hex()
+    raise GitError("missing or malformed file in Git tree batch")
 
 
 def resolve_git_dir(path: str | Path) -> Path:
@@ -144,7 +186,116 @@ class Git:
     def cat_file_bytes(self, kind: str, oid: str) -> bytes:
         return self.run_checked("cat-file", kind, oid)
 
-    def ls_tree_entry(self, commit: str, path: str) -> tuple[str, str, str, int] | None:
+    def batch_entries(self, commits: list[str], path: str) -> dict[str, TreeEntry | None]:
+        """Check object types and a fixed filename. Non-commits are omitted."""
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", path) or not all(
+            _OID.fullmatch(oid) for oid in commits
+        ):
+            raise GitError("invalid batch object request")
+        request = "".join(f"{oid}\n{oid}:{path}\n" for oid in commits).encode("ascii")
+        proc = self.run(
+            "cat-file",
+            "--batch-check=%(objectname) %(objecttype) %(objectsize) %(objectmode)",
+            input_bytes=request,
+        )
+        if proc.returncode:
+            if b"objectmode" in proc.stderr and b"format" in proc.stderr:
+                return self._legacy_entries(commits, path)
+            raise GitError(
+                f"git cat-file --batch-check failed: {proc.stderr.decode(errors='replace')}"
+            )
+
+        stream = BytesIO(proc.stdout)
+        entries: dict[str, TreeEntry | None] = {}
+        for oid in commits:
+            header = stream.readline().split()
+            entry = stream.readline().split()
+            if not _is_commit(header, oid):
+                continue
+            if entry == [f"{oid}:{path}".encode(), b"missing"]:
+                entries[oid] = None
+            elif len(entry) == 2 and entry[1] == b"submodule":
+                entries[oid] = ("160000", "commit", entry[0].decode("ascii"), -1)
+            else:
+                if len(entry) != 4 or not entry[3].isdigit():
+                    raise GitError("unexpected file metadata in Git batch")
+                blob, kind, size = _object_info(entry[:3], len(oid))
+                entries[oid] = (entry[3].decode("ascii"), kind, blob, size)
+        if stream.read(1):
+            raise GitError("unexpected trailing Git metadata")
+        return entries
+
+    def _legacy_entries(self, commits: list[str], path: str) -> dict[str, TreeEntry | None]:
+        """Older Git lacks %(objectmode). Read bounded root trees to distinguish
+        regular blobs from symlinks without resolving or following the latter.
+        """
+        request = "".join(f"{oid}\n{oid}^{{tree}}\n{oid}:{path}\n" for oid in commits)
+        stream = BytesIO(
+            self.run_checked("cat-file", "--batch-check", input_bytes=request.encode())
+        )
+        entries: dict[str, TreeEntry | None] = {}
+        trees: dict[str, int] = {}
+        by_tree: dict[str, list[str]] = {}
+        for oid in commits:
+            header = stream.readline().split()
+            root = stream.readline().split()
+            entry = stream.readline().split()
+            if not _is_commit(header, oid):
+                continue
+            tree, kind, size = _object_info(root, len(oid))
+            if kind != "tree":
+                raise GitError("expected root tree in Git batch")
+            if size > _BATCH_BYTES or entry[-1:] == [b"submodule"]:
+                entries[oid] = self.ls_tree_entry(oid, path)
+                continue
+            if entry == [f"{oid}:{path}".encode(), b"missing"]:
+                entries[oid] = None
+                continue
+            trees[tree] = size
+            by_tree.setdefault(tree, []).append(oid)
+            blob, kind, size = _object_info(entry, len(oid))
+            entries[oid] = ("", kind, blob, size)
+        if stream.read(1):
+            raise GitError("unexpected trailing Git metadata")
+        for tree, raw in self.batch_objects("tree", trees):
+            mode, target = _tree_target(raw, path.encode(), len(tree) // 2)
+            for oid in by_tree[tree]:
+                entry_info = entries[oid]
+                if entry_info is None or entry_info[2] != target:
+                    raise GitError("inconsistent file in Git tree batch")
+                entries[oid] = (mode, *entry_info[1:])
+        return entries
+
+    def batch_objects(self, kind: str, sizes: dict[str, int]) -> Iterator[tuple[str, bytes]]:
+        """Read preflighted objects in bounded groups and verify each binary frame."""
+        group: dict[str, int] = {}
+        total = 0
+        for oid, size in sizes.items():
+            if not _OID.fullmatch(oid) or not 0 <= size <= _BATCH_BYTES:
+                raise GitError("invalid batch object request")
+            if total + size > _BATCH_BYTES:
+                yield from self._read_group(kind, group)
+                group = {}
+                total = 0
+            group[oid] = size
+            total += size
+        if group:
+            yield from self._read_group(kind, group)
+
+    def _read_group(self, kind: str, sizes: dict[str, int]) -> Iterator[tuple[str, bytes]]:
+        request = "".join(f"{oid}\n" for oid in sizes).encode("ascii")
+        stream = BytesIO(self.run_checked("cat-file", "--batch", input_bytes=request))
+        for index, (oid, size) in enumerate(sizes.items(), 1):
+            if stream.readline() != f"{oid} {kind} {size}\n".encode("ascii"):
+                raise GitError("unexpected object in Git batch")
+            raw = stream.read(size)
+            if len(raw) != size or stream.read(1) != b"\n":
+                raise GitError("incomplete Git object batch")
+            if index == len(sizes) and stream.read(1):
+                raise GitError("unexpected trailing Git object data")
+            yield oid, raw
+
+    def ls_tree_entry(self, commit: str, path: str) -> TreeEntry | None:
         """Look up a literal path in a commit's tree.
 
         Returns ``(mode, object type, object ID, size)`` where size is -1 when

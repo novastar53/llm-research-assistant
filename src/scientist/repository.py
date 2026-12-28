@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from itertools import islice
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -22,7 +26,7 @@ from .errors import (
     UnsupportedContentError,
     UnsupportedPathError,
 )
-from .git import Git, resolve_git_dir
+from .git import Git, TreeEntry, resolve_git_dir
 from .models import (
     HEX_PATTERN,
     ID_PATTERN,
@@ -42,6 +46,7 @@ from .models import (
 BRANCH_PREFIX = "refs/heads/"  #: Git prefix for all local branches.
 EXPERIMENT_PREFIX = "refs/heads/experiments/"  #: Reserved experiment namespace.
 MANIFEST_PATH = "experiment.json"  #: Required manifest path, repo-relative.
+_MANIFEST_BATCH = 256
 MAX_MANIFEST_BYTES = 256 * 1024  #: Manifests larger than this are invalid.
 MAX_PREVIEW_BYTES = 256 * 1024  #: Default text preview limit.
 MAX_RESULT_BYTES = 4 * 1024 * 1024  #: Full reader only, including saved notebook plots.
@@ -95,12 +100,27 @@ class ResearchRepository:
         """
         refs = self._git.for_each_ref(EXPERIMENT_PREFIX)
         nodes: dict[str, Experiment] = {}
-        for refname, oid in refs:
-            node = self._discover_node(refname, oid)
+        manifests = self._manifests(oid for _, oid in refs)
+        for (refname, oid), manifest in zip(refs, manifests, strict=True):
+            node = self._discover_node(refname, oid, manifest)
             if node.manifest.id in nodes:
                 raise GraphError(f"duplicate experiment ID: {node.manifest.id}")
             nodes[node.manifest.id] = node
 
+        # All tips have already passed branch, commit and manifest checks.
+        # Historical pins need their own identity and reachability checks.
+        historical = dict.fromkeys(
+            parent.commit
+            for node in nodes.values()
+            for parent in node.manifest.parents
+            if parent.id in nodes
+            and parent.commit != nodes[parent.id].commit
+            and len(parent.commit) == self._oid_length
+        )
+        identities = {}
+        for oid, result in zip(historical, self._manifests(historical), strict=True):
+            identities[oid] = result.id if isinstance(result, ExperimentManifest) else result
+        verified: set[tuple[str, str]] = set()
         edges: list[Edge] = []
         for node in nodes.values():
             child_id = node.manifest.id
@@ -111,7 +131,12 @@ class ResearchRepository:
                         f"Parent branch {BRANCH_PREFIX}experiments/{parent.id} "
                         f"referenced by '{node.branch}' is missing."
                     )
-                self._validate_parent_pin(node.branch, parent, parent_node.commit)
+                key = (parent.id, parent.commit)
+                if parent.commit != parent_node.commit and key not in verified:
+                    self._validate_parent_pin(
+                        node.branch, parent, parent_node.commit, identities.get(parent.commit)
+                    )
+                    verified.add(key)
                 edges.append(
                     Edge(
                         source=parent.id,
@@ -125,13 +150,17 @@ class ResearchRepository:
     def list_experiments(self) -> list[Experiment]:
         return self.get_graph().nodes
 
-    def get_experiment(self, experiment_id: str) -> Experiment:
+    def _experiment_ref(self, experiment_id: str) -> tuple[str, str]:
         self._check_id(experiment_id)
         refname = f"{EXPERIMENT_PREFIX}{experiment_id}"
         oid = self._git.ref_oid(refname)
         if oid is None:
             raise NotFoundError(f"unknown experiment: {experiment_id}")
-        return self._discover_node(refname, oid)
+        return refname, oid
+
+    def get_experiment(self, experiment_id: str) -> Experiment:
+        refname, oid = self._experiment_ref(experiment_id)
+        return self._discover_node(refname, oid, next(self._manifests([oid])))
 
     def get_ancestors(self, experiment_id: str) -> list[str]:
         return self._traverse(experiment_id, forward=False)
@@ -168,27 +197,34 @@ class ResearchRepository:
 
     def list_commits(self, experiment_id: str) -> list[dict[str, str]]:
         """List reachable snapshots with a valid manifest for this experiment."""
-        experiment = self.get_experiment(experiment_id)
+        refname, tip = self._experiment_ref(experiment_id)
         log = self._git.run_checked(
             "log",
             "--date-order",
             "--no-show-signature",
             "--format=%H %cI %s",
             "-z",
-            experiment.commit,
+            tip,
             "--",
         )
         commits = []
-        for record in log.decode("utf-8", errors="replace").split("\0"):
-            if not record:
-                continue
-            commit, timestamp, subject = record.split(" ", 2)
-            try:
-                manifest = self._load_manifest(commit, experiment.branch)
-            except ManifestError:
-                continue
-            if manifest.id == experiment_id:
-                commits.append({"commit": commit, "committed_at": timestamp, "subject": subject})
+        # Keep only one group of decoded log records in addition to the result.
+        records = (
+            match.group().decode("utf-8", errors="replace").split(" ", 2)
+            for match in re.finditer(rb"[^\0]+", log)
+        )
+        while batch := list(islice(records, _MANIFEST_BATCH)):
+            manifests = self._manifests(oid for oid, _, _ in batch)
+            for (commit, timestamp, subject), manifest in zip(batch, manifests, strict=True):
+                # A bad tip is fatal. Ancestors may predate or belong to another experiment.
+                if commit == tip:
+                    self._discover_node(refname, commit, manifest)
+                if isinstance(manifest, ExperimentManifest) and manifest.id == experiment_id:
+                    commits.append(
+                        {"commit": commit, "committed_at": timestamp, "subject": subject}
+                    )
+        if not commits or commits[0]["commit"] != tip:
+            raise GitError("missing experiment tip in Git history")
         return commits
 
     def resolve_revision(self, experiment_id: str, *, commit: str | None = None) -> str:
@@ -201,7 +237,7 @@ class ResearchRepository:
         """
         self._check_id(experiment_id)
         experiment = self.get_experiment(experiment_id)
-        if commit is None:
+        if commit is None or commit == experiment.commit:
             return experiment.commit
         if not HEX_PATTERN.fullmatch(commit) or len(commit) != self._oid_length:
             raise InvalidArgumentError(
@@ -357,7 +393,56 @@ class ResearchRepository:
 
     # --- discovery internals ------------------------------------------------
 
-    def _discover_node(self, refname: str, oid: str) -> Experiment:
+    def _manifests(
+        self, commits: Iterable[str]
+    ) -> Iterator[ExperimentManifest | ManifestError | None]:
+        """Yield one result per input, in order. None denotes a non-commit.
+
+        Preserve per-commit errors so graph discovery can reject invalid branches
+        while history skips unrelated or malformed snapshots. No cross-read cache.
+        """
+        source = iter(commits)
+        while batch := list(islice(source, _MANIFEST_BATCH)):
+            entries = self._git.batch_entries(list(dict.fromkeys(batch)), MANIFEST_PATH)
+            sizes: dict[str, int] = {}
+            blobs: dict[str, str] = {}
+            errors: dict[str, ManifestError] = {}
+            for oid, entry in entries.items():
+                try:
+                    blob, size = self._manifest_entry(entry, oid)
+                except ManifestError as exc:
+                    errors[oid] = ManifestError(oid, exc.reason)
+                    continue
+                sizes[blob] = size
+                blobs[oid] = blob
+
+            # Git returns blobs in first-use order. Cache only repeated manifests.
+            remaining = Counter(blobs[oid] for oid in batch if oid in blobs)
+            shared: dict[str, ExperimentManifest | ManifestError] = {}
+            contents = self._git.batch_objects("blob", sizes)
+            for oid in batch:
+                if oid not in blobs:
+                    yield errors.get(oid)
+                    continue
+                blob = blobs[oid]
+                if blob in shared:
+                    result = shared[blob]
+                else:
+                    _, raw = next(contents)
+                    try:
+                        result = self._parse_manifest(raw, oid)
+                    except ManifestError as exc:
+                        result = ManifestError(oid, exc.reason)
+                remaining[blob] -= 1
+                if remaining[blob]:
+                    shared[blob] = result
+                else:
+                    shared.pop(blob, None)
+                yield result
+
+    def _discover_node(
+        self, refname: str, oid: str, manifest: ExperimentManifest | ManifestError | None
+    ) -> Experiment:
         """Build and validate one experiment node at a captured object ID."""
         branch = refname[len(BRANCH_PREFIX) :]
         suffix = refname[len(EXPERIMENT_PREFIX) :]
@@ -367,9 +452,10 @@ class ResearchRepository:
                 f"branch name suffix {suffix!r} is not a valid experiment ID "
                 f"(must match {ID_PATTERN.pattern})",
             )
-        if self._git.cat_file_type(oid) != "commit":
+        if manifest is None:
             raise ManifestError(branch, "ref does not point to a commit")
-        manifest = self._load_manifest(oid, branch)
+        if isinstance(manifest, ManifestError):
+            raise ManifestError(branch, manifest.reason)
         if manifest.id != suffix:
             raise ManifestError(
                 branch,
@@ -380,18 +466,26 @@ class ResearchRepository:
     def _load_manifest(self, commit: str, branch: str) -> ExperimentManifest:
         """Read and strictly validate ``experiment.json`` at *commit*."""
         entry = self._git.ls_tree_entry(commit, MANIFEST_PATH)
+        blob_oid, _ = self._manifest_entry(entry, branch)
+        return self._parse_manifest(self._git.cat_file_bytes("blob", blob_oid), branch)
+
+    @staticmethod
+    def _manifest_entry(entry: TreeEntry | None, branch: str) -> tuple[str, int]:
         if entry is None:
             raise ManifestError(branch, f"missing required file {MANIFEST_PATH}")
         mode, kind, blob_oid, size = entry
         if kind == "commit":
             raise ManifestError(branch, f"{MANIFEST_PATH} is a submodule entry")
-        if kind != "blob" or mode == "120000":
+        if kind != "blob" or mode not in {"100644", "100755"}:
             raise ManifestError(branch, f"{MANIFEST_PATH} must be a regular file (mode {mode})")
         if size > MAX_MANIFEST_BYTES:
             raise ManifestError(
                 branch, f"{MANIFEST_PATH} is {size} bytes; limit is {MAX_MANIFEST_BYTES}"
             )
-        raw = self._git.cat_file_bytes("blob", blob_oid)
+        return blob_oid, size
+
+    @staticmethod
+    def _parse_manifest(raw: bytes, branch: str) -> ExperimentManifest:
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -405,7 +499,13 @@ class ResearchRepository:
         except ValidationError as exc:
             raise ManifestError(branch, f"{MANIFEST_PATH} failed validation: {exc}") from exc
 
-    def _validate_parent_pin(self, child_branch: str, parent: ParentRef, parent_head: str) -> None:
+    def _validate_parent_pin(
+        self,
+        child_branch: str,
+        parent: ParentRef,
+        parent_head: str,
+        identity: str | ManifestError | None,
+    ) -> None:
         """Validate one historical parent pin (spec section 2.2).
 
         The pinned commit must exist, carry a manifest identifying the parent,
@@ -419,21 +519,18 @@ class ResearchRepository:
                 f"'{child_branch}': parent {parent_id!r} pin {pin} is not a full "
                 f"{self._object_format} object ID"
             )
-        if self._git.cat_file_type(pin) != "commit":
+        if identity is None:
             raise GraphError(
                 f"'{child_branch}': parent {parent_id!r} pin {pin} is missing or not a commit"
             )
-        try:
-            pinned_manifest = self._load_manifest(pin, child_branch)
-        except ManifestError as exc:
+        if isinstance(identity, ManifestError):
             raise GraphError(
                 f"'{child_branch}': parent {parent_id!r} pin {pin} does not "
-                f"contain a valid manifest: {exc.reason}"
-            ) from exc
-        if pinned_manifest.id != parent_id:
+                f"contain a valid manifest: {identity.reason}"
+            )
+        if identity != parent_id:
             raise GraphError(
-                f"'{child_branch}': parent {parent_id!r} pin {pin} has manifest "
-                f"ID {pinned_manifest.id!r}"
+                f"'{child_branch}': parent {parent_id!r} pin {pin} has manifest ID {identity!r}"
             )
         if not self._git.merge_base_is_ancestor(pin, parent_head):
             raise GraphError(

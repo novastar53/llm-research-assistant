@@ -1109,6 +1109,17 @@ npm run typecheck              # tsc
 npm run build                  # emits frontend/dist, served by FastAPI
 ```
 
+### Git read performance
+
+From the repository root, run the [Git read benchmark](benchmarks/git_reads/README.md)
+with `uv run python benchmarks/git_reads/benchmark.py`. It builds a temporary
+repository and reports timing, Git process counts, peak Python allocations
+and result digests. It never needs your research data.
+
+Graph and history reads check object types, file modes and sizes before
+batching manifest contents. Validation is scoped to one read. Each distinct
+historical parent still needs a reachability check against the captured tip.
+
 ### Manual browser smoke test
 
 1. Create a demo repository, run `scientist create baseline`, two `extend`s
