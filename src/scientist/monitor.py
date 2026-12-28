@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -77,6 +78,17 @@ def _summary(row: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+class InspectionBatch:
+    """Use one registry snapshot, deadline and worker budget across a desktop sweep."""
+
+    def __init__(self, observed: set[str] | None = None) -> None:
+        self.observed = observed
+        self.deadline = time.monotonic() + 30
+        self.executable = runner._executable(None)
+        self.entries = _query(self.deadline, self.executable, "list", "--json")
+        self.remaining = 2 * BATCH
+
+
 class RunCache:
     """One bounded snapshot per configured checkout, under the server inspection lock."""
 
@@ -133,6 +145,8 @@ class RunCache:
         try:
             result = _query(deadline, executable, "inspect", "--json", "--", key)
             row = runner.run_summary(result, key, identity)
+            if row and result["status"].get("run_id", key) != key:
+                raise runner.RunnerError("Mismatched run status")
         except runner.RunnerError:
             item.row = None
             item.failures = min(6, item.failures + 1)
@@ -147,7 +161,11 @@ class RunCache:
         item.pending = False
 
     def _verified(
-        self, repo: ResearchRepository, experiment_id: str | None
+        self,
+        repo: ResearchRepository,
+        experiment_id: str | None,
+        *,
+        observed: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         heads = repo.experiment_heads()
         pins = {}
@@ -156,6 +174,9 @@ class RunCache:
             if not item.row:
                 continue
             row = item.row
+            if observed is not None and row["state"] in FINAL and row["run_id"] not in observed:
+                # The menu needs no historical pins for jobs it never saw active.
+                continue
             linked = row["experiment_id"]
             commit = row["source_commit"]
             if linked not in heads:
@@ -175,6 +196,9 @@ class RunCache:
             if not pins[pin] or (experiment_id is not None and linked != experiment_id):
                 continue
             summary = row.copy()
+            if observed is not None:
+                # Private transition identity, never part of an HTTP response.
+                summary["_registration"] = item.fingerprint
             if experiment_id is not None:
                 del summary["experiment_id"]
             if item.due <= time.monotonic():
@@ -183,26 +207,33 @@ class RunCache:
         self.pins = pins
         return rows
 
-    def read(self, path: Path, experiment_id: str | None, recheck: list[str]) -> dict[str, Any]:
+    def read(
+        self,
+        path: Path,
+        experiment_id: str | None,
+        recheck: list[str],
+        *,
+        batch: InspectionBatch | None = None,
+    ) -> dict[str, Any]:
         repo = ResearchRepository(path, use_replace_refs=False)
         if experiment_id is not None:
             repo.get_experiment(experiment_id)
-        deadline = time.monotonic() + 30
-        executable = runner._executable(None)
         identity = runner._repository_identity(repo.remote_url("origin"))
-        entries = _query(deadline, executable, "list", "--json")
-        candidates = runner.run_candidates(entries, identity)
-        added = self._sync(candidates, executable)
-        queue = self._schedule(added, recheck)
+        sweep = batch or InspectionBatch()
+        candidates = runner.run_candidates(sweep.entries, identity)
+        added = self._sync(candidates, sweep.executable)
+        queue = self._schedule(added, recheck)[: sweep.remaining]
+        sweep.remaining -= len(queue)
 
         def check(key: str) -> None:
-            self._check(deadline, executable, identity, key)
+            self._check(sweep.deadline, sweep.executable, identity, key)
 
         if queue:
             with ThreadPoolExecutor(max_workers=4) as pool:
                 list(pool.map(check, queue))
+        rows = self._verified(repo, experiment_id, observed=sweep.observed) if self.records else []
         return {
-            "runs": self._verified(repo, experiment_id),
+            "runs": rows,
             "unverified_count": sum(item.failures > 0 for item in self.records.values()),
             "pending_count": sum(item.pending for item in self.records.values()),
             "overflow_count": len(candidates) - len(self.records),
@@ -212,18 +243,28 @@ class RunCache:
 class RunCaches:
     """Share a registration budget across checkouts under the API inspection lock."""
 
-    def __init__(self) -> None:
-        self._recent = RecentCache[Path, RunCache](4, budget=MAX_RECORDS)
+    def __init__(self, limit: int = 4) -> None:
+        self.inspection = threading.Lock()
+        self._recent = RecentCache[Path, RunCache](limit, budget=MAX_RECORDS)
 
     def expire(self) -> None:
         self._recent.expire()
 
-    def read(self, path: Path, experiment_id: str | None, recheck: list[str]) -> dict[str, Any]:
+    def read(
+        self,
+        path: Path,
+        experiment_id: str | None,
+        recheck: list[str],
+        *,
+        batch: InspectionBatch | None = None,
+    ) -> dict[str, Any]:
         # Check out the mutable snapshot for this request. Its record count
         # can change even if inspection fails, so reweigh it on every return.
         cache = self._recent.pop(path) or RunCache()
         try:
-            return cache.read(path, experiment_id, recheck)
+            if batch is None:
+                return cache.read(path, experiment_id, recheck)
+            return cache.read(path, experiment_id, recheck, batch=batch)
         finally:
             if cache.records:
                 self._recent.put(path, cache, len(cache.records))

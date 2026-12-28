@@ -114,6 +114,31 @@ For symbolic links or other TOML layouts, use **Show in Finder** to edit
 the file directly, then relaunch. If the file changes during editing, reload
 and reapply your edits.
 
+### Monitor runs from the Mac menu bar
+
+In **Preferences…** (**⌘,**), select **Enable read-only run monitoring** and
+**Show active runs in the menu bar**. Optionally select **Notify me when runs
+complete or fail**. Click **Save & Restart**. Allow notifications when macOS
+asks. Both new options start off, even if you installed with `--monitor-runs`.
+
+- The flask counts verified preparing, launching and running rex jobs across
+  all configured repositories, or your standalone checkout. Select one of
+  the first 12 entries to open the experiment at its exact source commit.
+  **+** means the count is incomplete. **?** means checks are unavailable
+  or have gone stale. Open **Runs** in Explorer for details.
+- While the app is open, it waits 30 seconds between checks, including after
+  **⌘W**. Each pass shares the dashboard cache, lists the registry once and
+  inspects at most 40 runs. This can contact registered workers over SSH.
+  Large registries and unreachable workers can delay discovery. **⌘Q**
+  stops monitoring and leaves jobs running.
+- Alerts require an active run observed during this app session followed by
+  a verified completion or failure. Runs that finish between checks without
+  being seen active, old results, interruptions and lost connections stay
+  silent. Multiple finishes in one check produce one summary. Individual
+  alerts show the repository alias (when configured), experiment and run ID,
+  which may be visible on your lock screen. Adjust previews or re-enable
+  alerts in **System Settings → Notifications → Research Explorer**.
+
 ## Quick start
 
 Point the tool at any existing Git repository (it needs at least one commit;

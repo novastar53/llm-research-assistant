@@ -10,6 +10,9 @@ struct Smoke {
         let bundle = Bundle.main
         let checkout = bundle.object(forInfoDictionaryKey: "ScientistCheckout") as! String
         let defaults = UserDefaults(suiteName: "smoke-" + UUID().uuidString)!
+        let initial = RunSettings(defaults: defaults, monitorDefault: true)
+        precondition(initial.monitor && !initial.background && !initial.alerts)
+        defaults.set(true, forKey: "BackgroundRuns")
         let server = ExplorerServer(checkout: URL(fileURLWithPath: checkout),
                                     config: URL(fileURLWithPath: CommandLine.arguments[1]),
                                     monitor: bundle.object(forInfoDictionaryKey: "ScientistMonitorRuns") as! Bool, defaults: defaults)
@@ -34,6 +37,10 @@ struct Smoke {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             if case .failed(let reason) = delegate.server.phase { fatalError(reason) }
             guard delegate.server.phase == .ready else { return check(delegate) }
+            guard let activity = delegate.activity, let snapshot = activity.snapshot else {
+                return check(delegate)
+            }
+            precondition(snapshot.unavailable && snapshot.alert == nil)
             let page = delegate.page.view
             let script = """
                 location.pathname === '/repos/lab' &&
@@ -48,6 +55,8 @@ struct Smoke {
                 precondition(window.isVisible && page.window === window)
                 window.performClose(nil)
                 precondition(!window.isVisible)
+                verifyActivity(activity, delegate)
+
                 _ = delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
                 precondition(window.isVisible && page.window === window)
                 precondition(page.url?.path == "/repos/lab")
@@ -58,16 +67,41 @@ struct Smoke {
         }
     }
 
+    static func verifyActivity(_ activity: ActivityMenu, _ delegate: AppDelegate) {
+        let sha = String(repeating: "a", count: 40)
+        let run = RunActivity(alias: "lab", experiment_id: "trial", source_commit: sha,
+                              run_id: "trial-1", state: "running")
+        let done = RunActivity(alias: "", experiment_id: "trial", source_commit: sha,
+                               run_id: "trial-2", state: "failed")
+        precondition(done.url.path == "/experiments/trial")
+        let snapshot = ActivitySnapshot(count: 1, active: [run], finished: [done],
+                                        completed: 0, failed: 1, partial: true, unavailable: false)
+        precondition(snapshot.alert?.0 == "Run failed" && snapshot.alert?.1 == "trial · trial-2")
+        activity.update(snapshot)  // Alerts are disabled. No macOS prompt in CI.
+        let menu = NSMenu()
+        activity.menuNeedsUpdate(menu)
+        precondition(menu.items.contains { $0.title.hasPrefix("Partial count") })
+        precondition(menu.items[1].title.contains("lab · trial · trial-1"))
+        precondition((menu.items[1].representedObject as? URL)?.absoluteString ==
+            "http://127.0.0.1:8000/repos/lab/experiments/trial?commit=" + sha)
+        precondition(delegate.activity === activity)
+        print("Verified private activity pipe, partial menu, source link and alert formatting")
+    }
+
     static func edit(_ delegate: AppDelegate) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             guard let model = delegate.preferences else { fatalError("Missing preferences") }
             if model.busy { return edit(delegate) }
             if let error = model.error { fatalError(error) }
-            precondition(model.rows.map { $0.alias } == ["lab"] && model.monitor && !model.canSave)
+            precondition(model.rows.map { $0.alias } == ["lab"] && model.settings.monitor && !model.canSave)
+            precondition(model.settings.background && !model.settings.alerts)
+            model.settings.alerts = true
+            precondition(model.canSave)
             model.append(URL(fileURLWithPath: CommandLine.arguments[2]))
             model.rows[1].alias = "second"
             model.makeDefault(model.rows[1].id)
-            model.monitor = false
+            model.settings.monitor = false
+            precondition(!model.settings.background && !model.settings.alerts)
             precondition(model.canSave)
             model.save()
             verifyRestart(delegate)
@@ -89,7 +123,7 @@ struct Smoke {
                 """
             delegate.page.view.evaluateJavaScript(script) { value, _ in
                 guard value as? Bool == true else { return verifyRestart(delegate) }
-                precondition(!delegate.server.monitor)
+                precondition(!delegate.server.settings.monitor && delegate.activity == nil)
                 print("Preferences saved, second repository active, run monitoring disabled")
                 NSApp.terminate(nil)
             }

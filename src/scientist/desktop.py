@@ -4,16 +4,22 @@ import argparse
 import asyncio
 import os
 import socket
+import threading
 from pathlib import Path
 
 import uvicorn
 
 from .api import create_app
 from .cli import _configured_paths
+from .desktop_watch import RunWatch
 from .errors import ScientistError
+from .monitor import RunCaches
 
 
-async def _serve(server: uvicorn.Server, listener: socket.socket) -> None:
+async def _serve(
+    server: uvicorn.Server, listener: socket.socket, watch: RunWatch | None = None
+) -> None:
+    stop = threading.Event()
     loop = asyncio.get_running_loop()
 
     def disconnected():
@@ -30,8 +36,11 @@ async def _serve(server: uvicorn.Server, listener: socket.socket) -> None:
         if server.started and not server.should_exit:
             # A private readiness signal. Never infer ownership by probing port 8000.
             os.write(1, b"R")
+            if watch:
+                threading.Thread(target=watch.run, args=(stop,), daemon=True).start()
         await task
     finally:
+        stop.set()
         loop.remove_reader(0)
 
 
@@ -40,16 +49,24 @@ def main() -> int:
     parser.add_argument("--frontend", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--monitor-runs", action="store_true")
+    parser.add_argument("--watch-runs", action="store_true")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--repo", type=Path)
     source.add_argument("--repos", type=Path)
     args = parser.parse_args()
 
+    if args.watch_runs and not args.monitor_runs:
+        parser.error("--watch-runs requires --monitor-runs")
     if not (args.frontend / "index.html").is_file():
         return 20
     try:
         repos = args.repo if args.repo else _configured_paths(args.repos)
-        app = create_app(repos, static_dir=args.frontend, monitor_runs=args.monitor_runs)
+        paths = repos if isinstance(repos, dict) else {"": repos}
+        caches = RunCaches(limit=max(4, len(paths)) if args.watch_runs else 4)
+        watch = RunWatch(paths, caches) if args.watch_runs else None
+        app = create_app(
+            repos, static_dir=args.frontend, monitor_runs=args.monitor_runs, run_caches=caches
+        )
     except (ScientistError, OSError, ValueError):
         return 21
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -62,7 +79,7 @@ def main() -> int:
         config = uvicorn.Config(
             app, access_log=False, log_level="warning", timeout_graceful_shutdown=3
         )
-        asyncio.run(_serve(uvicorn.Server(config), listener))
+        asyncio.run(_serve(uvicorn.Server(config), listener, watch))
     return 0
 
 
