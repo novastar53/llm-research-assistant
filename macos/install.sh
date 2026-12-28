@@ -35,7 +35,7 @@ mkdir -p "$contents/MacOS" "$contents/Resources" "$stage/AppIcon.iconset"
 cp macos/Info.plist "$contents/Info.plist"
 plutil -insert ScientistCheckout -string "$root" "$contents/Info.plist"
 plutil -insert ScientistMonitorRuns -bool "$monitor" "$contents/Info.plist"
-xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O \
+xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O \
     macos/main.swift macos/Explorer.swift macos/Server.swift -o "$contents/MacOS/ResearchExplorer"
 xcrun swift macos/Icon.swift docs/images/robot-scientist-banner.png "$stage/AppIcon.iconset"
 iconutil -c icns "$stage/AppIcon.iconset" -o "$contents/Resources/AppIcon.icns"

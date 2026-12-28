@@ -39,6 +39,7 @@ final class ExplorerPage: NSObject, WKNavigationDelegate {
     }
 }
 
+@MainActor
 struct Browser: NSViewRepresentable {
     let page: ExplorerPage
 
@@ -50,6 +51,7 @@ struct Browser: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {}
 }
 
+@MainActor
 struct ExplorerView: View {
     @ObservedObject var server: ExplorerServer
     let page: ExplorerPage
