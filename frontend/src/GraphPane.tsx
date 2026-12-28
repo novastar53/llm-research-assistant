@@ -5,8 +5,8 @@ import type { MenuPosition } from './TraversalMenu'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { GraphNavigation } from './agent'
-import { CanvasControls, canvasTypes, type CanvasState } from './SharedCanvas'
-import { canvasLayout, type Card } from './canvasLayout'
+import { CanvasControls, canvasTypes, fitRepositoryHash, type CanvasState } from './SharedCanvas'
+import { canvasLayout, regionId, type Card } from './canvasLayout'
 import { experimentLink, restoreViewport, route, sessionKey } from './workspace'
 import { branchIndex, loadBranches } from './branches'
 import { StatusLabel } from './Filters'
@@ -193,6 +193,12 @@ export function GraphPane({ canvas, navigation, papers, runIndicators, graph, se
     const initial = !fitted.current
     if (fitted.current === scope) return
     fitted.current = scope
+    // A box link crosses a page load. Consume it once the new layout is ready.
+    if (initial && !route.experiment && window.location.hash === fitRepositoryHash) {
+      history.replaceState(history.state, '', window.location.pathname + window.location.search)
+      if (!navigation) setFit(shared ? [regionId(route.alias)] : [])
+      return
+    }
     if ((!initial || shared) && !searchMatches.size && !(initial && (route.experiment || navigation))) setFit([])
   }, [scope, shared, canvas?.loading, canvas?.error, navigation, mode, searchMatches])
   const followed = useRef(false)
@@ -227,18 +233,34 @@ export function GraphPane({ canvas, navigation, papers, runIndicators, graph, se
   useEffect(() => {
     // Switching out of a literature view mounts a new ReactFlow instance.
     if (!fit || !flow || flow.mode !== mode) return
-    const frame = requestAnimationFrame(() => {
-      void flow.instance.fitView({
-        nodes: fit.length ? fit.map(id => ({ id })) : undefined,
-        padding: 0.22, maxZoom: 1.3, duration: 220,
+    let frame = requestAnimationFrame(() => {
+      const transition = {
+        duration: 220,
         // A smooth flight between distant cards zooms out to show the
         // entire route, mounting thousands of cards just for the transition.
         interpolate: cull ? 'linear' : 'smooth',
-      })
+      } as const
+      // Region geometry is known even if React Flow has culled the box offscreen.
+      const box = fit.length === 1 && extra?.nodes.find(n => n.type === 'region' && n.id === fit[0])
+      if (box && box.width && box.height) {
+        const bounds = { ...box.position, width: box.width, height: box.height }
+        // The loaded toolbar can resize the pane. Let React Flow's ResizeObserver
+        // see that change before fitBounds reads its cached viewport dimensions.
+        frame = requestAnimationFrame(() => {
+          void flow.instance.fitBounds(bounds, { ...transition, padding: 0.1 })
+          setFit(null)
+        })
+        return
+      } else {
+        void flow.instance.fitView({
+          ...transition, nodes: fit.length ? fit.map(id => ({ id })) : undefined,
+          padding: 0.22, maxZoom: 1.3,
+        })
+      }
       setFit(null)
     })
     return () => cancelAnimationFrame(frame)
-  }, [fit, view, layout, flow, mode, cull])
+  }, [fit, view, layout, flow, mode, cull, extra])
 
   const toggleBranch = useCallback((id: string) => {
     setCollapsed(previous => {
@@ -249,7 +271,9 @@ export function GraphPane({ canvas, navigation, papers, runIndicators, graph, se
     setFit([])
   }, [])
   const nodeClick = useCallback<NodeMouseHandler<FlowNode>>((event, node) => {
-    if (node.type === 'trial' && node.data.experiment) {
+    if (node.type === 'region' && node.data.alias === route.alias) {
+      setFit([node.id])
+    } else if (node.type === 'trial' && node.data.experiment) {
       const { manifest, commit } = node.data.experiment
       window.location.assign(experimentLink(manifest.id, commit, node.data.alias))
     } else if (node.type === 'experiment') onSelect(node.id, event.metaKey || event.ctrlKey)

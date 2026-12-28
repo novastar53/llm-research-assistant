@@ -461,9 +461,12 @@ Your selection survives reloads in the same tab when session storage is
 available. A single visible repository needs no shared canvas request.
 
 Click a repository's name or the empty space inside its box to make it
-**Active**. Drag to pan the canvas. You can also tab to a repository box
-and press **Enter**, or use **Activate** in the dropdown. Switching between
-visible repositories keeps the current group. The active repository is
+**Active** and zoom to fit the whole box in the center of the canvas.
+Click the active box again to recenter it after panning or zooming.
+Drag to pan the canvas. You can also tab to a repository box and press
+**Enter**. Use **Activate** in the dropdown to switch without zooming to
+the box. Switching between visible repositories keeps the current group.
+The active repository is
 always checked. Activating an unchecked repository starts a new group with
 that repository alone.
 
