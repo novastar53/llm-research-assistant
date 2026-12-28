@@ -806,6 +806,21 @@ checks](docs/rex.md#choose-a-worker). No hardware is rented by these commands.
 See [Running experiments with rex](docs/rex.md) for configuration, launch,
 verified snapshots and a disposable CPU walkthrough.
 
+### Run on existing capacity or Runpod
+
+[Plan a Runpod experiment](docs/runpod.md) with the same committed
+`remote.toml` and rex 0.2.0. Try authorized SSH aliases in order, then
+quote matching Secure Cloud GPUs if you supplied a controller policy.
+
+```bash
+scientist --repo . runpod plan baseline --run-id study-001 --revision "$revision" \
+  --worker lab-gpu --policy ~/.config/scientist/runpod.toml
+```
+
+Planning never rents hardware. Review the quote, stop time and exact rex
+dry run before approving a start. Collect the verified final snapshot
+and explicitly release the Pod. Stopped volumes can still incur charges.
+
 ### Monitor runs in the Explorer
 
 Start the Explorer on the rex controller with `scientist serve --monitor-runs`

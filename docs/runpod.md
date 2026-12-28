@@ -1,0 +1,176 @@
+# Run a pinned experiment on Runpod
+
+Use the Scientist CLI on the machine that runs [rex 0.2.0](rex.md#installation).
+The Explorer remains read-only. No provider SDK, background service or
+additional experiment metadata is required.
+
+## Try existing workers first
+
+Run from the research repository. Keep the same working directory, controller,
+Git remote and rex installation for the life of the run.
+
+```bash
+revision=$(git rev-parse refs/heads/experiments/baseline)
+scientist run baseline --revision "$revision" --requirements
+scientist runpod plan baseline --run-id lab-001 --revision "$revision" --worker lab-gpu
+```
+
+Supply only authorized workers, repeating `--worker` in preference order.
+Use `--worker local` for an authorized local workload. This path needs no
+Runpod credentials. The first compatible worker wins. An unreachable worker
+aborts planning. Without a compatible worker or a policy, planning stops.
+An existing worker is never provisioned or terminated by Scientist.
+
+## Configure optional paid capacity
+
+1. Commit your project and workload in [remote.toml](rex.md#choose-a-worker)
+   on the experiment branch. Include a writable root on the persistent volume
+   and hardware requirements. For example, add these tables or put the
+   overrides in a rex profile and select it with `--profile`.
+
+   ```toml
+   [remote]
+   root = "/workspace/rex"
+
+   [resources]
+   gpu_count = 1
+   gpu_models = ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 5090"]
+   min_vram_gib = 20
+   min_cpu_cores = 8
+   min_ram_gib = 24
+   min_disk_gib = 60
+   requires_cuda = true
+   ```
+
+2. Set `RUNPOD_API_KEY` in the controller environment via your secret manager.
+   Planning uses `account:read` and `catalog:read`. The paid lifecycle needs
+   `pods:read` and `pods:write` too. Keep secrets out of Git, CLI arguments,
+   images and rex configuration. The Runpod command removes this variable
+   from its subprocess environment. Use a dedicated trusted controller.
+3. Set up OpenSSH, Git, rsync 3 and rex on the controller. Check `rex doctor`.
+   Put this line **before** other settings in `~/.ssh/config` so ordinary
+   rex and Explorer processes can resolve per-Pod aliases.
+
+   ```sshconfig
+   Include ~/.ssh/scientist-runpod/*.conf
+   ```
+
+4. Use a trusted worker image that accepts `PUBLIC_KEY`, generates fresh
+   Ed25519 host keys and starts OpenSSH on port 22 as root. It needs
+   Python 3.11+, Git, tmux, rsync 3, uv, GPU driver visibility and writable
+   `/workspace`. An [example Dockerfile](../examples/runpod/Dockerfile)
+   uses [this startup script](../examples/runpod/start.sh). Build from
+   `examples/runpod/` and test your image before use. Supply CUDA user-space
+   libraries in the image or the experiment environment as appropriate.
+   Use a trusted immutable image reference when available.
+5. Create the controller file `~/.config/scientist/runpod.toml` outside the
+   repository. Replace the example image, site, storage and budget. The
+   private key must have a matching `.pub` file. Unlock it in your local SSH
+   agent if needed. Scientist sends only the Ed25519 public key to Runpod.
+
+   ```toml
+   image = "example/rex-worker:v1"
+   data_center = "US-KS-2"
+   identity = "~/.ssh/id_ed25519"
+   disk_gb = 30
+   volume_gb = 100
+   minutes = 60
+   max_hourly_usd = 1.25
+
+   # Optional provider SKU to exact nvidia-smi name, verified by the operator
+   [gpu_names]
+   "NVIDIA H100 80GB HBM3" = "NVIDIA H100 80GB HBM3"
+   ```
+
+## Review, approve and launch
+
+```bash
+scientist runpod plan baseline --revision "$revision" --run-id gpu-001 \
+  --worker lab-gpu --policy ~/.config/scientist/runpod.toml
+```
+
+Omit `--worker` to request a quote directly. Inspect the exact rex dry run,
+including command, setup, source commit, profile and artifact inclusion rules.
+Review the selected GPU, quantity, location, image, disk, account, estimated
+cost, stop time and cleanup responsibilities with the owner of the budget.
+A plan creates a private local receipt and cannot rent a Pod.
+
+Scientist ranks compatible on-demand Secure Cloud NVIDIA offers from the
+[GPU catalog](https://docs.runpod.io/api-reference-v2/catalog/list-gpu-types)
+by estimated running cost in the chosen data center. CPU and RAM minimums
+are rounded up per GPU. Allow headroom for free VRAM and disk. Catalog
+capacity is indicative. Actual free resources, CUDA, masks and exact allowed
+models are checked by rex. CPU-only configurations cannot rent GPUs.
+
+The hourly estimate includes compute for all cards and running
+[disk charges](https://docs.runpod.io/api-reference-v2/catalog/get-a-data-center)
+using 720 hours per month. The window estimate covers the full requested
+duration. **The hourly limit filters quotes. It cannot cap the provider's
+bill.** Prices can change during creation. The fixed stop time counts from
+planning, including review and startup. A stopped volume can still cost money.
+
+Only after explicit approval, use the outer `plan_sha256` from the reviewed
+plan. Do not automatically pipe output into a launch.
+
+```bash
+scientist runpod start gpu-001 --approve "$approved_sha256"
+```
+
+For private Git access, first run the same approved start with
+`--prepare-only`. **This rents the Pod and starts billing.** Use the returned
+SSH alias to configure a scoped read-only deploy credential and trusted Git
+host keys. Never forward the controller agent. Repeat the command without
+`--prepare-only` to deploy to the same Pod. Revoke the credential after use.
+
+Before creation Scientist rechecks the quote, owner, controller, Git pin
+and previously rejected workers. Rental approval expires within ten minutes.
+A changed plan requires fresh review with a new run ID. Scientist requests a
+[scheduled stop](https://docs.runpod.io/api-reference-v2/pods/create-a-pod)
+and persists the Pod ID before polling. It pins the SSH host key via
+[authenticated Pod exec](https://docs.runpod.io/api-reference-v2/pods/run-a-command-in-a-pod)
+and checks SSH tools, real hardware, Git access and the reviewed rex plan.
+
+## Monitor, collect and release
+
+```bash
+scientist runpod status gpu-001
+rex stream gpu-001
+scientist runpod collect gpu-001 --destination ~/research-downloads
+```
+
+Use the existing Explorer run dashboard with `--monitor-runs` on this
+controller. For progress, collect a partial snapshot. Collect again after
+completion, before the stop deadline. Check `snapshot.final`, run state,
+exit status and actual outputs. Final failed or interrupted runs can contain
+useful diagnostics. Only files covered by rex's artifact rules and metadata
+are retrieved. Preserve the raw download. Review and commit selected results
+separately. For a rental, after confirming that nothing else needs saving and
+obtaining permission to destroy the Pod and volume, run
+
+```bash
+scientist runpod release gpu-001 --confirm-pod "$pod_id"
+```
+
+Release checks account and Pod identity, verifies the saved final snapshot
+again, and confirms termination before removing the SSH alias. Before launch,
+an unused allocation can also be released explicitly. There is no automatic
+delete on failure. After termination, live rex monitoring may show unknown.
+The local receipt and snapshots remain available.
+
+## Recovery and checks
+
+- Receipts live under `~/.local/state/scientist/runpod/`. Keep this directory
+  private. Use a unique rex run ID for each new plan. Avoid parallel controllers.
+- For an uncertain creation, check the console for the unique planned name.
+  Within the approval window retry the same command and ID. The create uses
+  a stable idempotency key. Never request a replacement until the original
+  is accounted for. After allocation, retrying start reuses the Pod until
+  dispatch. An ambiguous dispatch requires status and manual inspection.
+- If SSH, collection or deletion fails, check the provider console immediately.
+  Verify the scheduled stop. Preserve any evidence before manual recovery.
+  `rex stop` interrupts a workload and leaves the Pod billable. Scientist
+  does not restart a stopped Pod or extend a deadline.
+- Run `pytest -q tests/test_runpod.py` for simulated provider tests. For the
+  disposable local CPU lifecycle with rex 0.2.0 and rsync 3, set
+  `SCIENTIST_TEST_RUNPOD_REX` to the executable path and run
+  `pytest -q tests/test_runpod_local.py`. Neither test rents hardware.
