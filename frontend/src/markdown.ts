@@ -31,7 +31,7 @@ md.renderer.rules.image = (tokens, index, _options, env) => {
   const resolve = env?.resolveImage as ImageResolver | undefined
   const src = resolve?.(String(token.attrGet('src') ?? ''))
   if (!src) return resolve ? md.utils.escapeHtml(token.content) : ''
-  return `<img loading="lazy" src="${md.utils.escapeHtml(src)}" alt="${md.utils.escapeHtml(token.content)}">`
+  return `<img role="button" tabindex="0" title="Select figure for agent" loading="lazy" src="${md.utils.escapeHtml(src)}" alt="${md.utils.escapeHtml(token.content)}">`
 }
 
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
