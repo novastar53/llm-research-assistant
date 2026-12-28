@@ -239,6 +239,33 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
         execution.add_argument("--remote", default="origin", help="Git remote for repo identity")
         execution.add_argument("--rex", help="rex executable path (or set SCIENTIST_REX)")
 
+    pods = sub.add_parser("runpod", help="plan, approve and collect a rex run")
+    actions = pods.add_subparsers(dest="action", required=True)
+    plan = actions.add_parser("plan", help="check workers before quoting paid capacity")
+    plan.add_argument("id", help="experiment ID")
+    plan.add_argument("--revision", help="full experiment commit SHA")
+    plan.add_argument("--profile")
+    plan.add_argument("--remote", default="origin")
+    plan.add_argument("--worker", action="append", default=[], help="authorized alias, repeatable")
+    plan.add_argument("--policy", type=Path, help="controller rental policy TOML")
+    plan.add_argument("--run-id", required=True)
+    for action in ("start", "status", "collect", "release"):
+        command = actions.add_parser(action)
+        command.add_argument("run_id")
+        if action == "start":
+            command.add_argument(
+                "--prepare-only",
+                action="store_true",
+                help="rent the reviewed Pod and pause before deployment (billable)",
+            )
+            command.add_argument("--approve", required=True, help="reviewed plan_sha256")
+        elif action == "collect":
+            command.add_argument("--destination", required=True, type=Path)
+        elif action == "release":
+            command.add_argument("--confirm-pod", required=True, help="exact Pod ID to terminate")
+        command.add_argument("--rex", help="rex executable path")
+    plan.add_argument("--rex", help="rex executable path")
+
     p_serve = sub.add_parser(
         "serve",
         help="run the read-only web explorer (serves the built frontend when present)",
@@ -460,6 +487,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise InvalidArgumentError(f"invalid external reference: {exc}") from exc
 
         path, alias = _target(args)
+        if args.command == "runpod":
+            from .runpod import execute
+
+            print(json.dumps(execute(path, args), indent=2))
+            return 0
         # Replacement refs are local overlays; a worker fetches the original object.
         repo = ResearchRepository(path, use_replace_refs=args.command not in {"run", "runs"})
         if args.command == "link":

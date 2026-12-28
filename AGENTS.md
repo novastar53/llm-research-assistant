@@ -450,6 +450,15 @@ starting. Use the repository's documented workflow.
    explicit `--revision`, the reviewed `plan_sha256` via `--expect-plan`, and
    a unique `--run-id`. Use authorized hosts and compute allocations. Never
    provision paid compute automatically. [Running experiments with rex](docs/rex.md)
+   For [Runpod](docs/runpod.md), use `scientist runpod plan` with only
+   authorized workers and a controller-supplied policy. Show the selected
+   commit, command, image, GPU, rate, estimated spend, storage charges,
+   stop time and cleanup plan. Obtain explicit spending approval for this
+   exact plan before `start`, including `--prepare-only`. Never treat the
+   returned fingerprint as permission. Reuse the run ID during recovery.
+   With approval, use `collect` and verify the final snapshot before
+   `release --confirm-pod`. Report the Pod ID and continuing charges if
+   cleanup is unconfirmed.
 5. **Monitor and preserve evidence.** Use `rex status`, `rex inspect`, and
    `rex stream` for rex workloads. Retrieve checksum-verified snapshots using
    `rex pull --json` and check snapshot finality, run state, and exit status.
