@@ -2,6 +2,39 @@ import AppKit
 import Combine
 import Darwin
 
+/// Only the development installer records a checkout. The DMG travels with its runtime.
+struct ExplorerRuntime {
+    let root: URL
+    let bundled: Bool
+
+    init(bundle: Bundle) {
+        if let path = bundle.object(forInfoDictionaryKey: "ScientistCheckout") as? String {
+            root = URL(fileURLWithPath: path)
+            bundled = false
+        } else {
+            root = bundle.bundleURL.appendingPathComponent("Contents/Resources")
+            bundled = true
+        }
+    }
+
+    var bin: URL { root.appendingPathComponent(bundled ? "Runtime/bin" : ".venv/bin") }
+    var python: URL { bin.appendingPathComponent(bundled ? "python3.12" : "python") }
+    var frontend: URL { root.appendingPathComponent(bundled ? "Web" : "frontend/dist") }
+
+    var installationError: String? {
+        let files = FileManager.default
+        if bundled {
+            guard files.isExecutableFile(atPath: python.path),
+                  files.isExecutableFile(atPath: bin.appendingPathComponent("git").path),
+                  files.fileExists(atPath: frontend.appendingPathComponent("index.html").path)
+            else { return "Research Explorer is incomplete. Reinstall the app from the disk image." }
+        } else if !files.isExecutableFile(atPath: python.path) {
+            return "The Scientist installation is missing at \(root.path). Restore its virtual environment or rebuild this app from the new checkout."
+        }
+        return nil
+    }
+}
+
 struct RunSettings: Equatable {
     var monitor: Bool {
         didSet { if !monitor { background = false } }
@@ -36,14 +69,14 @@ final class ExplorerServer: ObservableObject {
     private var lifetime: Pipe?
     private var onStopped: (() -> Void)?
     private var timedOut = false
-    private let checkout: URL
+    let runtime: ExplorerRuntime
     let config: URL
     private let defaults: UserDefaults
     private(set) var settings: RunSettings
     var standalone: String? { defaults.string(forKey: "StandaloneRepository") }
 
-    init(checkout: URL, config: URL, monitor: Bool, defaults: UserDefaults = .standard) {
-        self.checkout = checkout
+    init(runtime: ExplorerRuntime, config: URL, monitor: Bool, defaults: UserDefaults = .standard) {
+        self.runtime = runtime
         self.config = config
         self.defaults = defaults
         settings = RunSettings(defaults: defaults, monitorDefault: monitor)
@@ -63,13 +96,13 @@ final class ExplorerServer: ObservableObject {
 
     func pythonProcess(_ arguments: [String]) -> Process {
         let process = Process()
-        process.executableURL = checkout.appendingPathComponent(".venv/bin/python")
-        process.currentDirectoryURL = checkout
-        process.arguments = arguments
+        process.executableURL = runtime.python
+        process.currentDirectoryURL = runtime.root
+        process.arguments = ["-I", "-B", "-m"] + arguments
         var env = ProcessInfo.processInfo.environment
         // Finder launches do not source shell profiles. Never load a project .env.
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        env["PATH"] = [checkout.path + "/.venv/bin", home + "/.local/bin",
+        env["PATH"] = [runtime.bin.path, home + "/.local/bin",
                        "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
                        "/usr/sbin", "/sbin"].joined(separator: ":")
         env.removeValue(forKey: "RUNPOD_API_KEY")
@@ -92,13 +125,11 @@ final class ExplorerServer: ObservableObject {
 
     func start() {
         guard child == nil else { return }
-        let python = checkout.appendingPathComponent(".venv/bin/python")
-        guard FileManager.default.isExecutableFile(atPath: python.path) else {
-            phase = .failed("The Scientist installation is missing at \(checkout.path). Restore its virtual environment or rebuild this app from the new checkout.")
+        if let error = runtime.installationError {
+            phase = .failed(error)
             return
         }
-        var arguments = ["-I", "-m", "scientist.desktop", "--frontend",
-                         checkout.appendingPathComponent("frontend/dist").path]
+        var arguments = ["scientist.desktop", "--frontend", runtime.frontend.path]
         if usesConfig {
             arguments += ["--repos", config.path]
         } else if let repo = standalone {
@@ -182,7 +213,9 @@ final class ExplorerServer: ObservableObject {
         }
         switch process.terminationStatus {
         case 20:
-            phase = .failed("The web interface is missing. Run npm run build in the frontend directory.")
+            phase = .failed(runtime.bundled
+                ? "The web interface is missing. Reinstall the app from the disk image."
+                : "The web interface is missing. Run npm run build in the frontend directory.")
         case 21:
             phase = .failed(usesConfig
                 ? "Check \(config.path). Each entry must point to a readable Git repository with a commit."
@@ -190,7 +223,9 @@ final class ExplorerServer: ObservableObject {
         case 22:
             phase = .failed("Port 8000 is unavailable. Stop the other server using it, then try again.")
         default:
-            phase = .failed("Scientist stopped unexpectedly. Check the installation at \(checkout.path) and try again.")
+            phase = .failed(runtime.bundled
+                ? "Scientist stopped unexpectedly. Try again or reinstall the app from the disk image."
+                : "Scientist stopped unexpectedly. Check the installation at \(runtime.root.path) and try again.")
         }
     }
 
