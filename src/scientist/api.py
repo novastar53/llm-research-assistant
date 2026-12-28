@@ -413,7 +413,7 @@ def create_app(
             return JSONResponse(run_caches.read(path, experiment_id, recheck))
         except ScientistError:
             return JSONResponse(
-                _error_body("unavailable", "Check rex v0.1.0, Git origin and worker access"), 503
+                _error_body("unavailable", "Check rex version, Git origin and worker access"), 503
             )
         finally:
             inspection.release()

@@ -787,9 +787,16 @@ Install the optional [Remote Experiment Runner](https://github.com/novastar53/re
 to execute a committed experiment locally or on an SSH worker.
 
 ```bash
-uv tool install 'remote-experiment-runner @ git+https://github.com/novastar53/remote-experiment-runner.git@v0.1.0'
+uv tool install 'remote-experiment-runner @ git+https://github.com/novastar53/remote-experiment-runner.git@8f2d16ee3016d424cc691642f61b9ced82a0a551'
+scientist --repo . run baseline --revision "$revision" --requirements
+scientist --repo . run baseline --revision "$revision" --match --host local
 scientist --repo . run baseline --revision "$revision" --host local --run-id cpu-001 --dry-run
 ```
+
+Store the GPU count, accepted GPU models, minimum free VRAM per GPU, logical
+CPUs, available RAM and disk in `[resources]` in the experiment's `remote.toml`.
+The pinned rex 0.2.0 build above supports [offline requirements and worker
+checks](docs/rex.md#choose-a-worker). No hardware is rented by these commands.
 
 See [Running experiments with rex](docs/rex.md) for configuration, launch,
 verified snapshots and a disposable CPU walkthrough.
@@ -836,7 +843,7 @@ Unverified records are counted separately from failures. A failed refresh
 marks the previous snapshot stale. Slow workers may delay discovery and
 leave individual active rows stale.
 
-Use rex v0.1.0 on PATH or set `SCIENTIST_REX`. The server permits one monitoring
+Use a supported rex build on PATH or set `SCIENTIST_REX`. The server permits one monitoring
 request at a time. It checks matching Git `origin` records with up to four
 concurrent inspections, eight seconds per list or inspect call and a shared
 30-second rex budget. The adapter only invokes version, list and inspect.

@@ -437,10 +437,16 @@ starting. Use the repository's documented workflow.
    earlier studies. Run a small smoke test in a separate location where
    appropriate and label its evidence accordingly. For rex, select or create
    `remote.toml`, review the effective host, profile, and output paths, and
-   keep credentials outside Git.
+   keep credentials outside Git. Record hardware needs in `[resources]` in
+   the selected commit's `remote.toml`. With rex 0.2.0 use
+   `scientist run ID --revision SHA --requirements` before selecting capacity.
+   Compare free VRAM per GPU, allowed models, usable CPUs, RAM and disk.
+   Preserve the selected profile and review host overrides. Use
+   `scientist run ID --revision SHA --match --host ALIAS` for an authorized
+   worker. Stop on mismatch or unreachable hardware. Matching reserves nothing.
 4. **Launch the reviewed source.** For rex, commit the exact workload revision
-   when authorized and establish that the worker can fetch it. Run
-   `rex preflight` and inspect `scientist run --dry-run`. Launch with the same
+   when authorized and establish that the worker can fetch it. For legacy
+   rex use `rex preflight` to check the host. Always inspect `scientist run --dry-run`. Launch with the same
    explicit `--revision`, the reviewed `plan_sha256` via `--expect-plan`, and
    a unique `--run-id`. Use authorized hosts and compute allocations. Never
    provision paid compute automatically. [Running experiments with rex](docs/rex.md)
