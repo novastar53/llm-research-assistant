@@ -438,9 +438,10 @@ Every listed path must be an existing Git repository with a commit.
 - Use `scientist --repo PATH serve` to ignore the allowlist. With no configuration
   file or explicit path, the current directory is used.
 
-Switching opens a fresh page. Selections, pins, filters,
-search and viewport are saved per alias in this browser tab when storage is
-available. Collapse settings persist across browser sessions. Keep aliases
+Switching opens a fresh page. Graph selections, revisions, filters, search
+and viewport are saved per alias when browser storage is available.
+[Comparison pins](#compare-evidence-across-experiments) follow you across
+repositories in the same tab. Collapse settings persist across browser sessions. Keep aliases
 stable to avoid reusing preferences or breaking bookmarks.
 
 Select a node and use **Copy experiment link** to capture its full commit.
@@ -582,15 +583,31 @@ the starting source line. Use **×** on a pin to remove it or **Clear pins**
 to remove the set. Clearing the active excerpt or running
 `scientist explorer clear` leaves the pins in place.
 
-Pins live in this tab until you reload or switch repositories. Clear both
-the pins and the active selection before closing the tab if you want to
-remove them from the server's last snapshot.
+To compare **across repositories**, start one Explorer with the
+[repository allowlist](#switch-repositories-and-share-experiment-links).
+Pin a result, return to the graph, choose a different repository in the header
+and pin another result. Both appear in the same list, labelled by repository.
+Opening a pin from another repository switches this tab to the original
+repository, commit and file. The eight-pin limit covers the whole list.
+
+Configured tabs keep only coordinates and display labels in session storage
+across switches and reloads. No selected text, row values or image bytes are
+stored there. Without session storage, or in standalone mode, pins last until
+the page unloads. Clear the pins and active selection before closing the tab
+to remove them from the server's last snapshot.
 
 The JSON adds `pinned_excerpts` only when there are pins. Each item has
 the same fields as an `excerpt`, with its own experiment ID and full commit.
-The graph's `experiments` list can be empty. The active `excerpt` can also
-appear among the pins. If a pin can no longer be read, the command fails
-and identifies the pin. Remove or replace it before retrying.
+On a configured server each pin also has its own `alias`. The top-level
+`alias`, `experiments` and optional active `excerpt` describe the current
+repository only. The graph selection can be empty. A pin may also be the
+active excerpt. If a pin can no longer be read, the command fails and
+identifies the pin. Remove or replace it before retrying.
+
+Use `scientist selection` or unscoped `GET /api/selection` to read a mixed
+comparison. A read scoped with `?repo=...` rejects a snapshot containing
+another repository. On submission, an omitted pin alias means the active
+repository. Only configured aliases are accepted, never filesystem paths.
 
 ### Let a coding agent navigate the Explorer
 
@@ -638,7 +655,7 @@ at the exact commit requested.
   **clear** also clears the selection. Targeted navigation clears search
   and filters and expands branches as needed to reveal the targets.
 - **switch** requires a configured alias and browser session storage. It
-  continues following in the same tab once the destination loads. Commands
+  keeps comparison pins and continues following once the destination loads. Commands
   normally target the following tab. Use `scientist --repo @compression
   explorer show double-q` to fail if that tab is on another repository.
 

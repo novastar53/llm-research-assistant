@@ -37,6 +37,11 @@ class SelectedExperiment(BaseModel):
 class FileTarget(SelectedExperiment):
     model_config = ConfigDict(extra="forbid", strict=True)
     path: str = Field(min_length=1, max_length=4096)
+    # Only comparison pins can name another repository. Keep the active
+    # excerpt's wire format unchanged when serializing the coordinates.
+    alias: str | None = Field(
+        default=None, exclude=True, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+    )
 
     def validate_target(self) -> None:
         if is_secret_path(self.path) or any(ord(c) < 32 for c in self.path):
@@ -244,36 +249,55 @@ class Selection(BaseModel):
     excerpt: Excerpt | None = None
     pinned_excerpts: list[Excerpt] = Field(default_factory=list, max_length=8)
 
-    def validate_targets(self) -> None:
+    def validate_targets(
+        self, active: str | None, repositories: dict[str, ResearchRepository]
+    ) -> None:
         selected = {item.id: item.commit for item in self.experiments}
         if len(selected) != len(self.experiments):
             raise InvalidArgumentError("duplicate experiment")
         if self.excerpt:
+            if "alias" in self.excerpt.model_fields_set:
+                raise InvalidArgumentError("only comparison pins can specify a repository")
             if selected.get(self.excerpt.id) != self.excerpt.commit:
                 raise InvalidArgumentError("excerpt must match a selected experiment and commit")
             self.excerpt.validate_target()
         # Pins outlive graph selections and can point to different commits of one ID.
         for i, pin in enumerate(self.pinned_excerpts):
+            if "alias" not in pin.model_fields_set:
+                # Legacy clients send unqualified pins for the active repository.
+                if active is not None:
+                    pin.alias = active
+            elif active is None or pin.alias not in repositories:
+                raise InvalidArgumentError(f"unknown repository for pin {i + 1}")
             pin.validate_target()
             if pin in self.pinned_excerpts[:i]:
                 raise InvalidArgumentError("duplicate pinned excerpt")
 
-    def resolve(self, repo: ResearchRepository) -> dict[str, Any]:
+    def resolve(
+        self,
+        repo: ResearchRepository,
+        active: str | None,
+        repositories: dict[str, ResearchRepository],
+    ) -> dict[str, Any]:
         """Read the complete comparison or fail with the pin that needs attention."""
         result: dict[str, Any] = {"experiments": [item.model_dump() for item in self.experiments]}
         verified = set()
         pins = []
         for index, pin in enumerate(self.pinned_excerpts, 1):
+            local = pin.alias == active
             try:
-                resolved = pin.resolve(repo)
+                resolved = pin.resolve(repo if pin.alias is None else repositories[pin.alias])
             except ScientistError as exc:
+                name = f"{pin.alias}/{pin.id}" if pin.alias else pin.id
                 raise InvalidArgumentError(
-                    f"Cannot read pin {index} ({pin.id} @ {pin.commit[:12]}): {exc.message}"
+                    f"Cannot read pin {index} ({name} @ {pin.commit[:12]}): {exc.message}"
                 ) from exc
-            verified.add((pin.id, pin.commit))
-            pins.append(resolved)
-            if pin == self.excerpt:
-                result["excerpt"] = resolved
+            pins.append({**resolved, "alias": pin.alias} if pin.alias else resolved)
+            # Even identical Git objects in a clone cannot verify the active branch.
+            if local:
+                verified.add((pin.id, pin.commit))
+                if self.excerpt and pin.model_dump() == self.excerpt.model_dump():
+                    result["excerpt"] = resolved
         if pins:
             result["pinned_excerpts"] = pins
         if self.excerpt and "excerpt" not in result:

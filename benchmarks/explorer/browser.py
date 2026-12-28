@@ -52,7 +52,7 @@ def fixture(path: Path, size: int) -> tuple[str, str]:
 
 
 @contextmanager
-def serve(path: Path, dist: Path):
+def serve(path: Path | dict[str, Path], dist: Path):
     app = create_app(path, static_dir=dist)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -69,6 +69,53 @@ def serve(path: Path, dist: Path):
         finally:
             server.should_exit = True
             thread.join(5)
+
+
+def check_comparison(browser, folder: Path, dist: Path) -> None:
+    """Exercise real page loads separately from the timed single-repository run."""
+    print("Checking comparison pins across two repositories…", flush=True)
+    repos = {alias: folder / alias for alias in ("alpha", "beta")}
+    experiment = fixture(repos["alpha"], 10)[0]
+    fixture(repos["beta"], 10)
+    with serve(repos, dist) as url:
+        page = browser.new_page()
+        page.set_default_timeout(10000)
+        page.goto(url + "repos/alpha/experiments/" + experiment)
+        for alias in repos:
+            if alias == "beta":
+                page.locator(".repository-picker").select_option(alias)
+                page.wait_for_url(url + "repos/beta")
+                page.get_by_role("searchbox").fill("type:experiment Paired trial")
+                page.locator('[data-result="experiment"]', has_text=experiment).click()
+            page.locator(".files-toggle").click()
+            page.get_by_role("button", name="Quick preview experiment.json").click()
+            page.locator(".file-preview").select_text()
+
+            def has_pin(response, name=alias):
+                if response.url != url + "api/selection?repo=" + name:
+                    return False
+                sent = response.request.post_data_json.get("pinned_excerpts")
+                return bool(sent and sent[-1]["alias"] == name)
+
+            with page.expect_response(has_pin) as shared:
+                page.locator(".pin-evidence").click()
+            if not shared.value.ok:
+                raise RuntimeError(f"Could not share evidence from {alias}")
+        pins = page.request.get(url + "api/selection").json()["pinned_excerpts"]
+        if [pin["alias"] for pin in pins] != list(repos):
+            raise RuntimeError("Comparison lost a pin during the repository switch")
+        page.locator("a.pin-open").click()
+        page.locator("dialog.reader .reader-code mark").wait_for()
+        if not page.url.startswith(
+            url + f"repos/alpha/experiments/{experiment}?commit=" + pins[0]["commit"]
+        ):
+            raise RuntimeError("Reopened evidence from the wrong repository or revision")
+        page.get_by_role("button", name="Clear pins").click()
+        page.reload()
+        page.locator("dialog.reader .reader-code mark").wait_for()
+        if page.locator(".comparison").count():
+            raise RuntimeError("Cleared pins returned after reloading")
+        page.close()
 
 
 def motion(page, zoom: bool) -> list[float]:
@@ -306,6 +353,8 @@ def main() -> None:
                 page.locator("#save").click()
             if json.loads(download.value.path().read_text(encoding="utf-8")) != data:
                 raise RuntimeError("Report export did not match the recorded samples")
+            if args.smoke:
+                check_comparison(browser, folder, dist)
         finally:
             browser.close()
     if not args.headless:

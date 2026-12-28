@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, ApiClientError } from './api'
-import type { Excerpt } from './evidence'
+import type { Excerpt, PinnedExcerpt } from './evidence'
 import type { ExplorerState } from './state'
 import { graphIndex } from './graphIndex'
 import type { Graph } from './types'
@@ -18,7 +18,7 @@ export function snapshot({ graph, selection }: Pick<ExplorerState, 'graph' | 'se
   }))
 }
 
-export function publishSelection(experiments: ReturnType<typeof snapshot>, excerpt?: Excerpt, pins?: Excerpt[]) {
+export function publishSelection(experiments: ReturnType<typeof snapshot>, excerpt?: Excerpt, pins?: PinnedExcerpt[]) {
   if (pins?.length) return api.share(experiments, excerpt, pins)
   return excerpt ? api.share(experiments, excerpt) : api.share(experiments)
 }
@@ -27,7 +27,7 @@ const delays = [5000, 10000, 30000, 60000]
 
 export function useLive(
   state: ExplorerState, refresh: () => void, busy: boolean, excerpt?: Excerpt,
-  pins?: Excerpt[], navigationRequest?: string,
+  pins?: PinnedExcerpt[], navigationRequest?: string,
 ) {
   const [live, setLive] = useState(true)
   const [offline, setOffline] = useState(false)

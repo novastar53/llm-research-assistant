@@ -216,9 +216,9 @@ export default function App() {
     <EvidenceBar evidence={current} clear={() => setEvidence(null)}
       error={syncError ? 'Agent context out of sync. Retrying…' : excerptError}>
       {current?.excerpt && <PinButton comparison={comparison}
-        item={{ ...current, excerpt: current.excerpt }} enabled={canPin} />}
+        item={{ ...current, excerpt: route.alias ? { ...current.excerpt, alias: route.alias } : current.excerpt }} enabled={canPin} />}
     </EvidenceBar>
-    <ComparisonList comparison={comparison} onRead={read} syncError={syncError} />
+    <ComparisonList comparison={comparison} repositories={repositories} onRead={read} syncError={syncError} />
   </>
   const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
   const [filters, setFilters] = useState(saved.filters)
