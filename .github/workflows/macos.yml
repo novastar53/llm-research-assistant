@@ -5,6 +5,8 @@ on:
     paths:
       - 'macos/**'
       - 'src/scientist/desktop.py'
+      - 'src/scientist/desktop_preferences.py'
+      - 'tests/test_desktop_preferences.py'
       - 'tests/test_desktop.py'
       - '.github/workflows/macos.yml'
   workflow_dispatch:
@@ -34,13 +36,13 @@ jobs:
       - name: Prepare the local Scientist installation
         run: |
           uv sync --dev --locked
-          uv run --no-sync pytest -q tests/test_desktop.py
+          uv run --no-sync pytest -q tests/test_desktop.py tests/test_desktop_preferences.py
           npm ci --prefix frontend
           npm run build --prefix frontend
       - name: Compile the Apple Silicon app as well as the native Intel build
         run: |
           xcrun swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx13.0 \
-            macos/main.swift macos/Explorer.swift macos/Server.swift -o "$RUNNER_TEMP/explorer-arm64"
+            macos/main.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift -o "$RUNNER_TEMP/explorer-arm64"
           lipo "$RUNNER_TEMP/explorer-arm64" -verify_arch arm64
       - name: Build the native window and verify the installed bundle
         run: |
@@ -56,10 +58,12 @@ jobs:
           git init -q -b main "$fixture"
           git -C "$fixture" -c user.name=Test -c user.email=test@example.com commit --allow-empty -qm Initial
           printf '[repositories]\nlab = "%s"\n' "$fixture" > "$RUNNER_TEMP/repos.toml"
+          git clone -q "$fixture" "$RUNNER_TEMP/second project"
           # Swap only the entry point for the smoke harness, never ship test hooks.
           xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
-            macos/Smoke.swift macos/Explorer.swift macos/Server.swift \
+            macos/Smoke.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift \
             -o "$app/Contents/MacOS/ResearchExplorer"
           codesign --force --sign - "$app"
-          "$app/Contents/MacOS/ResearchExplorer" "$RUNNER_TEMP/repos.toml"
+          "$app/Contents/MacOS/ResearchExplorer" "$RUNNER_TEMP/repos.toml" "$RUNNER_TEMP/second project"
+          .venv/bin/scientist --repos "$RUNNER_TEMP/repos.toml" repos | .venv/bin/python -c 'import json,sys; assert list(json.load(sys.stdin)) == ["second", "lab"]'
           .venv/bin/python -c 'import socket; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1",8000)); s.listen()'

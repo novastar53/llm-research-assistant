@@ -18,13 +18,16 @@ final class ExplorerServer: ObservableObject {
     private var onStopped: (() -> Void)?
     private var timedOut = false
     private let checkout: URL
-    private let config: URL
-    private let monitor: Bool
+    let config: URL
+    private let defaults: UserDefaults
+    private(set) var monitor: Bool
+    var standalone: String? { defaults.string(forKey: "StandaloneRepository") }
 
-    init(checkout: URL, config: URL, monitor: Bool) {
+    init(checkout: URL, config: URL, monitor: Bool, defaults: UserDefaults = .standard) {
         self.checkout = checkout
         self.config = config
-        self.monitor = monitor
+        self.defaults = defaults
+        self.monitor = defaults.object(forKey: "MonitorRuns") as? Bool ?? monitor
     }
 
     var usesConfig: Bool { FileManager.default.fileExists(atPath: config.path) }
@@ -35,8 +38,35 @@ final class ExplorerServer: ObservableObject {
         panel.canChooseFiles = false
         panel.prompt = "Open Repository"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        UserDefaults.standard.set(url.path, forKey: "StandaloneRepository")
+        defaults.set(url.path, forKey: "StandaloneRepository")
         start()
+    }
+
+    func pythonProcess(_ arguments: [String]) -> Process {
+        let process = Process()
+        process.executableURL = checkout.appendingPathComponent(".venv/bin/python")
+        process.currentDirectoryURL = checkout
+        process.arguments = arguments
+        var env = ProcessInfo.processInfo.environment
+        // Finder launches do not source shell profiles. Never load a project .env.
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        env["PATH"] = [checkout.path + "/.venv/bin", home + "/.local/bin",
+                       "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
+                       "/usr/sbin", "/sbin"].joined(separator: ":")
+        env.removeValue(forKey: "RUNPOD_API_KEY")
+        process.environment = env
+
+        return process
+    }
+
+    func restart(monitor: Bool) {
+        if monitor != self.monitor {
+            self.monitor = monitor
+            defaults.set(monitor, forKey: "MonitorRuns")
+        }
+        phase = .starting
+        let stopping = stop { [weak self] in self?.start() }
+        if !stopping { start() }
     }
 
     func start() {
@@ -50,7 +80,7 @@ final class ExplorerServer: ObservableObject {
                          checkout.appendingPathComponent("frontend/dist").path]
         if usesConfig {
             arguments += ["--repos", config.path]
-        } else if let repo = UserDefaults.standard.string(forKey: "StandaloneRepository") {
+        } else if let repo = standalone {
             arguments += ["--repo", repo]
         } else {
             phase = .chooseRepository
@@ -58,19 +88,7 @@ final class ExplorerServer: ObservableObject {
         }
         if monitor { arguments.append("--monitor-runs") }
 
-        let process = Process()
-        process.executableURL = python
-        process.currentDirectoryURL = checkout
-        process.arguments = arguments
-        var env = ProcessInfo.processInfo.environment
-        // Finder launches do not source shell profiles. Never load a project .env.
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        env["PATH"] = [checkout.path + "/.venv/bin", home + "/.local/bin",
-                       "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
-                       "/usr/sbin", "/sbin"].joined(separator: ":")
-        env.removeValue(forKey: "RUNPOD_API_KEY")
-        process.environment = env
-
+        let process = pythonProcess(arguments)
         let input = Pipe()
         let output = Pipe()
         process.standardInput = input
