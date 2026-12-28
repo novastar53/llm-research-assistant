@@ -39,6 +39,83 @@ worktree afterwards, keeping the child's experiment.json manifest.
 """
 
 
+def _explorer_parser(sub: argparse._SubParsersAction) -> None:
+    parser = sub.add_parser("explorer", help="navigate the local tab with Follow agent enabled")
+    parser.add_argument("--port", type=int, default=8000)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for action, help_text in {
+        "show": "select and center an experiment",
+        "open": "open a committed file in the reader",
+        "highlight": "select experiments or traverse from one experiment",
+        "fit": "frame named experiments, the selection or the entire graph",
+        "graph": "return to the experiment graph",
+        "clear": "clear selection and highlights",
+        "switch": "navigate to a configured repository alias",
+    }.items():
+        cmd = actions.add_parser(action, help=help_text)
+        cmd.add_argument("--port", type=int, default=argparse.SUPPRESS)
+        if action in ("show", "open"):
+            cmd.add_argument("id")
+            cmd.add_argument("--revision", dest="commit", help="full commit SHA (default: tip)")
+        if action == "open":
+            cmd.add_argument("--file", dest="path", required=True)
+            cmd.add_argument("--line", type=int)
+        if action in ("highlight", "fit"):
+            cmd.add_argument("ids", nargs="+" if action == "highlight" else "*")
+        if action == "highlight":
+            direction = cmd.add_mutually_exclusive_group()
+            for name in ("parents", "children", "ancestors", "descendants", "siblings"):
+                direction.add_argument(
+                    "--" + name, dest="direction", action="store_const", const=name
+                )
+            cmd.add_argument("--fit", action="store_true")
+        if action == "switch":
+            cmd.add_argument("alias", help="configured alias, e.g. lab")
+
+
+def _explorer(args: argparse.Namespace) -> None:
+    if not 1 <= args.port <= 65535:
+        raise InvalidArgumentError("invalid Explorer port")
+    if args.repos is not None or (
+        args.repo is not None and not re.fullmatch(r"@[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", args.repo)
+    ):
+        raise InvalidArgumentError("use --repo @alias or omit repository flags for the active tab")
+    url = "/api/explorer/commands"
+    if args.repo:
+        url += "?repo=" + args.repo[1:]
+    payload = {
+        name: value
+        for name, value in vars(args).items()
+        if name not in {"command", "port", "repo", "repos"} and value is not None
+    }
+    if args.action == "switch":
+        payload["alias"] = args.alias.removeprefix("@")
+    client = HTTPConnection("127.0.0.1", args.port, timeout=30)
+    try:
+        client.request(
+            "POST",
+            url,
+            json.dumps(payload),
+            {
+                "Content-Type": "application/json",
+                "X-Scientist-Explorer": "1",
+            },
+        )
+        response = client.getresponse()
+        data = json.loads(response.read(65536))
+        if response.status != 200:
+            raise InvalidArgumentError(data["error"]["message"])
+        if data["ok"] is not True or data["action"] != args.action:
+            raise ValueError
+        print(json.dumps(data, indent=2))
+    except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
+        raise InvalidArgumentError(
+            f"cannot confirm navigation on Explorer port {args.port}"
+        ) from exc
+    finally:
+        client.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scientist",
@@ -53,6 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("repos", help="print configured repository aliases and paths as JSON")
+    _explorer_parser(sub)
     selection = sub.add_parser("selection", help="read the local Explorer selection as JSON")
     selection.add_argument("--port", type=int, default=8000)
     link = sub.add_parser("link", help="print a commit-pinned Explorer URL")
@@ -486,6 +564,9 @@ def _selection(args: argparse.Namespace) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.command == "explorer":
+            _explorer(args)
+            return 0
         if args.command == "selection":
             _selection(args)
             return 0

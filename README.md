@@ -485,7 +485,8 @@ a path with a single-repository Explorer. Generating a link works offline.
 With the Explorer running, select experiments in the browser. In another
 terminal on the same machine run `scientist selection` (or
 `scientist selection --port 9000` for a custom port). This reads the last
-selection published by a focused tab, even after switching to your terminal.
+selection published by a focused tab or by an explicit agent navigation,
+even after switching to your terminal.
 The JSON includes the repository, alias (null for standalone), UTC update
 time and experiments with full commit IDs. No model is called.
 
@@ -503,6 +504,56 @@ time and experiments with full commit IDs. No model is called.
   changes. `GET /api/selection` verifies the snapshot against Git before
   returning it. Removed or invalid revisions fail instead of falling back to
   HEAD. No files, Git refs or experiment records are written.
+
+### Let a coding agent navigate the Explorer
+
+Open the Explorer on the same machine as the coding agent and check
+**Follow agent** in the header of one tab. Ask the agent to show you an
+experiment, trace its ancestry or open a particular result. It can use these
+commands directly, with no desktop access or browser copilot.
+
+```sh
+scientist explorer show double-q
+scientist explorer highlight double-q --ancestors --fit
+scientist explorer highlight double-q gaussian
+scientist explorer fit
+scientist explorer open double-q --file experiment.md --line 12
+scientist explorer graph
+scientist explorer clear
+scientist explorer switch compression
+```
+
+Substitute IDs, paths, lines and configured aliases from your repository.
+For a custom port use `scientist explorer --port 9000 show double-q`.
+
+- **show** and **open** select one experiment at its current commit. Supply
+  `--revision FULL_SHA` for a historical revision. File paths are relative
+  to that commit. A one-based `--line` opens text at the requested source line.
+- **highlight** replaces the selection with explicit IDs or a traversal from
+  one ID. Choose `--parents`, `--children`, `--ancestors`, `--descendants` or
+  `--siblings`. The starting experiment is included. Add `--fit` to frame the
+  results. **fit** alone frames named IDs, the selection or, if empty, the
+  visible graph. Framing leaves the selection intact.
+- **graph** returns to the experiment graph with the selection intact.
+  **clear** also clears the selection. Targeted navigation clears search
+  and filters and expands branches as needed to reveal the targets.
+- **switch** requires a configured alias and browser session storage. It
+  continues following in the same tab once the destination loads. Commands
+  normally target the following tab. Use `scientist --repo @compression
+  explorer show double-q` to fail if that tab is on another repository.
+
+Following is off by default and independent of **Live updates**. Uncheck
+**Follow agent** or choose **Stop following** in the reader to disconnect.
+Ordinary reloads and connection failures also end the session. Only one
+command can be in flight. The CLI waits up to 12 seconds after dispatch for
+the app to accept the command. The viewport may still be animating. A missing
+tab, failed load or timeout returns a nonzero exit code. Commands are never
+replayed on reconnect.
+
+Keep the server on loopback. Any process on the same machine can request
+navigation while following is enabled. The commands cannot run code, edit
+files, change Git refs or open arbitrary URLs. Agents in a separate cloud
+environment can provide pinned links with `scientist link` instead.
 
 ## Explore scientific relationships
 
@@ -921,6 +972,9 @@ Unknown or repeated aliases return 404.
 
 | Endpoint | Response |
 | --- | --- |
+| `GET /api/explorer/events` | opt-in loopback event stream for one following tab |
+| `POST /api/explorer/commands` | one navigation request from a local CLI with `X-Scientist-Explorer: 1` |
+| `POST /api/explorer/ack` | browser receipt for the pending navigation request |
 | `GET /api/experiments/{id}/runs` | opt-in verified history, requires `X-Scientist-Monitor: 1` |
 | `GET /api/audit` | on-demand health findings, coverage and pinned revisions. Optional `inactive_days` (1–3650, default 30). `include_runs=true` requires enabled monitoring and `X-Scientist-Monitor: 1`. |
 | `POST /api/timeline` | read-only JSON query with optional `experiments`, `activity`, `start`, `end`, `limit` (1–50) and `cursor`. Use `next_cursor` to continue the same query. |

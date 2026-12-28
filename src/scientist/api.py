@@ -13,6 +13,7 @@ import logging
 import re
 import threading
 from datetime import UTC, datetime
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -40,6 +41,7 @@ from .chat_provider import ChatProvider
 from .errors import InvalidArgumentError, ScientistError, UnsupportedContentError
 from .literature import literature
 from .models import HEX_PATTERN, ID_PATTERN, Experiment, ExperimentGraph, FileListing, TextFile
+from .navigation import register_navigation
 from .repository import ResearchRepository
 from .search import search
 from .timeline import TimelineQuery, timeline
@@ -95,6 +97,7 @@ def _default_static_dir() -> Path:
 _STATUS_BY_CODE: dict[str, int] = {
     "not_found": 404,
     "invalid_argument": 400,
+    "navigation_unavailable": 409,
     "invalid_graph": 409,
     "invalid_manifest": 409,
     "ref_conflict": 409,
@@ -229,7 +232,21 @@ def create_app(
             "/api/audit",
             "/api/timeline",
         }
-        if sharing or monitoring or local_scan:
+        navigating = request.url.path.startswith("/api/explorer/")
+        if navigating:
+            try:
+                local = request.client is not None and ip_address(request.client.host).is_loopback
+            except ValueError:
+                local = False
+            if not local:
+                return JSONResponse(_error_body("forbidden", "loopback clients only"), 403)
+            if request.url.path.rstrip("/") == "/api/explorer/commands" and (
+                request.headers.get("x-scientist-explorer") != "1"
+                or "origin" in request.headers
+                or "sec-fetch-site" in request.headers
+            ):
+                return JSONResponse(_error_body("forbidden", "use scientist explorer"), 403)
+        if sharing or monitoring or local_scan or navigating:
             origin = request.headers.get("origin")
             if (
                 request.url.hostname not in hosts
@@ -365,6 +382,8 @@ def create_app(
             _error_body("internal_error", "an unexpected internal error occurred"),
             status_code=500,
         )
+
+    register_navigation(app, repositories, configured)
 
     @app.get("/api/repositories")
     def list_repositories() -> list[str]:

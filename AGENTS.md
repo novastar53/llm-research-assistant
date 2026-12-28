@@ -50,6 +50,27 @@ the external coding agent for research, code changes, and experiment runs.
    server use the same explicit path for serve and link. Start the shared
    Explorer with `scientist serve` when requested. Browser chat is optional.
 
+## Show evidence in a following Explorer tab
+
+When the user asks to see something in the Explorer, use the local CLI on
+the Explorer host. The user enables **Follow agent** in one tab. For a
+configured server guard the current repository with `--repo @alias`.
+Standalone navigation takes no repository flags. Use `--port N` for a
+custom port. The running server owns the repository mapping.
+
+```sh
+scientist --repo @compression explorer show ID --revision FULL_SHA
+scientist --repo @compression explorer highlight ID --ancestors --fit
+scientist --repo @compression explorer open ID --revision FULL_SHA --file PATH --line N
+```
+
+Use verified IDs, pins and paths. Use `explorer graph` to return to the
+graph, `explorer fit` to frame the selection and `explorer clear` to clear
+it. Use `explorer switch ALIAS` for a requested repository change. Wait for
+each command to succeed before continuing. If the tab is unavailable or
+the agent is remote, share a pinned link. Navigation changes the shared
+selection and grants no permission to run experiments or modify files.
+
 ## Global and experiment-specific instructions
 
 Treat this research assistant's `AGENTS.md` as the general workflow for
