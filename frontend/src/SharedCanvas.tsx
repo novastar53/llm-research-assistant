@@ -1,9 +1,10 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Background, Controls, Handle, Position, ReactFlow, type NodeProps, type ReactFlowInstance } from '@xyflow/react'
-import { api } from './api'
-import { canvasLayout, keyOf, type Card } from './canvasLayout'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Handle, Position, type NodeProps } from '@xyflow/react'
+import { api, ApiClientError } from './api'
+import { keyOf, regionId, type Card } from './canvasLayout'
 import { experimentLink } from './workspace'
-import type { CanvasLink, CanvasSnapshot } from './types'
+import { graphIndex } from './graphIndex'
+import type { CanvasLink, CanvasSnapshot, Graph } from './types'
 import './sharedCanvas.css'
 
 function Region({ data }: NodeProps<Card>) {
@@ -27,7 +28,7 @@ function Trial({ data }: NodeProps<Card>) {
   </div>
 }
 
-const nodeTypes = { region: Region, trial: Trial }
+export const canvasTypes = { region: Region, trial: Trial }
 const reasons = {
   verified: 'Verified',
   unmatched: 'No matching repository selected',
@@ -59,124 +60,163 @@ function Reference({ link, historical, fit }: { link: CanvasLink; historical: bo
   </article>
 }
 
-interface Props {
-  aliases: string[]
-  current: string
-  theme: 'dark' | 'light'
-  onClose: () => void
+const selectionKey = 'explorer:canvas-repositories'
+function readSelection(current: string): string[] {
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(selectionKey) ?? 'null')
+    if (Array.isArray(saved) && saved.every(item => typeof item === 'string') && saved.includes(current)) {
+      return [...new Set<string>(saved)]
+    }
+  } catch { /* Browser storage is optional. */ }
+  return [current]
 }
 
-function Snapshot({ snapshot, theme }: { snapshot: CanvasSnapshot; theme: Props['theme'] }) {
-  const flow = useRef<ReactFlowInstance<Card> | null>(null)
-  const { nodes, edges, trials } = useMemo(() => canvasLayout(snapshot), [snapshot])
-  const [focus, select] = useState('')
-  const [limit, setLimit] = useState(30)
-  const selected = trials.get(focus)
-  function inspect(key: string) {
-    select(key)
-    setLimit(30)
+// The active graph stays at the origin. Extra regions follow selection order.
+export function useCanvas(aliases: string[], current: string, graph: Graph | null) {
+  const [selection, setSelection] = useState(() => readSelection(current))
+  const visible = useMemo(() => !aliases.includes(current) ? [] :
+    [current, ...selection.filter(alias => alias !== current && aliases.includes(alias))], [aliases, selection, current])
+  useEffect(() => {
+    if (!visible.length) return
+    try { sessionStorage.setItem(selectionKey, JSON.stringify(visible)) } catch { /* In-memory only. */ }
+  }, [visible])
+  const [result, setResult] = useState<{
+    visible: string[]; graph: Graph; snapshot?: CanvasSnapshot; error?: string
+  }>()
+  useEffect(() => {
+    if (visible.length < 2 || !graph) {
+      setResult(undefined)
+      return
+    }
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: number
+    async function read(active: Graph, retries = 3) {
+      try {
+        const snapshot = await api.canvas(visible, signal)
+        if (signal.aborted) return
+        const first = snapshot.repositories[0]
+        const index = graphIndex(active)
+        if (!first || first.alias !== current || !('graph' in first) ||
+          first.graph.nodes.length !== index.size ||
+          first.graph.nodes.some(n => index.get(n.manifest.id)?.commit !== n.commit)) {
+          throw new Error('Repository changed during loading. Refresh to check links.')
+        }
+        // Use one copy of the active graph. Discard the duplicate response data.
+        setResult({ visible, graph: active, snapshot: { ...snapshot, repositories: [
+          { alias: current, graph: active }, ...snapshot.repositories.slice(1),
+        ] } })
+      } catch (reason) {
+        if (signal.aborted) return
+        // Cancelling a previous request may leave the server finishing a Git read.
+        if (reason instanceof ApiClientError && reason.status === 429 && retries) {
+          timer = window.setTimeout(() => void read(active, retries - 1), 250 * (4 - retries))
+          return
+        }
+        setResult({ visible, graph: active, error: reason instanceof Error ? reason.message : String(reason) })
+      }
+    }
+    // Coalesce rapid checkbox changes before starting another local Git read.
+    timer = window.setTimeout(() => void read(graph), 120)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [graph, visible, current])
+  function toggle(alias: string) {
+    if (alias === current) return
+    setSelection(previous => previous.includes(alias) ? previous.filter(item => item !== alias) : [...previous, alias])
   }
-  function fit(...ids: string[]) {
-    void flow.current?.fitView({ nodes: ids.map(id => ({ id })), padding: 0.2, maxZoom: 1.2 })
-  }
-  const links = focus ? snapshot.links.filter(link => keyOf(link.from_alias, link.from_id) === focus ||
-    (link.status === 'verified' && link.target_alias && keyOf(link.target_alias, link.experiment) === focus)) : snapshot.links
-  const cull = trials.size > 250
-  return <div className="canvas-view">
-    <div className="canvas-map">
-      {trials.size ? <ReactFlow<Card> id="shared-canvas" nodes={nodes} edges={edges} nodeTypes={nodeTypes}
-        colorMode={theme} minZoom={0.01} maxZoom={2} nodesConnectable={false} nodesDraggable={false}
-        onlyRenderVisibleElements={cull} fitView={!cull} onInit={instance => {
-          flow.current = instance
-          if (cull) void instance.fitView()
-        }}
-        onNodeClick={(_, node) => inspect(node.type === 'trial' ? node.id : '')}
-        onEdgeClick={(_, edge) => inspect(edge.source)} onPaneClick={() => inspect('')}>
-        <Background gap={24} />
-        <Controls showInteractive={false} />
-      </ReactFlow> : <p>No experiments to display.</p>}
-    </div>
-    <aside>
-      <h3>Repositories</h3>
-      {snapshot.repositories.map(region => <div className="canvas-row" key={region.alias}>
-        <strong>{region.alias}</strong>
-        {'error' in region ? <span className="error">{region.error.replaceAll('_', ' ')}</span>
-          : <button disabled={!region.graph.nodes.length} onClick={() => fit(region.alias)}>
-            Fit · {region.graph.nodes.length}
-          </button>}
+  const ready = result?.visible === visible && result.graph === graph
+  const snapshot = useMemo(() => {
+    if (!result || result.graph !== graph || visible.length < 2) return
+    if (result.visible === visible) return result.snapshot
+    // Keep earlier graphs in place during additions. A change to the set can
+    // change the resolution of a reference, so wait for fresh link checks.
+    const repositories = result.snapshot?.repositories.filter(row => visible.includes(row.alias))
+    if (repositories && repositories.length > 1) return { repositories, links: [] }
+  }, [result, graph, visible])
+  return { aliases, current, visible, toggle, snapshot,
+    loading: visible.length > 1 && !ready, error: ready ? result.error : undefined }
+}
+
+export type CanvasState = ReturnType<typeof useCanvas>
+
+export function RepositoryPicker({ canvas }: { canvas: CanvasState }) {
+  const { aliases, current, visible, toggle } = canvas
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!open) return
+    function outside(event: Event) {
+      if (!root.current?.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('focusin', outside)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
+    }
+  }, [open])
+  return <div className="repo-dropdown" ref={root} onKeyDown={event => {
+    if (event.key === 'Escape' && open) {
+      event.stopPropagation()
+      setOpen(false)
+      trigger.current?.focus()
+    }
+  }}>
+    <button ref={trigger} className="repository-picker" aria-expanded={open} aria-controls="repository-options"
+      aria-label={'Repositories · ' + current + ' active · ' + visible.length + ' visible'}
+      onClick={() => setOpen(previous => !previous)}>
+      <span>{current}</span>{visible.length > 1 && <strong>+{visible.length - 1}</strong>}
+      <span aria-hidden="true">▾</span>
+    </button>
+    <div id="repository-options" hidden={!open} className="canvas-picker" role="group" aria-label="Visible repositories">
+      <div className="repo-heading">Show on canvas</div>
+      {aliases.map(alias => <div key={alias} className="canvas-option">
+        <label><input type="checkbox" checked={visible.includes(alias)} disabled={alias === current}
+          onChange={() => toggle(alias)} /> {alias}</label>
+        {alias === current ? <span>Active</span> :
+          <a href={'/repos/' + encodeURIComponent(alias)} aria-label={'Activate ' + alias}
+            title="Switch the active repository for search, inspection and agent commands">Activate</a>}
       </div>)}
-      {selected && <section>
-        <button onClick={() => inspect('')}>All references</button>
-        <h3>{selected.manifest.title}</h3>
-        <Revision alias={focus.split(':')[0]} id={selected.manifest.id} commit={selected.commit} />
-        <p>{selected.manifest.description}</p>
-      </section>}
-      <h3>External references · {links.length}</h3>
-      {!links.length && <p className="muted">No explicit references {focus ? 'for this experiment' : 'in these manifests'}.</p>}
-      {links.slice(0, limit).map((link, i) => {
-        const target = keyOf(link.target_alias ?? '', link.experiment)
-        return <Reference key={i} link={link} historical={trials.get(target)?.commit !== link.commit}
-          fit={() => fit(keyOf(link.from_alias, link.from_id), target)} />
-      })}
-      {links.length > limit && <button onClick={() => setLimit(limit + 30)}>Show more references</button>}
-    </aside>
+    </div>
   </div>
 }
 
-export function SharedCanvas({ aliases, current, theme, onClose }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const pending = useRef<AbortController | null>(null)
-  const [selected, setSelected] = useState([current || aliases[0]])
-  const [snapshot, setSnapshot] = useState<CanvasSnapshot>()
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  useLayoutEffect(() => {
-    const node = dialog.current!
-    node.showModal()
-    return () => {
-      pending.current?.abort()
-      node.close()
-    }
-  }, [])
-  async function load() {
-    const controller = new AbortController()
-    pending.current = controller
-    setLoading(true)
-    setError('')
-    setSnapshot(undefined)
-    try {
-      const result = await api.canvas(selected, controller.signal)
-      if (!controller.signal.aborted) setSnapshot(result)
-    } catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason))
-    } finally {
-      if (!controller.signal.aborted) setLoading(false)
-    }
-  }
-  return <dialog className="shared-canvas" ref={dialog} aria-labelledby="canvas-title"
-    onCancel={event => { event.preventDefault(); onClose() }} onKeyDown={event => event.stopPropagation()}>
-    <header>
-      <h2 id="canvas-title">Shared canvas</h2>
-      <span className="canvas-solid">Parent → child</span>
-      <span className="canvas-dashed">Experiment → cited revision</span>
-      <button onClick={onClose}>Close</button>
-    </header>
-    <div className="canvas-picker">
-      {aliases.map(alias => <label key={alias}>
-        <input type="checkbox" checked={selected.includes(alias)} disabled={loading} onChange={event => {
-          setSelected(event.target.checked ? [...selected, alias] : selected.filter(item => item !== alias))
-          setSnapshot(undefined)
-          setError('')
-        }} /> {alias}
-      </label>)}
-      <button disabled={selected.length < 2 || loading} onClick={load}>
-        {snapshot ? 'Refresh snapshot' : 'Show graphs'}
-      </button>
-    </div>
-    {snapshot ? <Snapshot snapshot={snapshot} theme={theme} /> : <div className="canvas-empty">
-      {error ? <p className="error" role="alert">{error}</p> : loading ? <p role="status">Checking local revisions…</p> :
-        <><h3>Choose two or more repositories</h3>
-          <p>Show their local graphs together. Only verified references draw dashed arrows.</p></>}
-    </div>}
-  </dialog>
+export function CanvasControls({ canvas, selected, fit }: {
+  canvas: CanvasState; selected: string | null; fit: (ids: string[]) => void
+}) {
+  const { current, visible, snapshot, error, loading } = canvas
+  const [limit, setLimit] = useState(30)
+  const [all, setAll] = useState(false)
+  useEffect(() => { setAll(false); setLimit(30) }, [selected, snapshot])
+  const regions = new Map(snapshot?.repositories.map(item => [item.alias, item]))
+  const links = snapshot?.links ?? []
+  const filtered = !selected || all ? links : links.filter(link =>
+    (link.from_alias === current && link.from_id === selected) ||
+    (link.status === 'verified' && link.target_alias === current && link.experiment === selected))
+  if (visible.length < 2) return null
+  return <div className="canvas-tools">
+    {snapshot?.repositories.map(region => 'error' in region ?
+      <span key={region.alias} className="error">{region.alias} · {region.error.replaceAll('_', ' ')}</span> :
+      <button key={region.alias} disabled={!region.graph.nodes.length} onClick={() => fit([regionId(region.alias)])}
+        aria-label={'Fit ' + region.alias}>Fit {region.alias} · {region.graph.nodes.length}</button>)}
+    {loading && <span role="status">Loading graphs…</span>}
+    {error && <span role="alert" className="error">{error}</span>}
+    {snapshot && !loading && <details className="canvas-refs">
+      <summary>External references · {filtered.length}{filtered.length !== links.length && ' of ' + links.length}</summary>
+      <div className="canvas-list">
+        <p>Solid arrows show parentage. Dashed arrows point to cited experiments.</p>
+        {selected && <button onClick={() => setAll(!all)}>{all ? 'Selected experiment' : 'All references'}</button>}
+        {!filtered.length && <p className="muted">No external references in this selection.</p>}
+        {filtered.slice(0, limit).map((link, i) => {
+          const target = regions.get(link.target_alias ?? '')
+          const tip = target && 'graph' in target && graphIndex(target.graph).get(link.experiment)?.commit
+          return <Reference key={i} link={link} historical={tip !== link.commit}
+            fit={() => fit([keyOf(link.from_alias, link.from_id, current),
+              keyOf(link.target_alias!, link.experiment, current)])} />
+        })}
+        {filtered.length > limit && <button onClick={() => setLimit(limit + 30)}>Show more references</button>}
+      </div>
+    </details>}
+  </div>
 }

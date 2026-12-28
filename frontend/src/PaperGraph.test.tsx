@@ -267,3 +267,39 @@ it('fits an empty initial viewport and keeps selected and matched cards detailed
   await act(async () => root.render(<GraphPane {...props} searchMatches={new Set([id(1)])} hasSearch />))
   expect(host.querySelector('.exp-node--match .exp-node__id')?.textContent).toBe(id(1))
 }, 10000)
+
+it('keeps external graphs on the main canvas and isolates literature navigation', async () => {
+  const previous = workspace.route.alias
+  // jsdom does not measure SVG text labels.
+  Object.defineProperty(SVGElement.prototype, 'getBBox', { configurable: true, value: () => new DOMRect(0, 0, 80, 16) })
+  workspace.route.alias = 'lab'
+  try {
+    vi.mocked(api.repositories).mockResolvedValue(['lab', 'other'])
+    vi.spyOn(api, 'canvas').mockResolvedValue({
+      repositories: [{ alias: 'lab', graph }, { alias: 'other', graph }],
+      links: [{ from_alias: 'other', from_id: 'trial', from_commit: pin, status: 'verified',
+        repository: '@lab', target_alias: 'lab', experiment: 'trial', commit: pin, relationship: 'extends' }],
+    })
+    await act(async () => root.render(<StrictMode><App /></StrictMode>))
+    const canvas = host.querySelector('.react-flow')
+    await act(async () => host.querySelector<HTMLButtonElement>('.repository-picker')!.click())
+    await act(async () => host.querySelectorAll<HTMLInputElement>('.canvas-picker input')[1].click())
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 180)) })
+    expect(host.querySelector('.react-flow')).toBe(canvas)
+    expect(host.querySelectorAll('.canvas-card')).toHaveLength(3)
+    expect(host.querySelectorAll('.exp-node')).toHaveLength(3)
+    expect(host.querySelectorAll('.react-flow__edge-smoothstep')).toHaveLength(2)
+    expect(host.querySelectorAll('.react-flow__edge-default')).toHaveLength(1)
+    await click('Collapse all')
+    expect(host.querySelectorAll('.react-flow__edge-default')).toHaveLength(0)
+    await click('Fit pair')
+    expect(host.querySelectorAll('.react-flow__edge-default')).toHaveLength(1)
+    await view('literature')
+    expect(host.querySelector('.canvas-card')).toBeNull()
+    await view('experiments')
+    expect(host.querySelectorAll('.canvas-card')).toHaveLength(3)
+  } finally {
+    workspace.route.alias = previous
+    Reflect.deleteProperty(SVGElement.prototype, 'getBBox')
+  }
+})

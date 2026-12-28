@@ -95,14 +95,20 @@ def check_canvas(browser, folder: Path, dist: Path) -> None:
     with serve(paths, dist) as url:
         page = browser.new_page()
         page.goto(url + "repos/study")
-        page.get_by_role("button", name="Shared canvas").click()
-        dialog = page.get_by_role("dialog", name="Shared canvas")
-        dialog.get_by_role("checkbox", name="methods").check()
-        dialog.get_by_role("button", name="Show graphs").click()
-        dialog.locator(".canvas-card").nth(3).wait_for()
+        page.locator(".exp-node").nth(1).wait_for()
+        picker = page.get_by_role("button", name="Repositories · study active")
+        picker.click()
+        methods = page.get_by_role("checkbox", name="methods")
+        if methods.is_checked() or page.locator(".canvas-card").count():
+            raise RuntimeError("A new tab should start with the active repository only")
+        methods.check()
+        page.locator(".canvas-card").nth(1).wait_for()
+        methods.press("Escape")
+        if page.locator(".react-flow").count() != 1:
+            raise RuntimeError("Expected a single inline canvas")
         # A perfectly vertical SVG path has a zero-width bounding box, even
         # when painted. Check the path length and stroke in Chrome instead.
-        connector = dialog.locator(".react-flow__edge-default .react-flow__edge-path")
+        connector = page.locator(".react-flow__edge-default .react-flow__edge-path")
         connector.wait_for(state="attached")
         if not connector.evaluate("""path => {
             const style = getComputedStyle(path)
@@ -110,17 +116,28 @@ def check_canvas(browser, folder: Path, dist: Path) -> None:
                 style.stroke !== 'none' && style.strokeDasharray !== 'none'
         }"""):
             raise RuntimeError("Missing dashed reference connector")
-        if dialog.locator(".react-flow__edge-smoothstep .react-flow__edge-path").count() != 2:
+        if page.locator(".react-flow__edge-smoothstep .react-flow__edge-path").count() != 2:
             raise RuntimeError("Missing local parent connectors")
-        dialog.get_by_text("Verified · historical revision").wait_for()
-        dialog.get_by_role("button", name="Fit pair").click()
+        page.locator(".canvas-refs summary").click()
+        page.get_by_text("Verified · historical revision").wait_for()
+        page.get_by_role("button", name="Fit pair").click()
         with page.context.expect_page() as popup:
-            dialog.get_by_role("link", name="methods / exp-1").click()
+            page.get_by_role("link", name="methods / exp-1").click()
         popup.value.locator(".badge--pinned", has_text=pin[:12]).wait_for()
         popup.value.close()
-        dialog.get_by_role("button", name="Close").click()
-        if page.get_by_label("Research repository").input_value() != "study":
-            raise RuntimeError("Shared canvas changed the active repository")
+        page.locator(".canvas-refs summary").click()
+        page.reload()
+        picker.click()
+        if not methods.is_checked():
+            raise RuntimeError("Repository visibility did not survive reload")
+        methods.uncheck()
+        page.locator(".canvas-card").first.wait_for(state="detached")
+        methods.check()
+        picker.click()
+        page.locator(".canvas-card").nth(1).wait_for()
+        page.locator(".canvas-card", has_text="methods / exp-1").click()
+        page.locator(".inspector__meta", has_text=target.tips["exp-1"][:12]).first.wait_for()
+        page.get_by_role("button", name="Repositories · methods active · 2 visible").wait_for()
         page.close()
 
 

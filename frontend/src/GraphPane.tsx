@@ -5,7 +5,9 @@ import type { MenuPosition } from './TraversalMenu'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { GraphNavigation } from './agent'
-import { restoreViewport, route, sessionKey } from './workspace'
+import { CanvasControls, canvasTypes, type CanvasState } from './SharedCanvas'
+import { canvasLayout, type Card } from './canvasLayout'
+import { experimentLink, restoreViewport, route, sessionKey } from './workspace'
 import { branchIndex, loadBranches } from './branches'
 import { StatusLabel } from './Filters'
 import type { Status } from './Filters'
@@ -19,7 +21,7 @@ import type { RunIndicator } from './runIndicators'
 import type { Graph } from './types'
 
 export type ExperimentFlowNode = Node<
-  { combined?: boolean; runs?: RunIndicator; status: Status; title: string; expId: string; commit: string; match?: boolean; hidden?: number; revealed?: boolean; toggle?: (id: string) => void },
+  { shared?: boolean; combined?: boolean; runs?: RunIndicator; status: Status; title: string; expId: string; commit: string; match?: boolean; hidden?: number; revealed?: boolean; toggle?: (id: string) => void },
   'experiment'
 >
 
@@ -44,6 +46,10 @@ function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
       }
     >
       <Handle type="target" position={Position.Left} />
+      {data.shared && <>
+        <Handle type="source" id="cite" position={Position.Bottom} style={{ left: 29 }} />
+        <Handle type="target" id="cited-up" position={Position.Bottom} style={{ left: 151 }} />
+      </>}
       {data.combined && <Handle type="target" id="paper" position={Position.Top} />}
       {compact ? <div className="exp-node__title" title={data.title}>{data.expId}</div> : <>
         <div className="exp-node__title">{data.title}</div>
@@ -73,8 +79,8 @@ function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
   )
 }
 
-type FlowNode = ExperimentFlowNode | PaperNode
-const nodeTypes = { experiment: memo(ExperimentNode), paper: memo(PaperCard) }
+type FlowNode = ExperimentFlowNode | PaperNode | Card
+const nodeTypes = { ...canvasTypes, experiment: memo(ExperimentNode), paper: memo(PaperCard) }
 const edgeTypes = { citation: CitationPath }
 
 // Offscreen nodes cannot be measured by ResizeObserver. Supply the fixed card
@@ -83,6 +89,11 @@ const card = { width: 180, height: 144 }
 const handles: ExperimentFlowNode['handles'] = [
   { type: 'target', position: Position.Left, x: -2, y: 69, width: 6, height: 6 },
   { type: 'source', position: Position.Right, x: 176, y: 69, width: 6, height: 6 },
+]
+const sharedHandles: ExperimentFlowNode['handles'] = [
+  ...handles,
+  { type: 'source', id: 'cite', position: Position.Bottom, x: 26, y: 141, width: 6, height: 6 },
+  { type: 'target', id: 'cited-up', position: Position.Bottom, x: 148, y: 141, width: 6, height: 6 },
 ]
 const cullingThreshold = 250
 
@@ -107,10 +118,12 @@ function mapShared<T, R>(items: T[], previous: R[] | undefined, project: (item: 
 
 function minimapColor(node: FlowNode) {
   if (node.type === 'paper') return 'var(--paper)'
+  if ('alias' in node.data) return node.type === 'region' ? 'transparent' : node.data.color
   return node.selected ? 'var(--accent)' : node.data.match ? '#f5b942' : 'var(--muted)'
 }
 
 interface GraphPaneProps {
+  canvas?: CanvasState
   navigation?: GraphNavigation
   papers: PaperView
   runIndicators?: ReadonlyMap<string, RunIndicator>
@@ -124,7 +137,7 @@ interface GraphPaneProps {
   onSelect: (id: string, toggle: boolean) => void
 }
 
-export function GraphPane({ navigation, papers, runIndicators, graph, selectedId, included, theme, searchMatches, hasSearch, onSelect, onTraverse }: GraphPaneProps) {
+export function GraphPane({ canvas, navigation, papers, runIndicators, graph, selectedId, included, theme, searchMatches, hasSearch, onSelect, onTraverse }: GraphPaneProps) {
   const [menu, setMenu] = useState<MenuPosition | null>(null)
   const [viewport] = useState(restoreViewport)
   const experimentView = useRef(viewport)
@@ -153,7 +166,12 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
     priorLayout.current = layout ? undefined : { graph: visible, positions: positioned }
   }, [layout, visible, positioned])
   const byId = graphIndex(visible)
-  const cull = mode === 'experiments' && positioned.length >= cullingThreshold
+  const snapshot = mode === 'experiments' ? canvas?.snapshot : undefined
+  const shared = !!snapshot
+  const extra = useMemo(() => snapshot && canvasLayout(snapshot, {
+    alias: snapshot.repositories[0].alias, visible, positions: positioned,
+  }), [snapshot, visible, positioned])
+  const cull = mode === 'experiments' && positioned.length + (extra?.nodes.length ?? 0) >= cullingThreshold
   const [flow, setFlow] = useState<{ mode: GraphMode; instance: ReactFlowInstance<FlowNode> } | null>(null)
   const handleInit = useCallback((instance: ReactFlowInstance<FlowNode>) => {
     // The initial viewport may contain no cards at all. In that case a
@@ -166,6 +184,17 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
   useEffect(() => {
     if (mode !== 'experiments' && report) setFit([])
   }, [mode, focus, page, report])
+  // Fit when the visible set changes. A refresh must not move a user's viewport
+  // or undo a deep link, search or Follow Agent navigation.
+  const fitted = useRef<string>()
+  const scope = canvas?.visible.join(',')
+  useEffect(() => {
+    if (!scope || canvas?.loading || canvas?.error || mode !== 'experiments') return
+    const initial = !fitted.current
+    if (fitted.current === scope) return
+    fitted.current = scope
+    if ((!initial || shared) && !searchMatches.size && !(initial && (route.experiment || navigation))) setFit([])
+  }, [scope, shared, canvas?.loading, canvas?.error, navigation, mode, searchMatches])
   const followed = useRef(false)
   useEffect(() => {
     if (followed.current || !route.experiment || selectedId !== route.experiment) return
@@ -220,11 +249,14 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
     setFit([])
   }, [])
   const nodeClick = useCallback<NodeMouseHandler<FlowNode>>((event, node) => {
-    if (node.type !== 'paper') onSelect(node.id, event.metaKey || event.ctrlKey)
+    if (node.type === 'trial' && node.data.experiment) {
+      const { manifest, commit } = node.data.experiment
+      window.location.assign(experimentLink(manifest.id, commit, node.data.alias))
+    } else if (node.type === 'experiment') onSelect(node.id, event.metaKey || event.ctrlKey)
   }, [onSelect])
   const nodeMenu = useCallback<NodeMouseHandler<FlowNode>>((event, node) => {
     event.preventDefault()
-    if (node.type !== 'paper' && !literature) setMenu({ anchor: node.id, x: event.clientX, y: event.clientY })
+    if (node.type === 'experiment' && !literature) setMenu({ anchor: node.id, x: event.clientX, y: event.clientY })
   }, [literature])
 
   function changeBranches(next: ReadonlySet<string>, targets: string[] = []) {
@@ -250,26 +282,27 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
     const ariaLabel = active ? id + ' (inspecting)' : id
     const data = old?.data
     if (old && data && old.id === id && old.position.x === x && old.position.y === y &&
-      !!old.handles === cull && old.selected === selected && old.ariaLabel === ariaLabel &&
-      data.combined === combined && data.match === match && data.status === status &&
+      !!old.handles === (cull || shared) && old.selected === selected && old.ariaLabel === ariaLabel &&
+      data.shared === shared && data.combined === combined && data.match === match && data.status === status &&
       data.commit === node.commit && data.title === node.manifest.title && data.runs === runs &&
       data.hidden === hidden && data.revealed === revealed && data.toggle === toggle) return old
     return {
       id, type: 'experiment', ...card, position: { x, y }, selected, ariaLabel,
-      ...(cull && { measured: card, handles }),
+      ...((shared || cull) && { measured: card, handles: shared ? sharedHandles : handles }),
       className: [active && 'experiment-active', match && 'react-flow-node--search-match'].filter(Boolean).join(' '),
-      data: { combined, title: node.manifest.title, expId: id, runs, status, revealed, hidden, toggle,
+      data: { shared, combined, title: node.manifest.title, expId: id, runs, status, revealed, hidden, toggle,
         commit: node.commit, match },
     }
   }), [positioned, byId, included, selectedId, searchMatches, runIndicators, view, collapsed, effective,
-    literature, index, toggleBranch, combined, cull])
+    literature, index, toggleBranch, combined, cull, shared])
   useLayoutEffect(() => { lastNodes.current = nodes }, [nodes])
 
   const paperNodes = useMemo(() => layout?.papers.map(({ id, paper, count, lane, position }): PaperNode => ({
     id, type: 'paper', position, width: 214, height: 128, selectable: false, focusable: false,
     data: { paper, count, lane, open: papers.open },
   })), [layout, papers.open])
-  const displayed = useMemo<FlowNode[]>(() => paperNodes ? [...nodes, ...paperNodes] : nodes, [nodes, paperNodes])
+  const displayed = useMemo<FlowNode[]>(() => paperNodes ? [...nodes, ...paperNodes]
+    : extra ? [...nodes, ...extra.nodes] : nodes, [nodes, paperNodes, extra])
 
   const group = highlighting ? included : undefined
   const lastEdges = useRef<FlowEdge[]>()
@@ -290,10 +323,14 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
   useLayoutEffect(() => { lastEdges.current = edges }, [edges])
 
   const citations = useMemo(() => layout && citationEdges(layout.links, combined), [layout, combined])
-  const displayedEdges = useMemo(() => citations ? [...edges, ...citations] : edges, [edges, citations])
+  const displayedEdges = useMemo(() => citations ? [...edges, ...citations]
+    : extra ? [...edges, ...extra.edges] : edges, [edges, citations, extra])
 
   return (
     <div className="graph-pane">
+      {canvas && canvas.aliases.length > 1 && mode === 'experiments' &&
+        <CanvasControls canvas={canvas} selected={selectedId} fit={ids => changeBranches(
+          index.reveal(collapsed, new Set(ids)), ids)} />}
       <div className="graph-actions">
         <select aria-label="Graph view" className="graph-mode" value={mode}
           onChange={event => papers.change(event.target.value as GraphMode)}>
@@ -318,7 +355,7 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
           </button>
           {effective.size !== collapsed.size && <span>Showing matches in collapsed branches</span>}
         </>}
-        <span className="muted">{nodes.length} / {graph.nodes.length} visible</span>
+        <span className="muted">{shared && canvas?.current + ' · '}{nodes.length} / {graph.nodes.length} visible</span>
       </div>
       {layout && <PaperControls view={papers} matches={matches} layout={layout} setPage={setPage} />}
       {menu && <TraversalMenu {...menu} graph={graph} included={included}
