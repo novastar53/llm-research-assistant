@@ -11,6 +11,8 @@ import type {
   LiteratureReport,
   RepositoryRun,
   RunHistory,
+  RunProgress,
+  RunCosts,
   SearchResults,
   TextFile,
   TimelinePage,
@@ -101,6 +103,10 @@ export const api = {
     ])),
   searchFiles: (query: string, experiments: string[], signal: AbortSignal): Promise<SearchResults> =>
     postJson('/api/search', { query, experiments }, signal),
+  costs: (signal: AbortSignal): Promise<RunCosts> =>
+    getJson('/api/runs/costs', signal, { 'X-Scientist-Monitor': '1' }),
+  progress: (id: string, signal: AbortSignal): Promise<RunProgress> =>
+    getJson('/api/runs/' + encodeURIComponent(id) + '/progress', signal, { 'X-Scientist-Monitor': '1' }),
   dashboard: (signal: AbortSignal, recheck?: string[]): Promise<RunHistory<RepositoryRun>> =>
     getJson(monitorUrl('/api/runs', recheck), signal, { 'X-Scientist-Monitor': '1' }),
   runs: (id: string, signal: AbortSignal, recheck?: string[]): Promise<RunHistory> =>

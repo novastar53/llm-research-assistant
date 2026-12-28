@@ -241,6 +241,10 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
 
     pods = sub.add_parser("runpod", help="plan, approve and collect a rex run")
     actions = pods.add_subparsers(dest="action", required=True)
+    costs = actions.add_parser("costs", help="report Runpod quotes and cached provider charges")
+    costs.add_argument("--sync", action="store_true", help="refresh actuals from Runpod billing")
+    costs.add_argument("--remote", default="origin")
+    costs.add_argument("--run-id", help="restrict to one rental")
     orphans = actions.add_parser(
         "orphans", help="check for unreleased Scientist Pods across the account or --repo"
     )
@@ -250,13 +254,36 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
     orphans.add_argument("--rex", help="trusted rex executable path")
     orphans.add_argument("--remote", default="origin", help="Git remote for --repo filtering")
     plan = actions.add_parser("plan", help="check workers before quoting paid capacity")
-    plan.add_argument("id", help="experiment ID")
-    plan.add_argument("--revision", help="full experiment commit SHA")
+    sweep = sub.add_parser("sweep", help="run several rex profiles at one exact revision")
+    batches = sweep.add_subparsers(dest="action", required=True)
+    batch = batches.add_parser("plan", help="preview all profiles and the shared rental limit")
+    batch.add_argument("--sweep-id", required=True)
+    batch.add_argument("--profile", dest="profiles", action="append", required=True)
+    batch.add_argument("--max-parallel", type=int, default=1)
+    batch.add_argument("--budget-usd", required=True, help="maximum combined Runpod quote")
+    for operation in ("start", "status"):
+        command = batches.add_parser(operation)
+        command.add_argument("sweep_id")
+        command.add_argument("--rex")
+        if operation == "start":
+            command.add_argument("--approve", required=True, help="reviewed sweep plan_sha256")
+            command.add_argument(
+                "--wait-seconds", type=int, default=0, help="wait for free slots before returning"
+            )
+    for preview in (plan, batch):
+        preview.add_argument("id", help="experiment ID")
+        preview.add_argument("--revision", help="full experiment commit SHA")
+        preview.add_argument("--remote", default="origin")
+        preview.add_argument(
+            "--worker", action="append", default=[], help="authorized alias, repeatable"
+        )
+        preview.add_argument(
+            "--config", type=Path, help="external controller rex TOML pinned by digest"
+        )
+        preview.add_argument("--policy", type=Path, help="controller rental policy TOML")
+        preview.add_argument("--project", help="cost group (defaults to rex project name)")
+        preview.add_argument("--rex", help="rex executable path")
     plan.add_argument("--profile")
-    plan.add_argument("--remote", default="origin")
-    plan.add_argument("--worker", action="append", default=[], help="authorized alias, repeatable")
-    plan.add_argument("--config", type=Path, help="external controller rex TOML pinned by digest")
-    plan.add_argument("--policy", type=Path, help="controller rental policy TOML")
     plan.add_argument("--run-id", required=True)
     for action in ("start", "status", "collect", "release"):
         command = actions.add_parser(action)
@@ -273,7 +300,6 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
         elif action == "release":
             command.add_argument("--confirm-pod", required=True, help="exact Pod ID to terminate")
         command.add_argument("--rex", help="rex executable path")
-    plan.add_argument("--rex", help="rex executable path")
 
     p_serve = sub.add_parser(
         "serve",
@@ -496,7 +522,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise InvalidArgumentError(f"invalid external reference: {exc}") from exc
 
         path, alias = _target(args)
-        if args.command == "runpod":
+        if args.command in {"runpod", "sweep"}:
             from .runpod import execute
 
             report = execute(path, args)

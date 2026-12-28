@@ -243,3 +243,28 @@ export interface CanvasSnapshot {
   repositories: ({ alias: string; graph: Graph } | { alias: string; error: string })[]
   links: CanvasLink[]
 }
+
+export interface RunProgress {
+  run_id: string
+  source_commit: string
+  experiment_id: string
+  running: boolean
+  samples: Record<string, number>[]
+  gpus: { index: number; utilization: number; used_mib: number; total_mib: number }[]
+}
+
+interface Charges {
+  estimated_usd: string
+  billed_usd: string | null
+}
+interface CostTotal extends Charges {
+  rentals: number
+  billed_count: number
+}
+export interface RunCosts {
+  totals: CostTotal
+  skipped: number
+  experiments: (CostTotal & { experiment_id: string })[]
+  projects: (CostTotal & { project: string })[]
+  runs: (Charges & { run_id: string; experiment_id: string; project: string; synced_at: string | null })[]
+}

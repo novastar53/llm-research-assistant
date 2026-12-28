@@ -32,6 +32,7 @@ def _query(deadline: float, executable: str, *args: str) -> Any:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
+            env={k: v for k, v in os.environ.items() if k != "RUNPOD_API_KEY"},
         ) as process:
             try:
                 data, _ = process.communicate(timeout=min(remaining, 8))

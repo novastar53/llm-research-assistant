@@ -194,3 +194,45 @@ it('retries a busy manual page refresh with the same IDs only until it succeeds'
   await tick()
   expect(api.dashboard).toHaveBeenLastCalledWith(expect.any(AbortSignal), [])
 })
+
+it('only samples the requested run, pauses when hidden and stops at the final sample', async () => {
+  const result = { ...base, running: true, samples: [{ step: 1, loss: 0.8 }, { step: 2, loss: 0.4 }],
+    gpus: [{ index: 0, utilization: 71, used_mib: 12, total_mib: 500 }] }
+  const poll = vi.spyOn(api, 'progress').mockResolvedValue(result)
+  await act(async () => root.render(<App />))
+  await click('Runs')
+  expect(poll).not.toHaveBeenCalled()
+  await click('Progress')
+  expect(poll).toHaveBeenCalledWith('pilot-1', expect.any(AbortSignal))
+  expect(div.querySelector('.run-progress svg')?.getAttribute('aria-label')).toContain('loss by step')
+  expect(div.textContent).toContain('71%')
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await tick()
+  expect(poll).toHaveBeenCalledTimes(1)
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  poll.mockResolvedValue({ ...result, running: false, gpus: [] })
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await tick()
+  expect(poll).toHaveBeenCalledTimes(2)
+  expect(div.textContent).toContain('Final sample')
+  await click('Hide progress')
+  expect(div.querySelector('.run-progress')).toBeNull()
+})
+
+it('shows partial cost coverage and never fetches costs before the tab opens', async () => {
+  const totals = { rentals: 2, billed_count: 1, estimated_usd: '2', billed_usd: '0.56' }
+  const costs = vi.spyOn(api, 'costs').mockResolvedValue({
+    totals, skipped: 0, experiments: [{ ...totals, experiment_id: 'alpha' }], projects: [], runs: [],
+  })
+  await act(async () => root.render(<App />))
+  await click('Runs')
+  expect(costs).not.toHaveBeenCalled()
+  await click('Costs')
+  expect(div.textContent).toContain('Billed $0.56 (1/2 reported)')
+  expect(div.textContent).toContain('Estimated $2.00')
+  await tick()
+  expect(costs).toHaveBeenCalledTimes(1)
+  await click('Back to runs')
+  expect(rows()).toHaveLength(3)
+})

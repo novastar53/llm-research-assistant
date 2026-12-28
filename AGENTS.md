@@ -463,6 +463,12 @@ starting. Use the repository's documented workflow.
    Scope with `scientist --repo PATH runpod orphans` for a single project.
    Preserve uncertain Pods and investigate them. A candidate is a prompt
    to check results and ask for cleanup approval, never a deletion order.
+   For a profile sweep, show each trial, the combined quote, the spending
+   budget and the parallelism limit from `scientist sweep plan`. Obtain
+   approval for the whole plan before `sweep start`. Resume only that plan.
+   Check `sweep status` after interruptions. Collect and release each rental
+   individually. Use `scientist runpod costs` for estimates and last known
+   charges. State the billing coverage and distinguish missing charges from zero.
 5. **Monitor and preserve evidence.** Use `rex status`, `rex inspect`, and
    `rex stream` for rex workloads. Retrieve checksum-verified snapshots using
    `rex pull --json` and check snapshot finality, run state, and exit status.
