@@ -492,7 +492,8 @@ The JSON includes the repository, alias (null for standalone), UTC update
 time and experiments with full commit IDs. No model is called.
 
 - One snapshot is held in server memory. Focusing another tab replaces it.
-  Clearing the selection sends an empty list. Closing a tab leaves its last
+  Clearing the graph selection empties `experiments` and keeps comparison
+  pins. Closing a tab leaves its last
   snapshot available. Restarting the server clears it. Refocus a tab to resync.
 - The CLI contacts 127.0.0.1 directly. A separate cloud session needs a pasted
   link or **••• → Copy research context**. Keep the server on loopback. Other local
@@ -534,7 +535,8 @@ the selection. The agent can run `scientist selection` without clipboard access,
 
 Click one result, then switch to your local coding agent and ask a question
 such as “Why is this loss so high?” The agent reads `scientist selection`.
-**Agent context** shows the chosen target. A new selection replaces it.
+**Agent context** shows the chosen target. A new selection replaces the
+active result and keeps any comparison pins.
 Choose **×** to clear the result while keeping the experiment selected.
 
 | Viewer | What to select | What the agent receives in `excerpt` |
@@ -560,6 +562,32 @@ The server resolves coordinates on demand from the pinned revision. Duplicate
 JSON keys, unsupported image types, invalid coordinates and oversized results
 produce an error when read. Row and JSON payloads are limited to 16 KiB.
 For larger values, select a smaller passage in **Source**.
+
+#### Compare evidence across experiments
+
+1. Select a passage, row, JSON value, image or saved plot. Once the Explorer
+   shares it, choose **Pin for comparison** in **Agent context**.
+2. Navigate to another experiment or revision and pin a second item. You can
+   keep up to eight distinct items, including two revisions of the same file.
+3. Ask your local agent a question such as “Compare the pinned loss values.
+   Were they measured on the same split?” The agent runs `scientist selection`
+   once to read the whole set. The Explorer does no analysis itself.
+
+**Pinned for comparison** shows the items in the order you added them.
+Choose an item to open its file at the original commit. Text pins jump to
+the starting source line. Use **×** on a pin to remove it or **Clear pins**
+to remove the set. Clearing the active excerpt or running
+`scientist explorer clear` leaves the pins in place.
+
+Pins live in this tab until you reload or switch repositories. Clear both
+the pins and the active selection before closing the tab if you want to
+remove them from the server's last snapshot.
+
+The JSON adds `pinned_excerpts` only when there are pins. Each item has
+the same fields as an `excerpt`, with its own experiment ID and full commit.
+The graph's `experiments` list can be empty. The active `excerpt` can also
+appear among the pins. If a pin can no longer be read, the command fails
+and identifies the pin. Remove or replace it before retrying.
 
 ### Let a coding agent navigate the Explorer
 

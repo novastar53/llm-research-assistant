@@ -11,6 +11,7 @@ import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
 import { ActiveExcerpt } from './resultEvidence'
 import { EvidenceBar, type Evidence } from './evidence'
+import { ComparisonList, PinButton, useComparison, type ReadTarget } from './Comparison'
 import { ContextBar } from './ContextBar'
 import { Reader, type ReaderSession } from './Reader'
 import { RunDashboard, runIndicators } from './RunDashboard'
@@ -22,7 +23,7 @@ import { Literature } from './Literature'
 import type { GraphMode } from './literatureGraph'
 import { useLiterature } from './useLiterature'
 import type { Paper } from './types'
-import { snapshot, useLive } from './live'
+import { publishSelection, snapshot, useLive } from './live'
 import { useExplorerSearch } from './search'
 import { reducer } from './state'
 import { experimentLink, parseFileTarget, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
@@ -174,14 +175,31 @@ export default function App() {
   const [evidence, setEvidence] = useState<Evidence | null>(null)
   const excerpt = evidence?.excerpt
   const current = excerpt && (excerpt.id !== state.selectedId || excerpt.commit !== pin) ? null : evidence
-  const { live, setLive, offline, syncError, excerptError } = useLive(
-    state, onRefresh, refreshing || reader !== null, current?.excerpt)
-  const contextBar = <EvidenceBar evidence={current} clear={() => setEvidence(null)}
-    error={syncError ? 'Agent context out of sync. Retrying…' : excerptError} />
+  const comparison = useComparison()
+  const pins = useMemo(() => comparison.pins.map(item => item.excerpt), [comparison.pins])
+  const { live, setLive, offline, syncError, excerptError, canPin } = useLive(
+    state, onRefresh, refreshing || reader !== null, current?.excerpt, pins)
+  function read(file: ReadTarget) {
+    dispatch({ type: 'select_pinned', id: file.experimentId, commit: file.listing.commit })
+    // Reopen even the same file after tab or Markdown mode changes.
+    setReader(previous => ({
+      ...file,
+      requestId: (previous?.requestId ?? 0) + 1,
+      repository: route.alias || state.graph?.repository || 'Repository',
+    }))
+  }
+  const contextBar = <>
+    <EvidenceBar evidence={current} clear={() => setEvidence(null)}
+      error={syncError ? 'Agent context out of sync. Retrying…' : excerptError}>
+      {current?.excerpt && <PinButton comparison={comparison}
+        item={{ ...current, excerpt: current.excerpt }} enabled={canPin} />}
+    </EvidenceBar>
+    <ComparisonList comparison={comparison} onRead={read} syncError={syncError} />
+  </>
   const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
   const [filters, setFilters] = useState(saved.filters)
-  const latestState = useRef(state)
-  useLayoutEffect(() => { latestState.current = state }, [state])
+  const latestState = useRef({ state, pins })
+  useLayoutEffect(() => { latestState.current = { state, pins } }, [state, pins])
   const agent = useAgent(initialized && !!state.graph, async (command, signal) => {
     if (command.action === 'switch') return
     const targeted = 'id' in command || 'ids' in command
@@ -234,7 +252,8 @@ export default function App() {
     })
     // The user may have focus in a terminal. Publish explicit selection changes there too.
     if (current?.excerpt || 'id' in command || command.action === 'highlight' || command.action === 'clear') {
-      await api.share(snapshot(latestState.current))
+      const latest = latestState.current
+      await publishSelection(snapshot(latest.state), undefined, latest.pins)
     }
   })
   const link = selected && pin ? experimentLink(selected.manifest.id, pin) : ''
@@ -284,15 +303,7 @@ export default function App() {
             query={search} change={value => { setPaper(null); setSearch(value) }} results={results}
             onGraph={() => setReader(null)}
             onExperiment={id => { setReader(null); dispatch({ type: 'select', id }) }}
-            onRead={file => {
-              dispatch({ type: 'select_pinned', id: file.experimentId, commit: file.listing.commit })
-              // Even the same hit must reopen its source after tab or Markdown mode changes.
-              setReader(previous => ({
-                ...file,
-                requestId: (previous?.requestId ?? 0) + 1,
-                repository: route.alias || state.graph?.repository || 'Repository',
-              }))
-            }} />
+            onRead={read} />
           <label title="Check local experiment branches every five seconds">
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates

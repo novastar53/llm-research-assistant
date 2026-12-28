@@ -150,3 +150,28 @@ it('fails closed on connection loss', async () => {
   expect(selected()).toEqual([])
   expect(ack).not.toHaveBeenCalled()
 })
+
+it('preserves pins across experiments, including agent navigation while the tab is unfocused', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const pins = []
+  for (const [id, commit] of [['trial', old], ['base', current]]) {
+    await send({ action: 'open', id, commit, path: 'blog.md', line: 2 })
+    const text = host.querySelector('mark')!.firstChild!
+    await act(async () => {
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      document.getSelection()!.removeAllRanges()
+      document.getSelection()!.addRange(range)
+      document.dispatchEvent(new Event('pointerup'))
+    })
+    await act(async () => host.querySelector<HTMLButtonElement>('.pin-evidence')!.click())
+    pins.push({ id, commit, path: 'blog.md', start: 4, end: 7 })
+  }
+  expect(host.querySelectorAll('.comparison li')).toHaveLength(2)
+  focus.mockReturnValue(false)
+  await send({ action: 'show', id: 'other', commit: current })
+  expect(api.share).toHaveBeenLastCalledWith([{ id: 'other', commit: current }], undefined, pins)
+  await send({ action: 'clear' })
+  expect(api.share).toHaveBeenLastCalledWith([], undefined, pins)
+  expect(host.querySelectorAll('.comparison li')).toHaveLength(2)
+})

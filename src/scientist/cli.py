@@ -549,7 +549,12 @@ def _selection(args: argparse.Namespace) -> None:
     try:
         client.request("GET", "/api/selection")
         response = client.getresponse()
-        data = json.loads(response.read(2_000_000))
+        # Leave room for eight pinned excerpts alongside a full graph selection.
+        limit = 4 * 1024 * 1024
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
+            raise InvalidArgumentError("Explorer selection exceeds 4 MiB; select fewer items")
+        data = json.loads(raw)
         if response.status != 200:
             raise InvalidArgumentError(data["error"]["message"])
         if not isinstance(data["experiments"], list):

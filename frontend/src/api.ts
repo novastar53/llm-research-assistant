@@ -108,8 +108,8 @@ export const api = {
   runs: (id: string, signal: AbortSignal, recheck?: string[]): Promise<RunHistory> =>
     getJson(monitorUrl(`/api/experiments/${encodeURIComponent(id)}/runs`, recheck), signal, { 'X-Scientist-Monitor': '1' }),
   heads: (signal: AbortSignal) => getJson<Record<string, string>>('/api/heads', signal),
-  share: (experiments: { id: string; commit: string }[], excerpt?: Excerpt) =>
-    postJson('/api/selection', { experiments, excerpt }),
+  share: (experiments: { id: string; commit: string }[], excerpt?: Excerpt, pins?: Excerpt[]) =>
+    postJson('/api/selection', { experiments, excerpt, pinned_excerpts: pins }),
   repositories: (signal?: AbortSignal): Promise<string[]> => getJson('/api/repositories', signal),
   graph: (signal?: AbortSignal): Promise<Graph> => getJson('/api/graph', signal),
   chatStatus: (signal?: AbortSignal): Promise<ChatStatus> => getJson('/api/chat/status', signal),

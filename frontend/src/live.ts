@@ -16,13 +16,19 @@ export function snapshot({ graph, selection }: ExplorerState) {
   }))
 }
 
-export function useLive(state: ExplorerState, refresh: () => void, busy: boolean, excerpt?: Excerpt) {
+export function publishSelection(experiments: ReturnType<typeof snapshot>, excerpt?: Excerpt, pins?: Excerpt[]) {
+  if (pins?.length) return api.share(experiments, excerpt, pins)
+  return excerpt ? api.share(experiments, excerpt) : api.share(experiments)
+}
+
+export function useLive(state: ExplorerState, refresh: () => void, busy: boolean, excerpt?: Excerpt, pins?: Excerpt[]) {
   const [live, setLive] = useState(true)
   const [offline, setOffline] = useState(false)
   const [syncError, setSyncError] = useState(false)
   const [excerptError, setExcerptError] = useState('')
   const { graph, stale } = state
-  const payload = graph ? JSON.stringify({ experiments: snapshot(state), excerpt }) : null
+  const [accepted, setAccepted] = useState<string | null>(null)
+  const payload = graph ? JSON.stringify({ experiments: snapshot(state), excerpt, pins }) : null
   useEffect(() => {
     setExcerptError('')
     if (!payload) return
@@ -33,14 +39,17 @@ export function useLive(state: ExplorerState, refresh: () => void, busy: boolean
       if (!active || document.hidden || !document.hasFocus()) return
       window.clearTimeout(retry)
       const current = ++sequence
-      const { experiments, excerpt } = JSON.parse(payload!)
-      const publish = excerpt ? api.share(experiments, excerpt) : api.share(experiments)
-      void publish.catch(error => {
+      const { experiments, excerpt, pins } = JSON.parse(payload!)
+      void publishSelection(experiments, excerpt, pins).then(() => {
+        if (!active || sequence !== current) return
+        setAccepted(payload)
+        setExcerptError('')
+      }).catch(error => {
         if (!active || sequence !== current) return
         if (!excerpt || !(error instanceof ApiClientError) || error.status >= 500) throw error
         // Replace an older quotation even when the new excerpt is refused.
         setExcerptError((excerpt.type ? 'Result' : 'Text') + ' not shared. ' + error.message)
-        if (!document.hidden && document.hasFocus()) return api.share(experiments)
+        if (!document.hidden && document.hasFocus()) return publishSelection(experiments, undefined, pins)
       }).then(() => {
         if (active && sequence === current) setSyncError(false)
       }).catch(() => {
@@ -87,5 +96,6 @@ export function useLive(state: ExplorerState, refresh: () => void, busy: boolean
       document.removeEventListener('visibilitychange', check)
     }
   }, [graph, stale, live, busy, refresh])
-  return { live, setLive, offline, syncError, excerptError }
+  const canPin = !!excerpt && payload === accepted && !syncError && !excerptError
+  return { live, setLive, offline, syncError, excerptError, canPin }
 }
