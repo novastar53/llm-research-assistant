@@ -335,6 +335,7 @@ def _linked(plan, inspection):
     run = runner.run_summary(inspection, plan["run_id"], plan["repository"])
     require(
         run
+        and inspection["status"].get("run_id") == plan["run_id"]
         and all(run[k] == plan[k] for k in ("experiment_id", "source_commit", "host"))
         and digest(inspection["manifest"]["configuration"]) == plan["config_sha256"],
         "Unverified rex manifest or run identity",

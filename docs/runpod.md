@@ -188,11 +188,13 @@ Scientist-style Pod name alone appears as `unknown` in the account scan.
 For a running rental, Scientist checks the account, Pod ID, creation time
 and configuration against the private receipt before contacting rex. It
 checks the registered target locally with `rex pull --dry-run`, then uses
-`rex inspect` to verify the manifest, commit and job state. The inspection
-budget is 30 seconds across the scan. Use `--rex` for a trusted executable
-outside PATH or `--no-ssh` to skip worker inspection. In the latter case
-launched jobs have unknown status. No artifacts are transferred, receipts
-updated, or Pods stopped or deleted.
+`rex inspect` to verify the manifest, commit and job state. Both the
+manifest and the status record must identify the planned run. During
+inspection rex can record an interrupted job if its supervisor disappeared.
+Use `--no-ssh` for provider and receipt checks only. Launched jobs then
+have unknown status. Worker inspection has a shared 30-second budget.
+Use `--rex` for a trusted executable outside PATH. The scan transfers no
+artifacts, leaves receipts untouched and never stops or deletes Pods.
 
 The JSON report sorts rows requiring attention first. Each row includes
 a reason and a suggested next step. `compute_hourly_usd` is a rate for a

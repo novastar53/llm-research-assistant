@@ -186,7 +186,7 @@ class Rex:
                 skipped_artifacts=self.skipped,
                 resolved_commit=self.config["provenance"]["scientist"]["source_commit"],
             ),
-            "status": {"state": self.state},
+            "status": {"run_id": self.target["run_id"], "state": self.state},
         }
         if cmd == "inspect":
             return inspect
@@ -707,3 +707,22 @@ def test_orphans_do_not_choose_between_conflicting_receipts(lab, audit):
     (audit.root / "other.json").write_text(json.dumps(duplicate))
     assert audit.scan()["pods"][0]["reason"] == "conflicting_receipts"
     assert not audit.calls
+
+
+@pytest.mark.parametrize("status_run_id", ["different-run", None])
+def test_orphans_reject_unlinked_job_status(lab, audit, monkeypatch, status_run_id):
+    lab.start(lab.plan())
+    original = monitor._query
+
+    def query(deadline, binary, command, *args):
+        result = original(deadline, binary, command, *args)
+        if command == "inspect":
+            result["status"] = {"state": "completed"}
+            if status_run_id is not None:
+                result["status"]["run_id"] = status_run_id
+        return result
+
+    monkeypatch.setattr(monitor, "_query", query)
+    report = audit.scan("--check", code=2)
+    assert report["candidate_count"] == 0
+    assert report["pods"][0]["reason"] == "unverified_run"
