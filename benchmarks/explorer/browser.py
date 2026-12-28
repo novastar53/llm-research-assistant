@@ -100,10 +100,21 @@ def check_canvas(browser, folder: Path, dist: Path) -> None:
         dialog.get_by_role("checkbox", name="methods").check()
         dialog.get_by_role("button", name="Show graphs").click()
         dialog.locator(".canvas-card").nth(3).wait_for()
-        dialog.locator(".react-flow__edge-path").nth(2).wait_for()
+        # A perfectly vertical SVG path has a zero-width bounding box, even
+        # when painted. Check the path length and stroke in Chrome instead.
+        connector = dialog.locator(".react-flow__edge-default .react-flow__edge-path")
+        connector.wait_for(state="attached")
+        if not connector.evaluate("""path => {
+            const style = getComputedStyle(path)
+            return path.getTotalLength() > 0 && style.visibility === 'visible' &&
+                style.stroke !== 'none' && style.strokeDasharray !== 'none'
+        }"""):
+            raise RuntimeError("Missing dashed reference connector")
+        if dialog.locator(".react-flow__edge-smoothstep .react-flow__edge-path").count() != 2:
+            raise RuntimeError("Missing local parent connectors")
         dialog.get_by_text("Verified · historical revision").wait_for()
         dialog.get_by_role("button", name="Fit pair").click()
-        with page.expect_popup() as popup:
+        with page.context.expect_page() as popup:
             dialog.get_by_role("link", name="methods / exp-1").click()
         popup.value.locator(".badge--pinned", has_text=pin[:12]).wait_for()
         popup.value.close()

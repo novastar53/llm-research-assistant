@@ -26,6 +26,11 @@ _SAFE_ENV = {
     **os.environ,
     "GIT_TERMINAL_PROMPT": "0",
     "GIT_OPTIONAL_LOCKS": "0",
+    # The repository adapter is local-only. Even cat-file on a missing pin
+    # can fetch from a promisor remote in a partial clone. Block transports
+    # as a fallback for Git versions without GIT_NO_LAZY_FETCH.
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_ALLOW_PROTOCOL": "",
     "LC_ALL": "C",  # stable, parseable command output
 }
 

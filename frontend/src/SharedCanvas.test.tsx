@@ -40,6 +40,9 @@ it('isolates colliding IDs, keeps cycles outside layout and draws verified pairs
     ['lab:trial','methods:trial'], ['methods:trial','lab:trial'],
   ])
   expect(edges[2].style?.strokeDasharray).toBeTruthy()
+  expect(edges[2].sourceHandle).toBe('cite')
+  expect(edges[3].sourceHandle).toBe('cite-up')
+  expect(edges[3].targetHandle).toBe('cited-up')
 })
 
 let host: HTMLDivElement

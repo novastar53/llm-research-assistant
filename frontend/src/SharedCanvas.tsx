@@ -17,8 +17,10 @@ function Trial({ data }: NodeProps<Card>) {
   return <div className="canvas-card" style={{ borderTopColor: data.color }}>
     <Handle type="target" position={Position.Left} />
     <Handle type="source" position={Position.Right} />
-    <Handle type="source" id="cite" position={Position.Bottom} />
-    <Handle type="target" id="cited" position={Position.Top} />
+    <Handle type="source" id="cite" position={Position.Bottom} style={{ left: 29 }} />
+    <Handle type="target" id="cited" position={Position.Top} style={{ left: 29 }} />
+    <Handle type="source" id="cite-up" position={Position.Top} style={{ left: 169 }} />
+    <Handle type="target" id="cited-up" position={Position.Bottom} style={{ left: 169 }} />
     <small>{data.alias} / {manifest.id}</small>
     <strong>{manifest.title}</strong>
     <code>{commit.slice(0, 10)}</code>

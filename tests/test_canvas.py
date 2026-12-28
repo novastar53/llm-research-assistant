@@ -160,3 +160,20 @@ def test_canvas_request_guards(repo):
             == 403
         )
     assert client.post("/api/canvas", content="{}").status_code == 415
+
+
+def test_canvas_does_not_lazy_fetch_promised_objects(tmp_path, repo):
+    """A missing pin exists in a disposable local promisor, but must stay missing."""
+    remote = init_repo(tmp_path / "promisor")
+    pin = add_experiment(remote, "trial", title="Remote only")
+    run_git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+    local = init_repo(tmp_path / "methods")
+    add_experiment(local, "trial", title="Local only")
+    run_git(local, "remote", "add", "origin", str(remote))
+    run_git(local, "config", "remote.origin.promisor", "true")
+    add_experiment(repo, "trial")
+    cite(repo, ref(pin, "@methods"))
+    client = TestClient(create_app({"lab": repo, "methods": local}))
+    report = client.post("/api/canvas", json={"aliases": ["lab", "methods"]}).json()
+    assert report["links"][0]["status"] == "invalid_revision"
+    assert pin not in run_git(local, "cat-file", "--batch-all-objects", "--batch-check")

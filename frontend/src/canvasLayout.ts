@@ -9,8 +9,10 @@ const arrow = (color: string) => ({ type: MarkerType.ArrowClosed, color, width: 
 const handles: Card['handles'] = [
   { type: 'target', position: Position.Left, x: -3, y: 61, width: 6, height: 6 },
   { type: 'source', position: Position.Right, x: 195, y: 61, width: 6, height: 6 },
-  { type: 'source', id: 'cite', position: Position.Bottom, x: 96, y: 125, width: 6, height: 6 },
-  { type: 'target', id: 'cited', position: Position.Top, x: 96, y: -3, width: 6, height: 6 },
+  { type: 'source', id: 'cite', position: Position.Bottom, x: 26, y: 125, width: 6, height: 6 },
+  { type: 'target', id: 'cited', position: Position.Top, x: 26, y: -3, width: 6, height: 6 },
+  { type: 'source', id: 'cite-up', position: Position.Top, x: 166, y: -3, width: 6, height: 6 },
+  { type: 'target', id: 'cited-up', position: Position.Bottom, x: 166, y: 125, width: 6, height: 6 },
 ]
 
 // The external graph can contain cycles. It never participates in DAG layout.
@@ -18,6 +20,7 @@ export function canvasLayout(snapshot: CanvasSnapshot) {
   const nodes: Card[] = []
   const edges: Edge[] = []
   const trials = new Map<string, Experiment>()
+  const order = new Map(snapshot.repositories.map((repo, i) => [repo.alias, i]))
   let top = 0
   for (const [i, region] of snapshot.repositories.entries()) {
     if (!('graph' in region) || !region.graph.nodes.length) continue
@@ -58,7 +61,9 @@ export function canvasLayout(snapshot: CanvasSnapshot) {
       continue
     }
     const color = '#658de3'
-    pairs.set(id, { id, source, target, sourceHandle: 'cite', targetHandle: 'cited',
+    const upward = order.get(ref.from_alias)! > order.get(ref.target_alias)!
+    pairs.set(id, { id, source, target, sourceHandle: upward ? 'cite-up' : 'cite',
+      targetHandle: upward ? 'cited-up' : 'cited',
       label: ref.relationship.replaceAll('_', ' '), labelStyle: { fill: 'var(--text)' },
       labelBgStyle: { fill: 'var(--panel)' }, labelBgPadding: [8, 5],
       style: { stroke: color, strokeWidth: 2.5, strokeDasharray: '7 5' }, markerEnd: arrow(color) })

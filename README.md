@@ -490,7 +490,8 @@ the full commit from the referenced experiment.
 - Use a GitHub identity without a scheme or clone suffix. Matching uses the
   selected checkouts' local SSH or HTTPS `origin` URLs, ignoring case. For a
   local project use an exact alias such as `@compression`. Alias links depend
-  on the same mapping on every machine. No remote is fetched.
+  on the same mapping on every machine. The local Git adapter disables lazy
+  fetches. In a partial clone, materialize any missing objects separately.
 - Choose `extends`, `reproduces`, `applies_method`, `uses_data`, `contradicts`
   or `motivated_by`. Use a full lowercase SHA (40 or 64 hex digits). The
   `create`, `extend` and `merge` commands accept repeatable `--external-reference`
