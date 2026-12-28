@@ -247,6 +247,7 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
     plan.add_argument("--profile")
     plan.add_argument("--remote", default="origin")
     plan.add_argument("--worker", action="append", default=[], help="authorized alias, repeatable")
+    plan.add_argument("--config", type=Path, help="external controller rex TOML pinned by digest")
     plan.add_argument("--policy", type=Path, help="controller rental policy TOML")
     plan.add_argument("--run-id", required=True)
     for action in ("start", "status", "collect", "release"):

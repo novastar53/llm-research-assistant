@@ -284,6 +284,27 @@ max_hourly_usd=1.1
     )
 
 
+def test_external_config_is_bound_before_rental(lab, tmp_path):
+    config = tmp_path / "controller.toml"
+    config.write_text("pinned")
+    reviewed = lab.call(
+        "plan",
+        "study",
+        "--profile",
+        "train",
+        "--run-id",
+        "demo",
+        "--policy",
+        str(lab.policy),
+        "--config",
+        str(config),
+    )
+    assert reviewed["plan"]["controller_sha256"] == hashlib.sha256(b"pinned").hexdigest()
+    config.write_text("changed")
+    lab.start(reviewed, error="Controller config changed")
+    assert lab.api.count == 0
+
+
 def test_quoted_run_and_verified_release(lab, repo, tmp_path):
     d = lab.plan()
     assert [o["gpu"]["id"] for o in d["offers"]] == ["B", "A"]

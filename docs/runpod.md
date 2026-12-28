@@ -89,6 +89,11 @@ scientist runpod plan baseline --revision "$revision" --run-id gpu-001 \
   --worker lab-gpu --policy ~/.config/scientist/runpod.toml
 ```
 
+For an existing pilot tied to a source revision, supply an external Rex TOML
+with `plan --config PATH` to retain that revision. Review its command and
+resources. Keep the file outside the repository and unchanged through launch.
+Scientist records its absolute path and SHA-256 in the plan.
+
 Omit `--worker` to request a quote directly. Inspect the exact rex dry run,
 including command, setup, source commit, profile and artifact inclusion rules.
 Review the selected GPU, quantity, location, image, disk, account, estimated

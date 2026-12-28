@@ -42,13 +42,22 @@ def _account(api):
 
 
 def _run(repo, binary, plan, **options):
+    config = None
+    if "controller_config" in plan:
+        config = Path(plan["controller_config"])
+        require(
+            config.resolve() == config
+            and config.is_file()
+            and hashlib.sha256(config.read_bytes()).hexdigest() == plan["controller_sha256"],
+            "Controller config changed. Review a new plan",
+        )
     return runner.run_experiment(
         repo,
         plan["experiment_id"],
         host=plan["host"],
         run_id=None if options.get("match") or options.get("requirements") else plan["run_id"],
         revision=plan["source_commit"],
-        config=None,
+        config=config,
         profile=plan["profile"],
         remote=plan["remote"],
         executable=binary,
@@ -81,6 +90,14 @@ def _plan(repo, args, api, path, state):
         workers_checked=[],
         rex_binary=binary,
     )
+    if args.config is not None:
+        config = args.config.expanduser().resolve()
+        require(
+            config.is_file() and not config.is_relative_to(repo.path.resolve()),
+            "Supply a controller config file outside the repository",
+        )
+        plan["controller_config"] = str(config)
+        plan["controller_sha256"] = hashlib.sha256(config.read_bytes()).hexdigest()
     offers = []
     for worker in args.worker:
         require(
