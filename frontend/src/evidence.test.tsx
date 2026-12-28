@@ -19,7 +19,18 @@ const target = { id, commit }
 const code = '# 🌎\ndef foo():\n    return 13\n'
 const markdown = 'Repeated phrase\r\n\r\nRepeated **phrase**.\r\n\r\nNext paragraph'
 const manifest = { id, title: 'Trial', parents: [], description: '' }
-const sources = new Map([['train.py', code], ['blog.md', markdown]])
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+const sources = new Map([
+  ['train.py', code], ['blog.md', markdown], ['curve.png', ''],
+  ['plot.md', '![figure](curve.png)'],
+  ['sample.csv', 'name,loss\nfirst,2\nsecond,1\n'],
+  ['record.tsv', 'name\n' + Array.from({ length: 55 }, (_, i) => 'row ' + i).join('\n')],
+  ['results.json', '[{"a/b~":9007199254740993},{"loss":1.2300}]'],
+  ['saved.ipynb', JSON.stringify({ nbformat: 4, cells: [
+    { cell_type: 'markdown', source: '![figure](curve.png)' },
+    { cell_type: 'code', outputs: [{ text: 'a' }, { data: { 'image/png': png } }] },
+  ] })],
+])
 let host: HTMLElement
 let root: ReturnType<typeof createRoot>
 const click = (selector: string) => act(async () => host.querySelector<HTMLElement>(selector)!.click())
@@ -158,4 +169,105 @@ it('refuses ambiguous rendered text, oversized spans and selections crossing out
   const parent = document.createElement('div')
   parent.append(block, 'outside')
   expect(capture(block, range(block, 0, parent, 2), block.textContent, file, false)).toBeNull()
+})
+
+const open = (path: string) => click('.file-panel [title="' + path + '"]')
+const selection = (path: string, selector: object) => {
+  expect(api.share).toHaveBeenLastCalledWith([target], { ...target, path, ...selector })
+  expect(host.querySelector('.agent-evidence')?.textContent).toContain(path)
+}
+
+it('uses the original CSV record after sorting and respects header mode', async () => {
+  await open('sample.csv')
+  await click('[title="Sort by loss"]')
+  await click('tbody td')
+  selection('sample.csv', { type: 'row', record: 3, header: true })
+  expect(host.querySelector('tbody [aria-pressed="true"]')?.textContent).toBe('2')
+  await click('[title="Sort by loss"]')
+  expect(host.querySelector('tbody tr:last-child [aria-pressed=true]')).toBeTruthy()
+  await click('.grid-tools input[type=checkbox]')
+  expect(api.share).toHaveBeenLastCalledWith([target])
+  await click('tbody button')
+  selection('sample.csv', { type: 'row', record: 1, header: false })
+  await click('.result-toolbar button:last-child')
+  expect(api.share).toHaveBeenLastCalledWith([target])
+})
+
+it('keeps TSV record identities through paging and filtering', async () => {
+  await open('record.tsv')
+  await click('.grid-pagination button:last-child')
+  await click('tbody td')
+  selection('record.tsv', { type: 'row', record: 52, header: true })
+  await act(async () => {
+    const input = host.querySelector<HTMLInputElement>('[aria-label="Filter rows"]')!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'row 23')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(api.share).toHaveBeenLastCalledWith([target])
+  await click('tbody td')
+  selection('record.tsv', { type: 'row', record: 25, header: true })
+})
+
+it('selects escaped JSON pointers in both views and skips missing fields', async () => {
+  await open('results.json')
+  expect(host.querySelectorAll('tbody .json-cell')).toHaveLength(2)
+  await click('tbody .json-cell')
+  selection('results.json', { type: 'json', pointer: '/0/a~1b~0' })
+  expect(host.querySelector('.json-cell[aria-pressed=true]')?.textContent).toBe('9007199254740993')
+  await click('.result-toolbar button:nth-child(2)')
+  expect(api.share).toHaveBeenLastCalledWith([target])
+  await click('.json-children .json-branch')
+  await click('.json-leaf')
+  selection('results.json', { type: 'json', pointer: '/0/a~1b~0' })
+  await click('.json-children .json-branch')
+  expect(api.share).toHaveBeenLastCalledWith([target])
+})
+
+it('selects a committed raster from quick preview, reader or Markdown at the same pin', async () => {
+  await click('[aria-label="Quick preview curve.png"]')
+  await click('.image-preview img')
+  selection('curve.png', { type: 'image' })
+  await open('curve.png')
+  expect(api.share).toHaveBeenLastCalledWith([target])
+  await click('.reader-canvas img')
+  selection('curve.png', { type: 'image' })
+  await click('.reader-tree [title="plot.md"]')
+  expect(api.share).toHaveBeenLastCalledWith([target])
+  await click('.reader-prose img')
+  selection('curve.png', { type: 'image' })
+  await click('[aria-label="Clear result selection"]')
+  expect(api.share).toHaveBeenLastCalledWith([target])
+})
+
+it('keeps image references distinct from inline plot positions in a notebook', async () => {
+  await open('saved.ipynb')
+  await act(async () => host.querySelector('.reader-prose img')!
+    .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+  selection('curve.png', { type: 'image' })
+  await click('.saved-plot img')
+  const plot = { type: 'plot', cell: 1, output: 1, mime: 'image/png' }
+  selection('saved.ipynb', plot)
+  expect(host.querySelector('.agent-evidence')?.textContent).toContain('Cell 2 · Output 2')
+  await click('.saved-plot button')
+  await click('[aria-label="Clear result selection"]')
+  await click('.reader-canvas img')
+  selection('saved.ipynb', plot)
+  await click('.reader-back')
+  expect(api.share).toHaveBeenLastCalledWith([target])
+})
+
+it('does not treat a pointer drag on the image canvas as a selection', async () => {
+  await open('curve.png')
+  const canvas = host.querySelector<HTMLElement>('.reader-canvas')!
+  canvas.setPointerCapture = vi.fn()
+  canvas.scrollTo = vi.fn()
+  await act(async () => {
+    canvas.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 60 }))
+    canvas.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 20 }))
+    canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+  })
+  expect(canvas.scrollTo).toHaveBeenCalled()
+  expect(api.share).toHaveBeenLastCalledWith([target])
+  await act(async () => canvas.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })))
+  selection('curve.png', { type: 'image' })
 })

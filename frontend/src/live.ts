@@ -39,7 +39,7 @@ export function useLive(state: ExplorerState, refresh: () => void, busy: boolean
         if (!active || sequence !== current) return
         if (!excerpt || !(error instanceof ApiClientError) || error.status >= 500) throw error
         // Replace an older quotation even when the new excerpt is refused.
-        setExcerptError('Text not shared. ' + error.message)
+        setExcerptError((excerpt.type ? 'Result' : 'Text') + ' not shared. ' + error.message)
         if (!document.hidden && document.hasFocus()) return api.share(experiments)
       }).then(() => {
         if (active && sequence === current) setSyncError(false)

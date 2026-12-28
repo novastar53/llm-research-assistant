@@ -1,6 +1,13 @@
 import { useRef, useState } from 'react'
+import { useResultEvidence } from './resultEvidence'
 
-export function ImageCanvas({ src, alt }: { src: string; alt: string }) {
+export function ImageCanvas({ src, alt, plot }: {
+  src: string; alt: string; plot?: { select: () => void; active: boolean }
+}) {
+  const { choose, selected, clear } = useResultEvidence()
+  const select = plot?.select ?? (() => choose({ type: 'image' }, 'Image'))
+  const active = plot?.active ?? selected?.type === 'image'
+  const moved = useRef(false)
   const [zoom, setZoom] = useState(1)
   const [failed, setFailed] = useState(false)
   const [width, setWidth] = useState(0)
@@ -17,15 +24,30 @@ export function ImageCanvas({ src, alt }: { src: string; alt: string }) {
   }
   if (failed) return <p className="reader-message error" role="alert">Unable to load this image at the selected commit.</p>
   return <div className="reader-image">
-    <div ref={area} className="reader-canvas" onPointerDown={event => {
-      const view = event.currentTarget
-      view.setPointerCapture(event.pointerId)
-      drag.current = { x: view.scrollLeft + event.clientX, y: view.scrollTop + event.clientY }
+    <div ref={area} className="reader-canvas" role="button" tabIndex={0} aria-pressed={active}
+      aria-label={'Select ' + alt + ' for agent'} title="Click to select for agent · Drag to pan"
+      onClick={event => {
+        if (!event.detail || !moved.current) select()
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select() }
+      }}
+      onPointerDown={event => {
+        moved.current = false
+        const view = event.currentTarget
+        view.setPointerCapture(event.pointerId)
+        drag.current = { x: view.scrollLeft + event.clientX, y: view.scrollTop + event.clientY }
     }} onPointerMove={event => {
-      if (drag.current) event.currentTarget.scrollTo(drag.current.x - event.clientX, drag.current.y - event.clientY)
+      if (!drag.current) return
+      const view = event.currentTarget
+      const x = drag.current.x - event.clientX
+      const y = drag.current.y - event.clientY
+      if (!moved.current && Math.hypot(x - view.scrollLeft, y - view.scrollTop) < 4) return
+      moved.current = true
+      view.scrollTo(x, y)
     }} onLostPointerCapture={() => { drag.current = undefined }}>
       <img src={src} alt={alt} draggable={false}
-        onError={() => setFailed(true)} onLoad={event => setWidth(event.currentTarget.clientWidth || event.currentTarget.naturalWidth)}
+        onError={() => { setFailed(true); if (active) clear() }} onLoad={event => setWidth(event.currentTarget.clientWidth || event.currentTarget.naturalWidth)}
         style={zoom === 1 ? {} : { width: width * zoom, maxWidth: 'none', maxHeight: 'none' }} />
     </div>
     <div className="reader-zoom">

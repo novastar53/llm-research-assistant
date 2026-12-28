@@ -9,6 +9,7 @@ import { defaults, Progress } from './Filters'
 import { ExplorerSearch, loadTarget } from './FileSearch'
 import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
+import { ActiveExcerpt } from './resultEvidence'
 import { EvidenceBar, type Evidence } from './evidence'
 import { ContextBar } from './ContextBar'
 import { Reader, type ReaderSession } from './Reader'
@@ -263,7 +264,7 @@ export default function App() {
   }, [state.graph, paper])
 
   return (
-    <div className="app">
+    <ActiveExcerpt.Provider value={current?.excerpt}><div className="app">
       <header className="app__header">
         <h1>
           Research Explorer
@@ -521,6 +522,6 @@ export default function App() {
         onEvidence={setEvidence} contextBar={contextBar}
         stopFollowing={agent.enabled ? () => agent.follow(false) : undefined}
         session={reader} onClose={() => setReader(null)} />}
-    </div>
+    </div></ActiveExcerpt.Provider>
   )
 }

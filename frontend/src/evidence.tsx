@@ -1,13 +1,17 @@
 import { useLayoutEffect, useState } from 'react'
 
 /** Only these coordinates leave the tab. Git supplies the quotation on read. */
-export interface Excerpt {
+export type ResultSelector =
+  | { type: 'row'; record: number; header: boolean }
+  | { type: 'json'; pointer: string }
+  | { type: 'image' }
+  | { type: 'plot'; cell: number; output: number; mime: 'image/png' | 'image/jpeg' }
+
+export type Excerpt = {
   id: string
   commit: string
   path: string
-  start: number
-  end: number
-}
+} & ({ start: number; end: number } | ResultSelector)
 
 export interface Evidence {
   excerpt?: Excerpt
@@ -121,12 +125,16 @@ export function useEvidenceSource(report: ReportEvidence | undefined, id: string
   useLayoutEffect(() => {
     if (!report || !root || !source) return
     let timer: number | undefined
+    let hadText = false
     const update = () => {
       window.clearTimeout(timer)
       if (document.hidden || !document.hasFocus()) return
       const selection = document.getSelection()
-      report(selection?.rangeCount === 1
-        ? capture(root, selection.getRangeAt(0), source, { id, commit, path }, markdown) : null)
+      const next = selection?.rangeCount === 1
+        ? capture(root, selection.getRangeAt(0), source, { id, commit, path }, markdown) : null
+      // A collapsed text range must not erase a clicked Markdown figure.
+      if (next || hadText) report(next)
+      hadText = !!next
     }
     const changed = () => {
       window.clearTimeout(timer)
@@ -155,7 +163,7 @@ export function EvidenceBar({ evidence, error, clear }: {
     <strong>Agent context</strong>
     {target && <span title={target.commit}>{target.id} · {target.path}</span>}
     <span>{error || evidence.label}</span>
-    <button aria-label="Clear text selection" onClick={() => {
+    <button aria-label={target && 'type' in target ? 'Clear result selection' : 'Clear text selection'} onClick={() => {
       document.getSelection()?.removeAllRanges()
       clear()
     }}>×</button>

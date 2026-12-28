@@ -38,65 +38,16 @@ from .chat import (
     run_chat,
 )
 from .chat_provider import ChatProvider
-from .chat_tools import is_secret_path
 from .errors import InvalidArgumentError, ScientistError, UnsupportedContentError
+from .evidence import IMAGE_MEDIA_TYPES, Selection
 from .literature import literature
-from .models import HEX_PATTERN, ID_PATTERN, Experiment, ExperimentGraph, FileListing, TextFile
+from .models import Experiment, ExperimentGraph, FileListing, TextFile
 from .navigation import register_navigation
-from .repository import MAX_RESULT_BYTES, ResearchRepository
+from .repository import ResearchRepository
 from .search import search
 from .timeline import TimelineQuery, timeline
 
 logger = logging.getLogger(__name__)
-
-
-class SelectedExperiment(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    id: str = Field(pattern=ID_PATTERN.pattern)
-    commit: str = Field(pattern=HEX_PATTERN.pattern)
-
-
-class Excerpt(SelectedExperiment):
-    """Half-open UTF-16 offsets, matching DOM ranges in the browser."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-    path: str = Field(min_length=1, max_length=4096)
-    start: int = Field(ge=0, lt=MAX_RESULT_BYTES)
-    end: int = Field(gt=0, le=MAX_RESULT_BYTES)
-
-    def validate_target(self, experiments: list[SelectedExperiment]) -> None:
-        if not any(e.id == self.id and e.commit == self.commit for e in experiments):
-            raise InvalidArgumentError("excerpt must match a selected experiment and commit")
-        if is_secret_path(self.path) or any(ord(c) < 32 for c in self.path):
-            raise InvalidArgumentError("this file cannot be shared as agent context")
-        if not 0 < self.end - self.start <= 16_384:
-            raise InvalidArgumentError("select between 1 and 16384 UTF-16 units")
-
-    def resolve(self, repo: ResearchRepository) -> dict[str, Any]:
-        # Return only committed source, never a client-supplied quotation or line number.
-        source = repo.read_text(self.id, self.path, commit=self.commit, reader=True).content
-        data = source.encode("utf-16-le")
-        if self.end * 2 > len(data):
-            raise InvalidArgumentError("excerpt outside the selected file")
-        try:
-            prefix = data[: self.start * 2].decode("utf-16-le")
-            content = data[self.start * 2 : self.end * 2].decode("utf-16-le")
-        except UnicodeDecodeError as exc:
-            raise InvalidArgumentError("excerpt splits a Unicode character") from exc
-        first = 1 + prefix.count("\n")
-        return {
-            **self.model_dump(),
-            "type": "text",
-            "start_line": first,
-            "end_line": first + content[:-1].count("\n"),
-            "content": content,
-        }
-
-
-class Selection(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    experiments: list[SelectedExperiment] = Field(max_length=10000)
-    excerpt: Excerpt | None = None
 
 
 def _loopback(request: Request) -> bool:
@@ -444,7 +395,7 @@ def create_app(
             raise InvalidArgumentError("duplicate experiment")
         if body.excerpt:
             if not _loopback(request):
-                raise InvalidArgumentError("text selection requires a local Explorer")
+                raise InvalidArgumentError("sharing evidence requires a local Explorer")
             body.excerpt.validate_target(body.experiments)
         if selection is None or request.state.order > selection[0]:
             updated = datetime.now(UTC).isoformat()
@@ -464,7 +415,7 @@ def create_app(
         result = body.model_dump(exclude_none=True)
         if body.excerpt:
             if not _loopback(request):
-                raise InvalidArgumentError("text selection requires a local Explorer")
+                raise InvalidArgumentError("sharing evidence requires a local Explorer")
             result["excerpt"] = body.excerpt.resolve(repo)
         for item in body.experiments:
             if not body.excerpt or item.id != body.excerpt.id:
@@ -634,22 +585,12 @@ def create_app(
         repo: ResearchRepository = request.state.research_repo
         return repo.read_text(experiment_id, path, commit=commit, reader=reader)
 
-    #: Raster formats served inline. SVG is deliberately absent: it can carry
-    #: script and must never be served from the API origin.
-    _IMAGE_MEDIA_TYPES = {
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".gif": "image/gif",
-        ".webp": "image/webp",
-    }
-
     @app.get("/api/experiments/{experiment_id}/file/raw")
     def read_file_raw(
         request: Request, experiment_id: str, path: str, commit: str | None = None
     ) -> Response:
         repo: ResearchRepository = request.state.research_repo
-        media_type = _IMAGE_MEDIA_TYPES.get(Path(path).suffix.lower())
+        media_type = IMAGE_MEDIA_TYPES.get(Path(path).suffix.lower())
         if media_type is None:
             raise UnsupportedContentError(
                 f"inline preview supports PNG, JPEG, GIF and WebP only; "

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 
 import { ImageCanvas } from './ImageCanvas'
 import { renderMarkdown } from './markdown'
+import { useInlineFigures, useResultEvidence } from './resultEvidence'
 import { record } from './results'
 
 type Resolve = (path: string) => string | undefined
@@ -27,7 +28,13 @@ function raster(data: Record<string, unknown>) {
   }
 }
 
-function SavedPlot({ src, alt }: { src: string; alt: string }) {
+function SavedPlot({ src, cell, output }: { src: string; cell: number; output: number }) {
+  const { choose, selected, clear } = useResultEvidence()
+  const alt = 'Saved plot from cell ' + (cell + 1)
+  const active = selected?.type === 'plot' && selected.cell === cell && selected.output === output
+  const mime = src.startsWith('data:image/png;') ? 'image/png' : 'image/jpeg'
+  const select = () => choose({ type: 'plot', cell, output, mime },
+    'Cell ' + (cell + 1) + ' · Output ' + (output + 1))
   const [inspect, setInspect] = useState(false)
   const [failed, setFailed] = useState(false)
   if (failed) return <p role="alert">Saved plot could not be decoded.</p>
@@ -35,16 +42,19 @@ function SavedPlot({ src, alt }: { src: string; alt: string }) {
     <button aria-expanded={inspect} onClick={() => setInspect(!inspect)}>
       {inspect ? 'Close zoom' : 'Zoom plot'}
     </button>
-    {inspect ? <div className="plot-detail"><ImageCanvas src={src} alt={alt} /></div>
-      : <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />}
+    {inspect ? <div className="plot-detail"><ImageCanvas src={src} alt={alt} plot={{ select, active }} /></div>
+      : <img src={src} alt={alt} loading="lazy" role="button" tabIndex={0} aria-pressed={active}
+        title="Select plot for agent" onClick={select} onKeyDown={e => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select() }
+        }} onError={() => { setFailed(true); if (active) clear() }} />}
   </figure>
 }
 
-function Output({ output, index }: { output: unknown; index: number }) {
+function Output({ output, cell, position }: { output: unknown; cell: number; position: number }) {
   if (!record(output)) return <p>Invalid saved output.</p>
   const data = record(output.data) ? output.data : {}
   const image = raster(data)
-  if (image) return <SavedPlot src={image} alt={'Saved plot from cell ' + index} />
+  if (image) return <SavedPlot src={image} cell={cell} output={position} />
   if (output.output_type === 'error') {
     const trace = Array.isArray(output.traceback)
       ? output.traceback.filter(line => typeof line === 'string').join('\n') : ''
@@ -57,19 +67,20 @@ function Output({ output, index }: { output: unknown; index: number }) {
 }
 
 function MarkdownCell({ source, resolve }: { source: string; resolve: Resolve }) {
+  const figures = useInlineFigures()
   const html = useMemo(() => {
     try {
       if (source.length <= 256 * 1024) return renderMarkdown(source, resolve)
     } catch { /* Fall back to escaped source. */ }
   }, [source, resolve])
   if (html === undefined) return <pre>{source}</pre>
-  return <article className="markdown-preview reader-prose" dangerouslySetInnerHTML={{ __html: html }} />
+  return <article {...figures} className="markdown-preview reader-prose" dangerouslySetInnerHTML={{ __html: html }} />
 }
 
 function Outputs({ items, index }: { items: unknown[]; index: number }) {
   const [limit, setLimit] = useState(25)
   return <div className="cell-outputs">
-    {items.slice(0, limit).map((output, i) => <Output key={i} output={output} index={index} />)}
+    {items.slice(0, limit).map((output, i) => <Output key={i} output={output} cell={index} position={i} />)}
     {items.length > limit && <button onClick={() => setLimit(limit + 25)}>Show more outputs</button>}
   </div>
 }
@@ -92,7 +103,7 @@ export function Notebook({ cells, resolve }: { cells: Record<string, unknown>[];
       if (!showCode && !outputs.length) return null
       return <section key={i} aria-label={'Cell ' + (i + 1)} className="result-cell">
         {showCode && <div className="cell-input"><span>In [{count}]</span><pre><code>{source}</code></pre></div>}
-        {!!outputs.length && <Outputs items={outputs} index={i + 1} />}
+        {!!outputs.length && <Outputs items={outputs} index={i} />}
       </section>
     })}
     {cells.length > limit && <button onClick={() => setLimit(limit + 40)}>Show more cells</button>}

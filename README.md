@@ -118,7 +118,8 @@ Open larger results by clicking the filename directly. Malformed data or
 data beyond the rendering limits falls back to source within the file limit.
 Delimited tables support up to 100,000 rows, 256 columns and 500,000 fields.
 Large JSON collections expand in batches. Sorting and filtering affect
-only the displayed table.
+only the displayed table. [Select a result for your coding agent](#ask-about-a-result)
+directly in the reader.
 
 ## Search experiments and files
 
@@ -500,7 +501,8 @@ time and experiments with full commit IDs. No model is called.
   tip changes, additions or deletions, keeping existing pins and filters.
   Hidden tabs check again when visible. The toggle controls graph polling only.
   Selection sharing works independently, including when polling is off.
-- The UI posts IDs and commits to `POST /api/selection` on focus or selection
+- The UI posts IDs, commits and optional evidence coordinates to
+  `POST /api/selection` on focus or selection
   changes. `GET /api/selection` verifies the snapshot against Git before
   returning it. Removed or invalid revisions fail instead of falling back to
   HEAD. No files, Git refs or experiment records are written.
@@ -520,14 +522,44 @@ the selection. The agent can run `scientist selection` without clipboard access,
 - Only coordinates are shared. The server reads the exact committed source
   on demand, including intervening Markdown syntax. If a rendered selection
   is ambiguous, switch to **Source** in the reader. Use **Source** for
-  structured results too. Images and interactive table cells are outside
-  text selection.
+  a custom text range within a structured result.
 - Select at most 16,384 UTF-16 units. Credential-like filenames are blocked.
   Other processes on your machine can read the snapshot. Avoid selecting
   sensitive passages, and clear the excerpt before closing the browser tab.
 - Choose **×** on **Agent context** to clear just the passage. Changing files,
   revisions or reader views also clears it. Switching focus to the terminal
   keeps it available. A new highlight replaces the previous one.
+
+#### Ask about a result
+
+Click one result, then switch to your local coding agent and ask a question
+such as “Why is this loss so high?” The agent reads `scientist selection`.
+**Agent context** shows the chosen target. A new selection replaces it.
+Choose **×** to clear the result while keeping the experiment selected.
+
+| Viewer | What to select | What the agent receives in `excerpt` |
+| --- | --- | --- |
+| CSV or TSV | Click a row, or focus its row number and press Enter. | `row` with original `record`, `header`, ordered `columns` and `values`, and inclusive source lines. |
+| JSON | Choose a scalar in **Tree** or click a populated cell in **Table**. | `json` with an escaped JSON `pointer` and `content` containing a JSON literal. Numeric precision and trailing zeros are preserved. |
+| Image or linked figure | Click a raster in the reader, image quick preview, Markdown document or notebook. Dragging a zoomed image pans it. | `image` with the committed image path, MIME type, byte size and SHA-256. |
+| Saved notebook plot | Click the PNG or JPEG output, including in the zoom view. | `plot` with notebook path, zero-based `cell` and `output`, MIME type, byte size and SHA-256 of the decoded image. |
+
+Every excerpt identifies its experiment and full commit. Images are references.
+The CLI never embeds the image bytes. The reader displays one-based notebook
+positions. The CLI uses zero-based indices into the saved arrays, including
+Markdown cells and non-image outputs. It never runs notebook code.
+
+CSV and TSV record numbers start at one, count the header when enabled,
+and skip empty records. Sorting and filtering preserve the original record.
+For example, displayed row 1 with a header is record 2. With **First row is
+header** unchecked, `columns` is null. Changing header mode or hiding the
+selected row clears the selection. JSON pointers use `~1` for a slash and
+`~0` for a tilde. The empty pointer selects a scalar at the document root.
+
+The server resolves coordinates on demand from the pinned revision. Duplicate
+JSON keys, unsupported image types, invalid coordinates and oversized results
+produce an error when read. Row and JSON payloads are limited to 16 KiB.
+For larger values, select a smaller passage in **Source**.
 
 ### Let a coding agent navigate the Explorer
 

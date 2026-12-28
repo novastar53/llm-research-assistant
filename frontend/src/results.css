@@ -123,3 +123,24 @@
   .result-tree { padding: .5em; }
   .json-children { margin-left: .5em; padding-left: .3em; }
 }
+
+.grid-scroll .select-row { cursor: pointer; }
+.reader .grid-scroll tbody th button, .reader .json-cell, .reader .json-leaf {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: inherit;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reader .grid-scroll tbody th button { color: var(--accent); }
+.reader .json-leaf { padding: .2em .6em; }
+.reader .json-cell:hover, .reader .json-leaf:hover,
+.reader .json-cell[aria-pressed=true], .reader .json-leaf[aria-pressed=true],
+.grid-scroll tr[data-selected=true] > * { background: var(--accent-soft); }
+.reader .json-cell[aria-pressed=true], .reader .json-leaf[aria-pressed=true],
+.grid-scroll tr[data-selected=true] th { box-shadow: inset 3px 0 var(--accent); }

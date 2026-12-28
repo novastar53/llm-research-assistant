@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { api, isImagePath, toApiError } from './api'
 import { useEvidenceSource, type ReportEvidence } from './evidence'
+import { ResultScope, useInlineFigures } from './resultEvidence'
 import { ImageCanvas } from './ImageCanvas'
 import { ResultViewer } from './ResultViewer'
 import { parseResult, resultFormat } from './results'
@@ -84,15 +85,13 @@ function TextDocument(props: DocumentProps) {
   }, [experimentId, listing, path, format])
 
   const markdown = isMarkdownPath(path)
+  const figures = useInlineFigures()
   const sourceRef = useEvidenceSource(props.onEvidence, experimentId, listing.commit, path, source, markdown && !raw)
   const result = useMemo(() => format && source ? parseResult(source, format) : undefined, [format, source])
   const resolveImage = useMemo(() => figureResolver({ experimentId, listing, path }), [experimentId, listing, path])
   const content = useMemo(() => {
     if (source === undefined) return null
-    if (markdown && !raw) {
-      const html = renderMarkdown(source, resolveImage, true)
-      return <article ref={sourceRef} className="markdown-preview reader-prose" dangerouslySetInnerHTML={{ __html: html }} />
-    }
+    if (markdown && !raw) return null
     if (result && result.kind !== 'error' && !raw) return null
     // Count lines without allocating an array of every line in a large file.
     let count = 1
@@ -114,6 +113,8 @@ function TextDocument(props: DocumentProps) {
       <code ref={sourceRef}>{highlight(source, path)}</code></pre>
   }, [source, raw, markdown, resolveImage, path, line, result, sourceRef])
 
+  const prose = useMemo(() => markdown && !raw && source
+    ? { __html: renderMarkdown(source, resolveImage, true) } : null, [markdown, raw, source, resolveImage])
   if (error) return <p className="reader-message error" role="alert">{error}</p>
   if (source === undefined) return <p className="reader-message" role="status">Loading file…</p>
   if (!source && !line) return <p className="reader-message">This file is empty.</p>
@@ -123,13 +124,16 @@ function TextDocument(props: DocumentProps) {
     {markdown && <div className="reader-mode">
       <button onClick={() => setRaw(!raw)}>{raw ? 'Rendered' : 'Source'}</button>
     </div>}
-    {content}
+    {prose ? <article ref={sourceRef} {...figures} className="markdown-preview reader-prose"
+      dangerouslySetInnerHTML={prose} /> : content}
   </>
 }
 
 export const ReaderContent = memo(function ReaderContent(props: DocumentProps) {
   const { experimentId, path, listing } = props
-  return isImagePath(path)
-    ? <ImageCanvas src={api.rawFileUrl(experimentId, path, listing.commit)} alt={path} />
-    : <TextDocument {...props} />
+  return <ResultScope id={experimentId} commit={listing.commit} path={path} report={props.onEvidence}>
+    {isImagePath(path)
+      ? <ImageCanvas src={api.rawFileUrl(experimentId, path, listing.commit)} alt={path} />
+      : <TextDocument {...props} />}
+  </ResultScope>
 })

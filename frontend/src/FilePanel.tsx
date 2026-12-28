@@ -202,6 +202,15 @@ export function FilePanel({ experimentId, revision, requestedFile, onRead, onEvi
     })
   }
 
+  useEffect(() => {
+    if (imagePreview && onEvidence) return () => onEvidence(null)
+  }, [imagePreview, onEvidence])
+  const selectImage = () => {
+    if (imagePreview && listing && onEvidence) onEvidence({
+      label: 'Image',
+      excerpt: { id: experimentId, commit: listing.commit, path: imagePreview.path, type: 'image' },
+    })
+  }
   const selectedPath = preview?.path ?? imagePreview?.path ?? null
 
   return (
@@ -253,6 +262,10 @@ export function FilePanel({ experimentId, revision, requestedFile, onRead, onEvi
           </p>
           <div className="image-preview">
             <img
+              role="button" tabIndex={0} title="Select image for agent" onClick={selectImage}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectImage() }
+              }}
               src={imagePreview.url}
               alt={imagePreview.path}
               onError={() => {
