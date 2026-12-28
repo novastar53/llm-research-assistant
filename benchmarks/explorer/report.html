@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Explorer performance report</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6f7;color:#182534;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1120px;margin:auto;padding:36px 24px}
+header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding-bottom:20px;border-bottom:1px solid #ccd4d9}
+.brand{display:flex;gap:12px;align-items:center;letter-spacing:.12em;font-weight:750;font-size:12px;text-transform:uppercase}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.045em;margin:26px 0 0}
+h2{font-size:18px;letter-spacing:-.025em;margin:0}
+p{margin:4px 0 18px;color:#526578}
+button{font:inherit;font-size:14px;font-weight:600;border-radius:7px;cursor:pointer;color:#354658;padding:7px 14px;border:1px solid #ccd4d9;background:white}
+button:hover{background:#e5efef}
+button[aria-pressed=true]{color:white;background:#125f62;border-color:#125f62}
+#metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(154px,1fr));gap:10px;margin:22px 0}
+section,article,details{border:1px solid #dce2e6;border-radius:12px;background:white}
+article{padding:17px 15px;font-size:14px;color:#42546a;font-weight:550}
+strong{color:#172637;font-size:26px;font-weight:650;display:block;letter-spacing:-.035em;margin:5px 0}
+small{font-size:12px;color:#5a6c80}
+section,details{padding:22px;margin:14px 0}
+nav{gap:6px}
+#detail{margin:19px 0 2px;font-size:14px;font-weight:600}
+#plot{position:relative}
+#plot svg{display:block;width:100%;height:auto;min-height:140px}
+#cursor{width:100%;accent-color:#167671;margin:0}
+output{color:#125f62;font-weight:650;font-size:14px}
+summary{font-weight:650;cursor:pointer}
+li{margin-top:8px}
+@media(max-width:600px){main{padding:14px}section{padding:14px}button{padding:6px 9px}#metrics{grid-template-columns:repeat(2,1fr)}}
+</style>
+<main>
+<header>
+  <div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#125f62"/><path stroke="#91d9c8" stroke-width="2" fill="none" d="M8 16 16 8 24 16 16 24Z"/><g fill="white"><circle cx="8" cy="16" r="3"/><circle cx="24" cy="16" r="3"/><circle cx="16" cy="8" r="3"/><circle cx="16" cy="24" r="3"/></g></svg>Research Explorer</div>
+  <button id="save">Download JSON ↓</button>
+</header>
+<h1>Browser performance</h1>
+<p id="meta"></p>
+<div id="metrics"></div>
+<section>
+  <div class="row"><h2>Recorded samples</h2>
+  <nav aria-label="Choose metric"><button data-series="selection">Selection</button><button data-series="pan">Pan</button><button data-series="zoom">Zoom</button><button data-series="heap">Heap</button></nav></div>
+  <div id="detail"></div>
+  <div id="plot"></div>
+  <input type="range" id="cursor" min="0" aria-label="Inspect sample">
+  <div class="row"><output id="sample" for="cursor"></output><small id="axis"></small></div>
+</section>
+<section><h2>Session details</h2><p id="cards"></p><p id="idle"></p><div id="growth"></div></section>
+<details><summary>How to read this report</summary>
+<ul>
+<li>Startup includes navigation, production assets, the local Git graph request and two stable viewport frames. Fixture creation, building and launching Chrome are excluded.</li>
+<li>Selection runs from a graph click to the next animation frame showing the expected selected card and inspector. The headline is the median.</li>
+<li>Pan and zoom show the average frame rate during scripted drag and wheel gestures. The chart plots frame intervals in milliseconds. A 60 Hz display has about 16.7 ms per frame. These timings do not measure GPU paint directly.</li>
+<li>Idle CPU is the change in CPU time for Chromium processes present at both samples, as a percentage of one logical core. It excludes the server and short-lived processes.</li>
+<li>Heap is V8 used memory after forced collection with the reader closed. The first reading follows a warmup. The 5 MiB growth reference applies only after a 30-minute session.</li>
+<li>Targets are reference points for 500 experiments. Hardware, browser version and headless mode affect timings. CI checks correct behavior only.</li>
+</ul></details>
+</main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const $ = id => document.getElementById(id)
+const data = JSON.parse($('data').textContent), s = data.summary
+const fmt = n => n.toFixed(2)
+$('meta').textContent = [data.nodes.toLocaleString()+' experiments','Chromium '+data.browser,
+  data.headless?'Headless':'Visible window',data.platform,'1600 × 1000',new Date(data.started).toLocaleString()].join('  ·  ')
+const metrics = [
+  ['Startup',fmt(s.startup_ms/1000)+' s','< 1 s'],
+  ['Selection',fmt(s.selection_ms)+' ms','< 50 ms'],
+  ['Pan',s.pan_fps.toFixed(1)+' fps','60 fps'],
+  ['Zoom',s.zoom_fps.toFixed(1)+' fps','60 fps'],
+  ['Idle CPU',fmt(s.idle_cpu_percent)+'%','< 1%'],
+  ['JS heap',fmt(s.heap_mib)+' MiB','< 100 MiB']
+]
+for (const [label,value,goal] of metrics) {
+  const card = document.createElement('article')
+  const figure = document.createElement('strong'), target = document.createElement('small')
+  figure.textContent = value
+  target.textContent = (data.nodes === 500 ? 'Target ' : '500-node ref. ') + goal
+  card.append(label,figure,target)
+  $('metrics').append(card)
+}
+$('cards').textContent = data.overview+' graph cards mounted at startup · '+data.focused+' after focusing on the sibling experiments.'
+$('idle').textContent = Object.values(data.idle.requests).reduce((a,b)=>a+b,0)+' API responses during '+fmt(data.idle.seconds)+' idle seconds, including '+(data.idle.requests['/api/heads']||0)+' branch checks.'
+$('growth').textContent = 'Retained heap change '+(s.growth_mib>=0?'+':'')+fmt(s.growth_mib)+' MiB over '+fmt(s.elapsed_seconds)+' seconds. '+(s.elapsed_seconds<1800?'The 30-minute target was not evaluated.':'Growth target under 5 MiB.')
+$('save').onclick = () => {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)], {type:'application/json'}))
+  link.download = 'results.json'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
+function draw(button) {
+  const key = button.dataset.series, heap = key === 'heap'
+  document.querySelectorAll('[data-series]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)))
+  const values = heap ? data.heap.map(row=>row.mib) : data[key]
+  const unit = heap ? 'MiB' : 'ms'
+  const sorted = [...values].sort((a,b)=>a-b)
+  const target = heap ? null : key==='selection'?50:1000/60
+  const low = heap ? Math.max(0,Math.floor(sorted[0])-0.5) : 0
+  const high = Math.max(sorted.at(-1),target||0)*1.06
+  const x = i=>70+880*i/(values.length-1), y = n=>200-174*(n-low)/(high-low)
+  const points = values.map((v,i)=>x(i)+','+y(v)).join(' ')
+  $('detail').textContent = button.textContent+(heap?' after collection':key==='selection'?' latency':' frame intervals')+' · '+values.length+' samples'+(heap?'':' · p95 '+fmt(sorted[Math.ceil(values.length*.95)-1])+' ms')
+  const grid = Array.from({length:5},(_,i)=>{
+    const value = low+(high-low)*i/4
+    return '<path d="M70 '+y(value)+'H950" stroke="#e4eaed"/><text x="58" y="'+(y(value)+5)+'" text-anchor="end" fill="#526578">'+value.toFixed(1)+'</text>'
+  }).join('')
+  $('plot').innerHTML = '<svg viewBox="0 0 980 226" aria-hidden="true">'+grid+
+    (target?'<path d="M70 '+y(target)+'H950" stroke="#bb751d" stroke-width="2" stroke-dasharray="6 5"/>':'')+
+    '<polyline fill="none" stroke="#087773" stroke-width="3" points="'+points+'"/>'+
+    '<path id="guide" stroke="#497373" stroke-dasharray="3 3"/><circle id="point" r="6" fill="#125f62" stroke="white" stroke-width="2"/></svg>'
+  const slider = $('cursor')
+  slider.max=values.length-1
+  slider.value=values.length-1
+  $('axis').textContent=heap?'Samples in time order':'Dashed line · '+fmt(target)+' ms reference'
+  slider.oninput=()=>{
+    const i=Number(slider.value)
+    $('guide').setAttribute('d','M'+x(i)+' 26V200')
+    $('point').setAttribute('cx',x(i))
+    $('point').setAttribute('cy',y(values[i]))
+    $('sample').textContent=(heap?fmt(data.heap[i].seconds)+' s':'Sample '+(i+1))+' · '+fmt(values[i])+' '+unit
+  }
+  slider.oninput()
+  $('plot').onpointermove=e=>{
+    const box=$('plot').getBoundingClientRect()
+    slider.value=Math.round(((e.clientX-box.left)/box.width*980-70)/880*(values.length-1))
+    slider.oninput()
+  }
+}
+document.querySelectorAll('[data-series]').forEach(button=>button.onclick=()=>draw(button))
+draw(document.querySelector('[data-series]'))
+</script>
+</html>
