@@ -45,6 +45,47 @@ uv sync                       # backend + CLI
 cd frontend && npm install && npm run build && cd ..   # browser UI (optional)
 ```
 
+## Research Explorer for macOS
+
+After the install steps above, build the Mac app once from this checkout.
+Use macOS 13 or later with the Xcode command line tools. The app needs the
+existing `.venv` and built `frontend/dist`.
+
+```bash
+bash macos/install.sh --monitor-runs
+```
+
+Omit `--monitor-runs` to keep read-only rex monitoring disabled. The installer
+creates `~/Applications/Research Explorer.app` for the current Mac. Open it
+from Finder or Spotlight and choose **Options → Keep in Dock** on its Dock
+icon. No terminal or browser is needed for subsequent launches.
+
+- The native window loads the same Explorer in WebKit. It uses your
+  [repository list](#switch-repositories-and-share-experiment-links) at
+  `~/.config/scientist/repos.toml`. Without that file, choose a local Git
+  repository on first launch. The app remembers the folder. A configured
+  list takes priority on the next launch.
+- **⌘W** hides the window and keeps the session running. Click the Dock
+  icon or press **⌘0** while the app is active to bring it back.
+  **⌘R** reloads the view, **⌘[** and **⌘]** navigate history, and **⌘Q**
+  stops the app's server. Experiment jobs run independently.
+- The app starts its own loopback server at `127.0.0.1:8000`. Stop a
+  terminal-launched Explorer first. If the port is busy the app offers
+  **Try Again** and leaves the existing process alone. The same local
+  `scientist selection` and `scientist explorer` commands work with the app.
+  External web links open in your default browser. WebKit has its own
+  settings and session, so enable **Follow agent** there when needed.
+- Finder launches use Git and rex from the checkout's virtual environment,
+  `~/.local/bin`, Homebrew or standard system locations. The app does
+  not source shell startup files. It reads the existing backend and
+  frontend from the checkout at launch. After a frontend update, rebuild
+  with `npm run build --prefix frontend` and relaunch.
+- This is a locally built, ad-hoc signed app tied to the checkout. Quit
+  and rerun the installer after moving the checkout, changing monitoring
+  mode or updating the native code. The installer accepts
+  `--output-dir DIRECTORY` for another destination. To uninstall, quit and
+  move the app to the Trash. Repositories and run records are unaffected.
+
 ## Quick start
 
 Point the tool at any existing Git repository (it needs at least one commit;
