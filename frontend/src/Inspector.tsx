@@ -12,6 +12,7 @@ function shortCommit(commit: string): string {
 
 interface InspectorProps {
   pauseRuns?: boolean
+  linkedManifest?: ExperimentManifest
   graph: Graph
   node: Experiment
   revision: Revision
@@ -29,6 +30,7 @@ interface InspectorProps {
 export function Inspector({
   graph,
   pauseRuns,
+  linkedManifest,
   node,
   revision,
   onSelectExperiment,
@@ -37,25 +39,13 @@ export function Inspector({
   onClose,
 }: InspectorProps) {
   const pinnedCommit = revision.kind === 'pinned' ? revision.commit : null
-  const [history, setHistory] = useState<ExperimentCommit[] | null>(null)
-  const [historyFailed, setHistoryFailed] = useState(false)
-  useEffect(() => {
-    const controller = new AbortController()
-    api.commits(node.manifest.id, controller.signal)
-      .then((items) => {
-        if (!controller.signal.aborted) setHistory(items)
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setHistoryFailed(true)
-      })
-    return () => controller.abort()
-  }, [node.manifest.id, node.commit])
+  const [showHistory, setShowHistory] = useState(false)
 
   const [historicalManifest, setHistoricalManifest] = useState<ExperimentManifest | null>(null)
   const [manifestError, setManifestError] = useState<ApiError | null>(null)
 
   useEffect(() => {
-    if (!pinnedCommit) return
+    if (!pinnedCommit || linkedManifest) return
     const controller = new AbortController()
     setHistoricalManifest(null)
     setManifestError(null)
@@ -74,9 +64,9 @@ export function Inspector({
         }
       })
     return () => controller.abort()
-  }, [node.manifest.id, pinnedCommit])
+  }, [node.manifest.id, pinnedCommit, linkedManifest])
 
-  const manifest = pinnedCommit ? historicalManifest : node.manifest
+  const manifest = pinnedCommit ? linkedManifest ?? historicalManifest : node.manifest
   const children = graph.edges.filter((edge) => edge.source === node.manifest.id)
   const parents = manifest?.parents ?? []
 
@@ -104,36 +94,16 @@ export function Inspector({
           <StatusLabel status={manifest.status ?? 'unspecified'} />
           {manifest.tags?.map((tag, i) => <span className="badge" key={i}>{tag}</span>)}
         </div>}
-        <label className="commit-picker">
-          Commit
-          <select
-            value={pinnedCommit ?? ''}
-            disabled={!history?.length || history[0].commit !== node.commit}
-            onChange={(event) => {
-              const commit = event.target.value
+        <div className="commit-picker">
+          <button aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}>
+            <span aria-hidden="true">{showHistory ? '▾' : '▸'}</span> Commit history
+          </button>
+          {showHistory && <CommitList key={node.commit} node={node} pinned={pinnedCommit}
+            onChoose={commit => {
               if (commit) onSelectParent(node.manifest.id, commit)
               else onReturnToHead()
-            }}
-          >
-            {!history || history[0]?.commit !== node.commit ? (
-              <option value={pinnedCommit ?? ''}>
-                {historyFailed ? 'History unavailable' : history ? 'Refresh graph to load history' : 'Loading…'}
-              </option>
-            ) : (
-              <>
-                {pinnedCommit && (pinnedCommit === node.commit ||
-                  !history.some((item) => item.commit === pinnedCommit)) && (
-                  <option value={pinnedCommit}>Pinned · {shortCommit(pinnedCommit)}</option>
-                )}
-                {history.map(({ commit, committed_at, subject }, index) => (
-                  <option key={commit} value={index === 0 ? '' : commit}>
-                    {index === 0 ? 'HEAD · ' : ''}{new Date(committed_at).toLocaleString()} · {commit.slice(0, 8)} · {subject}
-                  </option>
-                ))}
-              </>
-            )}
-          </select>
-        </label>
+            }} />}
+        </div>
       </header>
 
       {pinnedCommit && (
@@ -145,7 +115,7 @@ export function Inspector({
           <button onClick={onReturnToHead}>Return to HEAD</button>
         </div>
       )}
-      {manifestError && (
+      {manifestError && pinnedCommit && !linkedManifest && (
         <p className="error">
           Could not load the historical manifest: [{manifestError.code}] {manifestError.message}
         </p>
@@ -194,4 +164,34 @@ export function Inspector({
       </div>
     </section>
   )
+}
+
+function CommitList({ node, pinned, onChoose }: {
+  node: Experiment
+  pinned: string | null
+  onChoose: (commit: string) => void
+}) {
+  const [history, setHistory] = useState<ExperimentCommit[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    api.commits(node.manifest.id, controller.signal)
+      .then(items => { if (!controller.signal.aborted) setHistory(items) })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [node.manifest.id, node.commit])
+
+  if (failed) return <p role="alert">History unavailable. Reopen to retry.</p>
+  if (!history) return <p role="status">Loading history…</p>
+  if (history[0]?.commit !== node.commit) return <p role="alert">Refresh graph to load history</p>
+  const extra = pinned && (pinned === node.commit || !history.some(item => item.commit === pinned))
+  return <select aria-label="Commit" value={pinned ?? ''} onChange={event => onChoose(event.target.value)}
+    size={Math.max(2, Math.min(6, history.length + (extra ? 1 : 0)))}>
+    {extra && <option value={pinned}>Pinned · {shortCommit(pinned)}</option>}
+    {history.map(({ commit, committed_at, subject }, index) => (
+      <option key={commit} value={index === 0 ? '' : commit} title={subject}>
+        {index === 0 ? 'HEAD · ' : ''}{new Date(committed_at).toLocaleString()} · {commit.slice(0, 8)} · {subject}
+      </option>
+    ))}
+  </select>
 }

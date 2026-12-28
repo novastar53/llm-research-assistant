@@ -4,7 +4,6 @@ import { flushSync } from 'react-dom'
 import { useAgent, type GraphNavigation } from './agent'
 import { traversalOptions } from './traversal'
 import { api, isAbortError, toApiError } from './api'
-import { ChatPanel } from './ChatPanel'
 import { defaults, Progress } from './Filters'
 import { ExplorerSearch, loadTarget } from './FileSearch'
 import { FilePanel } from './FilePanel'
@@ -13,28 +12,36 @@ import { ActiveExcerpt } from './resultEvidence'
 import { EvidenceBar, type Evidence } from './evidence'
 import { ComparisonList, PinButton, useComparison, type ReadTarget } from './Comparison'
 import { ContextBar } from './ContextBar'
-import { Reader, type ReaderSession } from './Reader'
-import { RunDashboard, runIndicators } from './RunDashboard'
+import type { ReaderSession } from './Reader'
+import { runIndicators } from './runIndicators'
 import { useRunMonitor } from './Runs'
 import { Inspector } from './Inspector'
-import { HealthDashboard } from './HealthDashboard'
-import { Timeline } from './Timeline'
-import { Literature } from './Literature'
 import type { GraphMode } from './literatureGraph'
 import { useLiterature } from './useLiterature'
-import type { Paper } from './types'
+import type { ExperimentManifest, Paper } from './types'
 import { changed, publishSelection, snapshot, useLive } from './live'
 import { useExplorerSearch } from './search'
 import { reducer } from './state'
 import { experimentLink, parseFileTarget, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
+import { deferred } from './deferred'
+
+const ChatPanel = deferred('Copilot', () => import('./ChatPanel').then(m => m.ChatPanel))
+const loadReader = () => import('./Reader').then(m => m.Reader)
+const LazyReader = deferred('reader', loadReader)
+const RunDashboard = deferred('runs', () => import('./RunDashboard').then(m => m.RunDashboard))
+const HealthDashboard = deferred('health dashboard', () => import('./HealthDashboard').then(m => m.HealthDashboard))
+const Timeline = deferred('timeline', () => import('./Timeline').then(m => m.Timeline))
+const Literature = deferred('literature', () => import('./Literature').then(m => m.Literature))
 
 const DEFAULT_SIDE_WIDTH = 420
 const MIN_SIDE_WIDTH = 280
 
 type Theme = 'dark' | 'light'
+type ActiveReader = ReaderSession & { requestId?: number; view?: typeof LazyReader }
 
 export default function App() {
-  const [reader, setReader] = useState<(ReaderSession & { requestId?: number }) | null>(null)
+  const [reader, setReader] = useState<ActiveReader | null>(null)
+  const Reader = reader?.view ?? LazyReader
   const [saved] = useState(restoreSession)
   const [state, dispatch] = useReducer(reducer, saved.state)
   const [health, setHealth] = useState(false)
@@ -58,6 +65,7 @@ export default function App() {
     ? runIndicators(monitor.data.runs, monitor.checked, !!monitor.error) : undefined,
   [monitoring, monitor.data, monitor.checked, monitor.error])
   const [repositories, setRepositories] = useState<string[]>([])
+  const [linked, setLinked] = useState<{ head: string; commit: string; manifest: ExperimentManifest }>()
   const [linkError, setLinkError] = useState('')
   const [copyError, setCopyError] = useState('')
   const [copied, setCopied] = useState('')
@@ -119,7 +127,8 @@ export default function App() {
       if (!opened.current && route.experiment) {
         const id = route.experiment
         try {
-          if (!graph.nodes.some(node => node.manifest.id === id)) throw new Error('Unknown experiment.')
+          const node = graph.nodes.find(n => n.manifest.id === id)
+          if (!node) throw new Error('Unknown experiment.')
           const target = parseFileTarget(new URL(window.location.href))
           if (target) {
             const file = await loadTarget(target, signal)
@@ -127,7 +136,20 @@ export default function App() {
             dispatch({ type: 'select_pinned', id, commit: file.listing.commit })
             setReader({ ...file, repository: route.alias || graph.repository || 'Repository' })
           } else if (route.commit !== null) {
-            const commit = resolvePin(route.commit, await api.commits(id, signal))
+            let commit = route.commit.toLowerCase()
+            if (commit.length === node.commit.length && /^[a-f0-9]+$/.test(commit)) {
+              // Full pins use the server's revision and manifest validation. Only
+              // abbreviated IDs need a history scan to disambiguate them.
+              const file = await api.file(id, 'experiment.json', commit, signal)
+              if (signal?.aborted) return
+              const manifest: ExperimentManifest = JSON.parse(file.content)
+              if (file.commit !== commit || file.path !== 'experiment.json' || manifest.id !== id) {
+                throw new Error('Unexpected experiment revision.')
+              }
+              setLinked({ head: node.commit, commit, manifest })
+            } else {
+              commit = resolvePin(commit, await api.commits(id, signal))
+            }
             if (signal?.aborted) return
             dispatch({ type: 'select_pinned', id, commit })
           } else {
@@ -221,9 +243,14 @@ export default function App() {
       ids = [...options[command.direction]]
     }
     if (command.action === 'fit' && !ids.length) ids = [...included].filter(id => available.has(id))
-    const file = command.action === 'open' ? await loadTarget({
-      experiment_id: command.id, path: command.path, commit: command.commit, line: command.line,
-    }, signal) : null
+    // Verify the reader can load before replacing the user's view or acknowledging
+    // an agent open. Fetch the module alongside the pinned directory listing.
+    const [file, view] = command.action === 'open' ? await Promise.all([
+      loadTarget({
+        experiment_id: command.id, path: command.path, commit: command.commit, line: command.line,
+      }, signal),
+      loadReader(),
+    ]) : [null]
     if (signal.aborted) return
     // Apply the complete target before acknowledging. A failed load leaves the old view intact.
     const actions: Parameters<typeof reducer>[1][] = []
@@ -252,7 +279,7 @@ export default function App() {
       }
       actions.forEach(dispatch)
       setReader(previous => file ? {
-        ...file, requestId: (previous?.requestId ?? 0) + 1,
+        ...file, view, requestId: (previous?.requestId ?? 0) + 1,
         repository: route.alias || graph.repository || 'Repository',
       } : null)
       setNavigation({ request: command.request_id, ids, fit: command.action === 'fit' ||
@@ -452,6 +479,8 @@ export default function App() {
                   key={`inspector:${selected.manifest.id}:${selected.commit}`}
                   graph={state.graph}
                   node={selected}
+                  linkedManifest={linked && linked.head === selected.commit && linked.commit === pin &&
+                    linked.manifest.id === selected.manifest.id ? linked.manifest : undefined}
                   revision={state.revision}
                   onSelectExperiment={(id) => dispatch({ type: 'select', id })}
                   onSelectParent={(id, commit) => dispatch({ type: 'select_pinned', id, commit })}

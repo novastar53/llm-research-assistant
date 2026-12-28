@@ -3,9 +3,10 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api, ApiClientError } from './api'
-import type { RunIndicator } from './RunDashboard'
+import type { RunIndicator } from './runIndicators'
 
 vi.mock('./GraphPane', () => ({
   GraphPane: ({ runIndicators }: { runIndicators?: Map<string, RunIndicator> }) =>
@@ -28,7 +29,10 @@ const runs = [
 let div: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 const button = (label: string) => Array.from(div.querySelectorAll('button')).find(b => b.textContent === label)
-const click = (label: string) => act(async () => { button(label)!.click() })
+async function click(label: string) {
+  await act(async () => { button(label)!.click() })
+  await settleFeatures(div)
+}
 const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(30000) })
 const rows = () => div.querySelectorAll('tbody tr')
 
@@ -101,7 +105,7 @@ it('filters all experiments, copies only safe commands and opens the verified hi
   await click(old.slice(0, 12))
   expect(div.querySelector('.run-dashboard')).toBeNull()
   expect(div.querySelector('.inspector h2')?.textContent).toBe('Study alpha')
-  expect(api.files).toHaveBeenCalledWith('alpha', old, expect.any(AbortSignal))
+  expect(api.file).toHaveBeenCalledWith('alpha', 'experiment.json', old, expect.any(AbortSignal))
   expect(div.querySelector('#snapshot')?.textContent).toContain('1 running · 1 failed')
   await tick()
   expect(api.dashboard).toHaveBeenCalledTimes(1)

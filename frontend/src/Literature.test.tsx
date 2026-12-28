@@ -3,6 +3,7 @@ import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api } from './api'
 import type { Citation, LiteratureReport } from './types'
@@ -42,11 +43,12 @@ const report: LiteratureReport = {
 
 let div: HTMLDivElement
 let root: ReturnType<typeof createRoot>
-const click = (text: string) => act(async () => {
+async function click(text: string) {
   const button = Array.from(div.querySelectorAll('button')).find(b => b.textContent === text)
   expect(button).toBeDefined()
-  button!.click()
-})
+  await act(async () => button!.click())
+  await settleFeatures(div)
+}
 const search = (value: string) => act(async () => {
   const input = div.querySelector<HTMLInputElement>('.lit-search input')!
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
@@ -119,7 +121,7 @@ it('shows audit findings and opens the exact revision in the inspector', async (
   await click('Double Q')
   await click('beta aaaaaaaa')
   expect(div.querySelector('.literature')).toBeNull()
-  expect(api.files).toHaveBeenCalledWith('beta', pin, expect.any(AbortSignal))
+  expect(api.file).toHaveBeenCalledWith('beta', 'experiment.json', pin, expect.any(AbortSignal))
 })
 
 it('handles failure, partial scans and cancellation', async () => {

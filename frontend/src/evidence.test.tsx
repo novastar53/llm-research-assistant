@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api, ApiClientError } from './api'
 import { capture } from './evidence'
@@ -33,7 +34,10 @@ const sources = new Map([
 ])
 let host: HTMLElement
 let root: ReturnType<typeof createRoot>
-const click = (selector: string) => act(async () => host.querySelector<HTMLElement>(selector)!.click())
+async function click(selector: string) {
+  await act(async () => host.querySelector<HTMLElement>(selector)!.click())
+  await settleFeatures(host)
+}
 
 function range(from: Node, start: number, to: Node, end: number) {
   const r = document.createRange()
@@ -74,11 +78,13 @@ beforeEach(async () => {
   root = createRoot(host)
   await act(async () => root.render(<App />))
   await click('.select-trial')
+  await click('.commit-picker button')
   await act(async () => {
     const select = host.querySelector<HTMLSelectElement>('.commit-picker select')!
     select.value = commit
     select.dispatchEvent(new Event('change', { bubbles: true }))
   })
+  await click('.files-toggle')
 })
 
 afterEach(async () => {
@@ -289,6 +295,7 @@ it('pins mixed evidence across files and commits and reopens the original source
     select.value = ''
     select.dispatchEvent(new Event('change', { bubbles: true }))
   })
+  await click('.files-toggle')
   await open('sample.csv')
   await click('tbody td')
   await click('.pin-evidence')

@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api, ApiClientError } from './api'
 import { parseSearch, SEARCH_DELAY } from './search'
@@ -90,6 +91,7 @@ it('searches, highlights graph nodes and opens the exact source line at a histor
   expect(div.querySelector('[data-matches]')?.getAttribute('data-matches')).toBe('alpha')
   await shortcut()
   await click('.search-dropdown a')
+  await settleFeatures(div)
   expect(api.file).toHaveBeenCalledWith('alpha', path, commit, expect.anything())
   expect(div.querySelector('.reader-code mark')?.textContent).toBe('Narrative state <script>')
   expect(scroll).toHaveBeenCalledWith({ block: 'center', inline: 'nearest' })
@@ -106,12 +108,40 @@ it('opens a pasted URL and copies the same pin, including escaped path and line'
   Object.assign(route, { experiment: 'alpha', commit })
   history.replaceState(null, '', url)
   await act(async () => root.render(<App />))
+  await settleFeatures(div)
   expect(div.querySelector('.reader-code mark')?.textContent).toContain(hit.match)
   const copy = [...div.querySelectorAll('button')].find(b => b.textContent === 'Copy line 2 link')!
   await act(async () => copy.click())
   expect(writeText).toHaveBeenCalledWith(location.origin + url)
   await click('.reader-back')
   expect(location.search).toBe('?commit=' + commit)
+})
+
+it('validates full experiment pins once without walking history or listing files', async () => {
+  Object.assign(route, { experiment: 'alpha', commit })
+  await act(async () => root.render(<App />))
+  expect(api.file).toHaveBeenCalledTimes(1)
+  expect(api.file).toHaveBeenCalledWith('alpha', 'experiment.json', commit, expect.any(AbortSignal))
+  expect(api.commits).not.toHaveBeenCalled()
+  expect(api.files).not.toHaveBeenCalled()
+  expect(div.querySelector('.badge--pinned')?.textContent).toContain(commit.slice(0, 12))
+})
+
+it('rejects a mismatched linked manifest before selecting a revision', async () => {
+  Object.assign(route, { experiment: 'alpha', commit })
+  vi.mocked(api.file).mockResolvedValueOnce({ path: 'experiment.json', commit: head, content: JSON.stringify(manifest) })
+  await act(async () => root.render(<App />))
+  expect(div.textContent).toContain('Unexpected experiment revision')
+  expect(div.querySelector('.inspector')).toBeNull()
+  expect(api.commits).not.toHaveBeenCalled()
+})
+
+it('still resolves short experiment links against history', async () => {
+  Object.assign(route, { experiment: 'alpha', commit: commit.slice(0, 8) })
+  await act(async () => root.render(<App />))
+  expect(api.commits).toHaveBeenCalledTimes(1)
+  expect(api.file).toHaveBeenCalledWith('alpha', 'experiment.json', commit, expect.any(AbortSignal))
+  expect(api.files).not.toHaveBeenCalled()
 })
 
 it('rejects ambiguous URLs and mismatched responses without opening HEAD', async () => {
@@ -145,10 +175,12 @@ it('returns to the cited line when the same result is reopened from another read
   await act(async () => root.render(<App />))
   await submit()
   await click('.search-dropdown a')
+  await settleFeatures(div)
   await click('.reader-tree [title="other.md"]')
   expect(location.search).toContain('file=other.md')
   await shortcut()
   await click('.search-dropdown a')
+  await settleFeatures(div)
   expect(location.pathname + location.search).toBe(url)
   expect(div.querySelector('.reader-page:not([hidden]) mark')?.textContent).toContain(hit.match)
 })
@@ -256,6 +288,7 @@ it('navigates results with the keyboard and dismisses search without closing the
   expect(document.activeElement).toBe(div.querySelector('[data-result=file]'))
   await key('ArrowUp')
   await key('Enter')
+  await settleFeatures(div)
   expect(div.querySelector('.reader')).toBeTruthy()
   await shortcut()
   expect(div.querySelector('.reader-search[open]')).toBeTruthy()

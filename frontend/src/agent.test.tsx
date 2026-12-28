@@ -2,6 +2,7 @@
 import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api } from './api'
 import type { Graph } from './types'
@@ -48,7 +49,10 @@ let root: ReturnType<typeof createRoot>
 const toggle = () => host.querySelector<HTMLInputElement>('[title^="Let a local"] input')!
 const selected = () => [...host.querySelectorAll('[data-selected=true]')].map(node => node.textContent)
 const ack = vi.fn()
-const send = (command: object) => act(async () => { await stream.send(command) })
+async function send(command: object) {
+  await act(async () => { await stream.send(command) })
+  await settleFeatures(host)
+}
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -93,6 +97,8 @@ afterEach(async () => {
 it('reveals hidden branches, fits and traverses with the original pins, then clears', async () => {
   expect(host.querySelector('.graph-canvas')?.textContent).not.toContain('trial')
   await send({ action: 'show', id: 'trial', commit: old })
+  expect(api.commits).not.toHaveBeenCalled()
+  expect(api.files).not.toHaveBeenCalled()
   expect(selected()).toEqual(['trial'])
   expect(api.share).toHaveBeenLastCalledWith([{ id: 'trial', commit: old }])
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
@@ -114,7 +120,13 @@ it('reveals hidden branches, fits and traverses with the original pins, then cle
 
 it('opens the requested historical source line, returns to graph and stops inside the reader', async () => {
   const open = { action: 'open', id: 'trial', commit: old, path: 'blog.md', line: 2 }
+  let visibleAtAck = false
+  ack.mockImplementationOnce(async () => {
+    visibleAtAck = !!host.querySelector('dialog.reader[open]')
+    return { ok: true }
+  })
   await send(open)
+  expect(visibleAtAck).toBe(true)
   expect(host.querySelector('dialog.reader mark')?.textContent?.trim()).toBe('two')
   expect(host.querySelector('.reader-crumbs code')?.getAttribute('title')).toBe(old)
   await send({ action: 'graph' })
@@ -242,4 +254,17 @@ it('does not apply a late full graph response after opt-out', async () => {
   await act(async () => { resolve(graph); await pending })
   expect(selected()).toEqual([])
   expect(ack).not.toHaveBeenCalled()
+})
+
+it('rejects an agent open without changing selection if the reader module is unavailable', async () => {
+  await send({ action: 'show', id: 'base', commit: current })
+  vi.doMock('./Reader', () => { throw new Error('Reader download failed') })
+  try {
+    await send({ action: 'open', id: 'trial', commit: old, path: 'blog.md' })
+    expect(JSON.parse(ack.mock.calls.at(-1)![1].body).ok).toBe(false)
+    expect(selected()).toEqual(['base'])
+    expect(host.querySelector('dialog.reader')).toBeNull()
+  } finally {
+    vi.doUnmock('./Reader')
+  }
 })
