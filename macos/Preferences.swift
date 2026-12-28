@@ -11,11 +11,22 @@ struct RepositorySetting: Identifiable, Codable, Equatable {
 
 private struct SettingsRequest: Encodable {
     let action: String
+    var target: String?
     var revision: String?
     var repositories: [RepositorySetting]?
 }
 
+struct AgentStatus: Decodable {
+    let links: [String: String]
+    let rex: String?
+    let uv: Bool
+    let canInstall: Bool
+    let command: String
+    let checks: [String]
+}
+
 private struct SettingsResponse: Decodable {
+    var agents: AgentStatus?
     var revision: String?
     var repositories: [RepositorySetting]?
     var error: String?
@@ -26,6 +37,9 @@ final class Preferences: ObservableObject {
     let server: ExplorerServer
     @Published var rows: [RepositorySetting] = []
     @Published var settings: RunSettings
+    @Published var showingAgents = false
+    @Published private(set) var agents: AgentStatus?
+    @Published private(set) var agentError: String?
     @Published private(set) var busy = false
     @Published private(set) var error: String?
     @Published private(set) var revision: String?
@@ -45,11 +59,14 @@ final class Preferences: ObservableObject {
     }
 
     // The native app invokes a local helper. The WebKit page never receives write access.
-    private func request(_ request: SettingsRequest, then success: @escaping (SettingsResponse) -> Void) {
+    private func request(_ request: SettingsRequest, agent: Bool = false, then success: @escaping (SettingsResponse) -> Void) {
         guard !busy else { return }
         busy = true
-        error = nil
-        let process = server.pythonProcess(["scientist.desktop_preferences", server.config.path])
+        if agent { agentError = nil } else { error = nil }
+        let resources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")
+        let process = server.pythonProcess(agent
+            ? ["scientist.desktop_agents", resources.path, server.config.path, server.standalone ?? ""]
+            : ["scientist.desktop_preferences", server.config.path])
         let task = Task.detached(priority: .userInitiated) { () throws -> SettingsResponse in
             let data = try JSONEncoder().encode(request)
             let input = Pipe()
@@ -68,14 +85,21 @@ final class Preferences: ObservableObject {
                 let response = try await task.value
                 busy = false
                 if let message = response.error {
-                    error = message
+                    if agent { agentError = message } else { error = message }
                 } else {
                     success(response)
                 }
             } catch {
                 busy = false
-                self.error = "Couldn’t read or save preferences. Check the Scientist installation and file permissions."
+                let message = "Check the Scientist installation and file permissions."
+                if agent { agentError = message } else { self.error = message }
             }
+        }
+    }
+
+    func agentAction(_ action: String, target: String? = nil) {
+        request(SettingsRequest(action: action, target: target), agent: true) {
+            self.agents = $0.agents
         }
     }
 
@@ -111,6 +135,7 @@ final class Preferences: ObservableObject {
 
     func chooseFolders(replacing id: UUID? = nil) {
         guard !busy, revision != nil else { return }
+        showingAgents = false
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -148,7 +173,26 @@ struct PreferencesView: View {
     let cancel: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
+            Picker("Preferences", selection: $model.showingAgents) {
+                Text("Repositories & Runs").tag(false)
+                Text("Agent Integration").tag(true)
+            }
+            .labelsHidden().pickerStyle(.segmented)
+            .onChange(of: model.showingAgents) { active in
+                if active { model.agentAction("status") }
+            }
+            if model.showingAgents {
+                AgentIntegration(model: model, close: cancel)
+            } else {
+                repositories
+            }
+        }
+        .padding(20).frame(width: 660).disabled(model.busy)
+    }
+
+    private var repositories: some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Research repositories").font(.headline)
                 Spacer()
@@ -214,7 +258,7 @@ struct PreferencesView: View {
                     .keyboardShortcut(.defaultAction).disabled(!model.canSave)
             }
         }
-        .padding(22).frame(width: 650).disabled(model.busy)
+
     }
 
     private func repositoryRow(_ row: Binding<RepositorySetting>) -> some View {
