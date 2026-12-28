@@ -17,7 +17,7 @@ while (( $# )); do
   shift
 done
 [[ -x .venv/bin/python ]] || fail "Run uv sync in $root first."
-.venv/bin/python -I -c 'import scientist.desktop' || fail "Refresh this checkout with uv sync."
+.venv/bin/python -I -c 'import scientist.desktop, scientist.desktop_preferences' || fail "Refresh this checkout with uv sync."
 [[ -f frontend/dist/index.html ]] || fail "Build the frontend first with npm run build --prefix frontend."
 xcrun --find swiftc >/dev/null || fail "Install the Xcode command line tools first."
 mkdir -p "$destination"
@@ -36,7 +36,7 @@ cp macos/Info.plist "$contents/Info.plist"
 plutil -insert ScientistCheckout -string "$root" "$contents/Info.plist"
 plutil -insert ScientistMonitorRuns -bool "$monitor" "$contents/Info.plist"
 xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O \
-    macos/main.swift macos/Explorer.swift macos/Server.swift -o "$contents/MacOS/ResearchExplorer"
+    macos/main.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift -o "$contents/MacOS/ResearchExplorer"
 xcrun swift macos/Icon.swift docs/images/robot-scientist-banner.png "$stage/AppIcon.iconset"
 iconutil -c icns "$stage/AppIcon.iconset" -o "$contents/Resources/AppIcon.icns"
 codesign --force --sign - "$bundle"

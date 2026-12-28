@@ -55,6 +55,7 @@ struct Browser: NSViewRepresentable {
 struct ExplorerView: View {
     @ObservedObject var server: ExplorerServer
     let page: ExplorerPage
+    let openPreferences: () -> Void
 
     var body: some View {
         switch server.phase {
@@ -77,6 +78,7 @@ struct ExplorerView: View {
                 Text("Explorer couldn’t start").font(.title2.bold())
                 Text(message).textSelection(.enabled).multilineTextAlignment(.center).frame(maxWidth: 460)
                 HStack {
+                    Button("Preferences…", action: openPreferences)
                     if !server.usesConfig {
                         Button("Choose Repository…") { server.chooseRepository() }
                     }
@@ -90,7 +92,9 @@ struct ExplorerView: View {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let server: ExplorerServer
-    let page = ExplorerPage()
+    private(set) var page = ExplorerPage()
+    private(set) var preferences: Preferences?
+    private var preferencesWindow: NSWindow?
     private(set) var window: NSWindow!
 
     init(server: ExplorerServer) {
@@ -109,14 +113,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.fullScreenPrimary]
-        let content = NSHostingView(rootView: ExplorerView(server: server, page: page))
-        content.sizingOptions = []
-        window.contentView = content
+        installContent()
         window.contentMinSize = NSSize(width: 720, height: 480)
         window.center()
         window.setFrameAutosaveName("ResearchExplorerWindow")
         showWindow()
         server.start()
+    }
+
+    private func installContent() {
+        let view = ExplorerView(server: server, page: page) { [weak self] in self?.openPreferences() }
+        let content = NSHostingView(rootView: view)
+        content.sizingOptions = []
+        window.contentView = content
+    }
+
+    @objc func openPreferences() { presentPreferences(add: false) }
+    @objc private func addRepository() { presentPreferences(add: true) }
+
+    private func presentPreferences(add: Bool) {
+        if let panel = preferencesWindow {
+            panel.makeKeyAndOrderFront(nil)
+            if add { preferences?.chooseFolders() }
+            return
+        }
+        let model = Preferences(server: server) { [weak self] monitor in
+            guard let self else { return }
+            self.preferencesWindow?.close()
+            // Drop the old WebKit session, including history for removed or renamed aliases.
+            self.page.view.stopLoading()
+            self.server.restart(monitor: monitor)
+            self.page = ExplorerPage()
+            self.installContent()
+            self.showWindow()
+        }
+        let view = PreferencesView(model: model) { [weak self] in self?.preferencesWindow?.close() }
+        let panel = NSWindow(contentViewController: NSHostingController(rootView: view))
+        panel.title = "Preferences"
+        panel.styleMask = [.titled, .closable]
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        panel.center()
+        preferences = model
+        preferencesWindow = panel
+        panel.makeKeyAndOrderFront(nil)
+        model.reload(add: add)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let closed = notification.object as? NSWindow, closed === preferencesWindow {
+            preferences = nil
+            preferencesWindow = nil
+        }
     }
 
     @objc private func showWindow() {
@@ -126,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender === preferencesWindow { return preferences?.busy != true }
         sender.orderOut(nil)
         return false
     }
@@ -136,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if preferences?.busy == true { return .terminateCancel }
         page.view.stopLoading()
         window.orderOut(nil)
         let stopping = server.stop { sender.reply(toApplicationShouldTerminate: true) }
@@ -156,8 +206,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return menu
         }
         let app = submenu("Research Explorer")
+        app.addItem(withTitle: "Preferences…", action: #selector(openPreferences), keyEquivalent: ",").target = self
+        app.addItem(.separator())
         app.addItem(withTitle: "Hide Research Explorer", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit Research Explorer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let file = submenu("File")
+        file.addItem(withTitle: "Add Repository…", action: #selector(addRepository), keyEquivalent: "o").target = self
         let edit = submenu("Edit")
         for (title, action, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
                                      ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {

@@ -9,9 +9,10 @@ struct Smoke {
         let app = NSApplication.shared
         let bundle = Bundle.main
         let checkout = bundle.object(forInfoDictionaryKey: "ScientistCheckout") as! String
+        let defaults = UserDefaults(suiteName: "smoke-" + UUID().uuidString)!
         let server = ExplorerServer(checkout: URL(fileURLWithPath: checkout),
                                     config: URL(fileURLWithPath: CommandLine.arguments[1]),
-                                    monitor: bundle.object(forInfoDictionaryKey: "ScientistMonitorRuns") as! Bool)
+                                    monitor: bundle.object(forInfoDictionaryKey: "ScientistMonitorRuns") as! Bool, defaults: defaults)
         let delegate = AppDelegate(server: server)
         app.delegate = delegate
         app.setActivationPolicy(.regular)
@@ -51,6 +52,45 @@ struct Smoke {
                 precondition(window.isVisible && page.window === window)
                 precondition(page.url?.path == "/repos/lab")
                 print("Verified WebKit, repository routing, monitoring, close and reopen")
+                delegate.openPreferences()
+                edit(delegate)
+            }
+        }
+    }
+
+    static func edit(_ delegate: AppDelegate) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            guard let model = delegate.preferences else { fatalError("Missing preferences") }
+            if model.busy { return edit(delegate) }
+            if let error = model.error { fatalError(error) }
+            precondition(model.rows.map { $0.alias } == ["lab"] && model.monitor && !model.canSave)
+            model.append(URL(fileURLWithPath: CommandLine.arguments[2]))
+            model.rows[1].alias = "second"
+            model.makeDefault(model.rows[1].id)
+            model.monitor = false
+            precondition(model.canSave)
+            model.save()
+            verifyRestart(delegate)
+        }
+    }
+
+    static func verifyRestart(_ delegate: AppDelegate) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if let error = delegate.preferences?.error { fatalError(error) }
+            if case .failed(let reason) = delegate.server.phase { fatalError(reason) }
+            guard delegate.preferences == nil, delegate.server.phase == .ready else {
+                return verifyRestart(delegate)
+            }
+            let script = """
+                location.pathname === '/repos/second' &&
+                document.querySelector('.repository-picker') !== null &&
+                [...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Health') &&
+                ![...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Runs')
+                """
+            delegate.page.view.evaluateJavaScript(script) { value, _ in
+                guard value as? Bool == true else { return verifyRestart(delegate) }
+                precondition(!delegate.server.monitor)
+                print("Preferences saved, second repository active, run monitoring disabled")
                 NSApp.terminate(nil)
             }
         }

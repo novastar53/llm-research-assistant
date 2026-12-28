@@ -55,7 +55,7 @@ existing `.venv` and built `frontend/dist`.
 bash macos/install.sh --monitor-runs
 ```
 
-Omit `--monitor-runs` to keep read-only rex monitoring disabled. The installer
+Omit `--monitor-runs` to start with read-only rex monitoring disabled. The installer
 creates `~/Applications/Research Explorer.app` for the current Mac. Open it
 from Finder or Spotlight and choose **Options → Keep in Dock** on its Dock
 icon. No terminal or browser is needed for subsequent launches.
@@ -81,10 +81,38 @@ icon. No terminal or browser is needed for subsequent launches.
   frontend from the checkout at launch. After a frontend update, rebuild
   with `npm run build --prefix frontend` and relaunch.
 - This is a locally built, ad-hoc signed app tied to the checkout. Quit
-  and rerun the installer after moving the checkout, changing monitoring
-  mode or updating the native code. The installer accepts
+  and rerun the installer after moving the checkout or updating the native code. The installer accepts
   `--output-dir DIRECTORY` for another destination. To uninstall, quit and
   move the app to the Trash. Repositories and run records are unaffected.
+
+### Manage repositories in the Mac app
+
+Open **Research Explorer → Preferences…** (**⌘,**). If you installed the
+original Mac app, quit it and rerun the installer above once to get this menu.
+
+- Choose **Add…** or **File → Add Repository…** (**⌘O**) to select one or
+  more local Git folders. Each must contain at least one commit.
+- Edit the alias beside a folder, use **Change…** to point to a moved
+  checkout, or choose **Make Default** to open that repository first.
+  Aliases are part of CLI commands, permanent links and external references.
+  Renaming an alias can break existing links.
+- Use the minus button to remove an entry from the list. Your files and Git
+  branches stay in place. Keep at least one entry when saving a list.
+- Toggle **Enable read-only run monitoring** to show or hide **Runs**.
+  The Mac app remembers your choice across launches and upgrades. It
+  overrides the installer default. Only the app uses this preference.
+- **Save & Restart** validates the edited list and restarts the local server
+  with a fresh window session. Selections and Follow agent reset. Running
+  jobs continue. **Cancel** discards edits. **Reload from Disk** discards
+  pending edits and picks up external configuration changes.
+
+The app and CLI share `~/.config/scientist/repos.toml`. Editing a standalone
+folder's entry or adding a second folder creates this list. Changing only
+monitoring leaves the file untouched. Preferences preserves comments,
+relative paths and other tables in the standard [one-entry-per-line format](#switch-repositories-and-share-experiment-links).
+For symbolic links or other TOML layouts, use **Show in Finder** to edit
+the file directly, then relaunch. If the file changes during editing, reload
+and reapply your edits.
 
 ## Quick start
 
