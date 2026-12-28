@@ -12,7 +12,6 @@ from posixpath import normpath
 from typing import Any
 from urllib.parse import unquote
 
-from .chat_tools import is_secret_path
 from .errors import (
     GitError,
     InvalidArgumentError,
@@ -26,6 +25,7 @@ from .models import ExperimentStatus, FileKind
 from .recent import RepositoryReads
 from .repository import MAX_PREVIEW_BYTES, ResearchRepository
 from .search import _texts, file_link
+from .secret_paths import is_secret_path
 
 DOCUMENTS = {"experiment.md": "warning", "references.md": "warning", "blog.md": "info"}
 DEFAULT_INACTIVE_DAYS = 30

@@ -7,8 +7,6 @@ from conftest import add_experiment, advance_branch, init_repo
 from fastapi.testclient import TestClient
 
 from scientist.api import create_app
-from scientist.chat import ChatConfig
-from scientist.chat_provider import ProviderReply
 from scientist.cli import _serve_paths, build_parser
 from scientist.errors import InvalidArgumentError
 
@@ -40,20 +38,10 @@ def test_scoped_explorer(tmp_path: Path) -> None:
         add_experiment(path, "trial", title=key)
         heads[key] = advance_branch(path, "experiments/trial", "result.txt", key)
 
-    class Provider:
-        def complete(self, messages, tools=None, **kwargs):
-            assert "beta" in str(messages)
-            assert "alpha" not in str(messages)
-            return ProviderReply(content="ok")
-
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "index.html").write_text("explorer")
-    client = TestClient(
-        create_app(
-            paths, static_dir=dist, chat_config=ChatConfig(model="test"), chat_provider=Provider()
-        )
-    )
+    client = TestClient(create_app(paths, static_dir=dist))
     assert client.get("/api/repositories").json() == ["alpha", "beta"]
     assert client.get("/").url.path == "/repos/alpha"
     assert client.get("/repos/beta/experiments/trial?commit=aaaaaaa").text == "explorer"
@@ -73,19 +61,23 @@ def test_scoped_explorer(tmp_path: Path) -> None:
     for url in (
         "/api/graph?repo=../alpha",
         "/api/graph?repo=alpha&repo=beta",
-        "/api/chat/status?repo=unknown",
+        "/api/heads?repo=unknown",
         base + "/file/raw?repo=unknown&path=x.png",
     ):
         assert client.get(url).status_code == 404
-    body = {"experiment_id": "trial", "messages": [{"role": "user", "content": "Title?"}]}
-    assert (
-        client.post(
-            "/api/chat?repo=beta", json=body, headers={"origin": "https://wrong.example"}
-        ).status_code
-        == 403
-    )
-    assert client.post("/api/chat?repo=beta", json=body).json()["answer"] == "ok"
     single = TestClient(create_app(paths["alpha"], static_dir=dist))
     assert single.get("/api/repositories").json() == []
     assert single.get("/experiments/trial").text == "explorer"
     assert single.get("/api/graph?repo=beta").status_code == 404
+
+
+def test_explorer_has_no_model_endpoints_or_launch_flags(tmp_path: Path) -> None:
+    client = TestClient(create_app(init_repo(tmp_path / "lab"), static_dir=tmp_path / "absent"))
+    assert client.get("/api/chat/status").status_code == 404
+    assert client.post("/api/chat", json={}).status_code == 404
+    parse = build_parser().parse_args
+    assert parse(["serve", "--monitor-runs"]).monitor_runs
+    for flag in (["--chat"], ["--chat-model", "model"], ["--chat-allow-hosted"]):
+        with pytest.raises(SystemExit) as error:
+            parse(["serve", *flag])
+        assert error.value.code == 2

@@ -12,11 +12,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .chat_tools import is_secret_path
 from .errors import InvalidArgumentError, ScientistError
 from .models import HEX_PATTERN, ID_PATTERN
 from .repository import ResearchRepository
 from .search import IMAGE_SUFFIXES
+from .secret_paths import is_secret_path
 
 ACK_TIMEOUT = 12
 ExperimentId = Annotated[str, Field(pattern=ID_PATTERN.pattern)]

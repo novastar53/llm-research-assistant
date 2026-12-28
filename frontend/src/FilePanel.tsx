@@ -5,14 +5,13 @@ import { buildFileTree, directoryPaths } from './fileTree'
 import { useEvidenceSource, type ReportEvidence } from './evidence'
 import { isMarkdownPath } from './fileFormats'
 import { MarkdownView } from './deferred'
-import type { FileRequest, Revision } from './state'
+import type { Revision } from './state'
 import type { ApiError, FileEntry, FileKind, FileListing, TextFile } from './types'
 import type { FileTreeNode } from './fileTree'
 
 interface FilePanelProps {
   experimentId: string
   revision: Revision
-  requestedFile?: FileRequest | null
   onRead?: (listing: FileListing, path: string) => void
   onEvidence?: ReportEvidence
 }
@@ -99,23 +98,12 @@ export function FileTreeList({
 }
 
 export function FilePanel(props: FilePanelProps) {
-  const { requestedFile, revision } = props
-  // A citation is a one-time request. Remounting the file list after a manual
-  // collapse must not replay it. A fresh click creates a new request object.
-  const [dismissed, setDismissed] = useState<FileRequest | null>()
-  const request = revision.kind === 'pinned' && requestedFile?.commit === revision.commit
-    && requestedFile !== dismissed ? requestedFile : null
-  const [expanded, setExpanded] = useState(false)
-  const open = expanded || !!request
-  function toggle() {
-    if (request) setDismissed(request)
-    setExpanded(!open)
-  }
+  const [open, setOpen] = useState(false)
   return <section className="file-panel">
-    <h3><button className="files-toggle" aria-expanded={open} onClick={toggle}>
+    <h3><button className="files-toggle" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       <span aria-hidden="true">{open ? '▾' : '▸'}</span> Files
     </button></h3>
-    {open && <FileContents {...props} requestedFile={request} />}
+    {open && <FileContents {...props} />}
   </section>
 }
 
@@ -126,7 +114,7 @@ export function FilePanel(props: FilePanelProps) {
  * resets whenever the node or revision changes, so stale content can never
  * be shown under a new revision.
  */
-function FileContents({ experimentId, revision, requestedFile, onRead, onEvidence }: FilePanelProps) {
+function FileContents({ experimentId, revision, onRead, onEvidence }: FilePanelProps) {
   const commit = revision.kind === 'pinned' ? revision.commit : null
   const [listing, setListing] = useState<FileListing | null>(null)
   const [listingError, setListingError] = useState<ApiError | null>(null)
@@ -167,7 +155,7 @@ function FileContents({ experimentId, revision, requestedFile, onRead, onEvidenc
   // new preview starts) is aborted so a stale response can never land.
   useEffect(() => () => previewAbort.current?.abort(), [])
 
-  const openPath = (path: string, kind: FileKind = 'file') => {
+  const openPath = (path: string, kind: FileKind) => {
     if (kind !== 'file') {
       setPreview(null)
       setImagePreview(null)
@@ -209,15 +197,6 @@ function FileContents({ experimentId, revision, requestedFile, onRead, onEvidenc
     openPath(entry.path, entry.kind)
     requestAnimationFrame(() => previewHeading.current?.scrollIntoView?.({ block: 'start' }))
   }
-
-  // Copilot source links open the exact committed file at the pinned revision
-  // through the same validated text/image preview path as manual clicks.
-  useEffect(() => {
-    if (requestedFile && requestedFile.commit === commit) {
-      openPath(requestedFile.path)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedFile, experimentId, commit])
 
   const toggleDirectory = (path: string) => {
     setExpandedDirectories((current) => {

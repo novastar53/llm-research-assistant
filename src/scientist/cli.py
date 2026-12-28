@@ -16,13 +16,12 @@ import tomllib
 from collections.abc import Sequence
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from .errors import InvalidArgumentError, ScientistError
 
 if TYPE_CHECKING:
-    from .chat import ChatConfig, ChatProfile
     from .models import NewExperiment
     from .repository import ResearchRepository
 
@@ -133,7 +132,6 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
         return parser
 
     from .audit import DEFAULT_INACTIVE_DAYS
-    from .chat import DEFAULT_ENDPOINT
     from .models import ExperimentStatus
 
     link = sub.add_parser("link", help="print a commit-pinned Explorer URL")
@@ -246,200 +244,7 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
     )
     p_serve.add_argument("--host", default="127.0.0.1", help="bind address (default: loopback)")
     p_serve.add_argument("--port", type=int, default=8000, help="port (default: 8000)")
-    p_serve.add_argument(
-        "--chat",
-        action="store_true",
-        help="enable the read-only LLM copilot (requires --chat-model or SCIENTIST_CHAT_MODEL)",
-    )
-    p_serve.add_argument(
-        "--chat-endpoint",
-        default=None,
-        help="OpenAI-compatible Chat Completions base URL "
-        f"(default: env SCIENTIST_CHAT_ENDPOINT or {DEFAULT_ENDPOINT})",
-    )
-    p_serve.add_argument(
-        "--chat-model",
-        default=None,
-        help="tool-capable model name, e.g. qwen2.5:3b (default: env SCIENTIST_CHAT_MODEL)",
-    )
-    p_serve.add_argument(
-        "--chat-allow-hosted",
-        action="store_true",
-        help="explicitly opt in to sending repository content to a non-loopback endpoint "
-        "(default: env SCIENTIST_CHAT_ALLOW_HOSTED=1)",
-    )
-    p_serve.add_argument(
-        "--chat-timeout",
-        type=float,
-        default=None,
-        help="per-request provider timeout in seconds (default: env SCIENTIST_CHAT_TIMEOUT or 60)",
-    )
-    p_serve.add_argument(
-        "--chat-max-steps",
-        type=int,
-        default=None,
-        help="maximum tool-calling rounds per turn (default: env SCIENTIST_CHAT_MAX_STEPS or 6)",
-    )
-    p_serve.add_argument(
-        "--chat-profile",
-        action="append",
-        default=[],
-        metavar="ID=MODEL",
-        help="register an extra selectable model profile (repeatable; endpoint via "
-        "SCIENTIST_CHAT_PROFILE_<ID>_ENDPOINT, API key via SCIENTIST_CHAT_API_KEY_<ID>)",
-    )
     return parser
-
-
-def _env_bool(value: str | None) -> bool:
-    return (value or "").strip().lower() in ("1", "true", "yes", "on")
-
-
-def _optional_env_bool(value: str | None) -> bool | None:
-    cleaned = (value or "").strip().lower()
-    if not cleaned:
-        return None
-    if cleaned in ("1", "true", "yes", "on"):
-        return True
-    if cleaned in ("0", "false", "no", "off"):
-        return False
-    raise InvalidArgumentError(
-        f"invalid boolean value for SCIENTIST_CHAT_ENABLE_THINKING: {value!r}"
-    )
-
-
-def _chat_config_from_args(
-    args: argparse.Namespace, env: dict[str, Any] | None = None
-) -> ChatConfig | None:
-    from .chat import DEFAULT_ENDPOINT, ChatConfig
-
-    environ = os.environ if env is None else env
-    requested = bool(
-        args.chat
-        or args.chat_model
-        or args.chat_endpoint
-        or environ.get("SCIENTIST_CHAT_MODEL")
-        or environ.get("SCIENTIST_CHAT_ENDPOINT")
-    )
-    if not requested:
-        return None
-    model = args.chat_model or environ.get("SCIENTIST_CHAT_MODEL")
-    if not model:
-        raise InvalidArgumentError(
-            "chat requires a model: pass --chat-model MODEL or set SCIENTIST_CHAT_MODEL"
-        )
-    endpoint = args.chat_endpoint or environ.get("SCIENTIST_CHAT_ENDPOINT") or DEFAULT_ENDPOINT
-    try:
-        return ChatConfig(
-            base_url=endpoint,
-            model=model,
-            api_key=environ.get("SCIENTIST_CHAT_API_KEY") or None,
-            allow_hosted=bool(
-                args.chat_allow_hosted or _env_bool(environ.get("SCIENTIST_CHAT_ALLOW_HOSTED"))
-            ),
-            timeout_seconds=(
-                args.chat_timeout
-                if args.chat_timeout is not None
-                else float(environ.get("SCIENTIST_CHAT_TIMEOUT", "60"))
-            ),
-            max_steps=(
-                args.chat_max_steps
-                if args.chat_max_steps is not None
-                else int(environ.get("SCIENTIST_CHAT_MAX_STEPS", "6"))
-            ),
-            max_output_tokens=int(environ.get("SCIENTIST_CHAT_MAX_OUTPUT_TOKENS", "1024")),
-            max_tool_chars=int(environ.get("SCIENTIST_CHAT_MAX_TOOL_CHARS", "16000")),
-            max_total_tool_chars=int(environ.get("SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS", "80000")),
-            max_context_chars=int(environ.get("SCIENTIST_CHAT_MAX_CONTEXT_CHARS", "120000")),
-            turn_timeout_seconds=float(environ.get("SCIENTIST_CHAT_TURN_TIMEOUT", "240")),
-            enable_thinking=_optional_env_bool(environ.get("SCIENTIST_CHAT_ENABLE_THINKING")),
-        )
-    except ValueError as exc:
-        raise InvalidArgumentError(f"invalid chat configuration: {exc}") from exc
-
-
-def _chat_profiles_from_args(
-    args: argparse.Namespace, env: dict[str, Any] | None = None
-) -> list[ChatProfile]:
-    from .chat import DEFAULT_ENDPOINT, ChatConfig, ChatProfile
-
-    environ = os.environ if env is None else env
-    default_cfg = _chat_config_from_args(args, env)
-    if default_cfg is None or not default_cfg.model:
-        return []
-    profiles = [ChatProfile(id="default", label=default_cfg.model, config=default_cfg)]
-    seen = {"default"}
-
-    raw_specs = environ.get("SCIENTIST_CHAT_PROFILES")
-    if raw_specs:
-        from pydantic import BaseModel, ConfigDict, Field, ValidationError
-
-        class _ProfileSpec(BaseModel):
-            """Extra profile from SCIENTIST_CHAT_PROFILES. Credentials stay outside JSON."""
-
-            model_config = ConfigDict(extra="forbid")
-
-            model: str = Field(min_length=1, max_length=200)
-            label: str | None = Field(default=None, max_length=128)
-            base_url: str = DEFAULT_ENDPOINT
-            allow_hosted: bool = False
-            timeout_seconds: float = 60.0
-            max_steps: int = 6
-            max_output_tokens: int = 1024
-            max_tool_chars: int = 16_000
-            max_total_tool_chars: int = 80_000
-            max_context_chars: int = 120_000
-            turn_timeout_seconds: float = 240.0
-            enable_thinking: bool | None = None
-
-        try:
-            decoded = json.loads(raw_specs)
-        except json.JSONDecodeError as exc:
-            raise InvalidArgumentError("SCIENTIST_CHAT_PROFILES must be valid JSON") from exc
-        if not isinstance(decoded, dict):
-            raise InvalidArgumentError("SCIENTIST_CHAT_PROFILES must be a JSON object")
-        for profile_id, raw_spec in decoded.items():
-            try:
-                spec = _ProfileSpec.model_validate(raw_spec)
-                config = ChatConfig(
-                    base_url=spec.base_url,
-                    model=spec.model,
-                    api_key=environ.get(f"SCIENTIST_CHAT_API_KEY_{profile_id.upper()}") or None,
-                    allow_hosted=spec.allow_hosted,
-                    timeout_seconds=spec.timeout_seconds,
-                    max_steps=spec.max_steps,
-                    max_output_tokens=spec.max_output_tokens,
-                    max_tool_chars=spec.max_tool_chars,
-                    max_total_tool_chars=spec.max_total_tool_chars,
-                    max_context_chars=spec.max_context_chars,
-                    turn_timeout_seconds=spec.turn_timeout_seconds,
-                    enable_thinking=spec.enable_thinking,
-                )
-                profiles.append(
-                    ChatProfile(id=profile_id, label=spec.label or spec.model, config=config)
-                )
-                seen.add(profile_id)
-            except ValidationError as exc:
-                raise InvalidArgumentError(
-                    f"invalid chat profile {profile_id!r}: {exc.errors(include_url=False)}"
-                ) from exc
-
-    for item in args.chat_profile:
-        profile_id, sep, model = item.partition("=")
-        if not sep or not profile_id or not model:
-            raise InvalidArgumentError("--chat-profile must be in the form ID=MODEL")
-        if profile_id in seen:
-            raise InvalidArgumentError(f"duplicate chat profile id: {profile_id!r}")
-        suffix = profile_id.upper()
-        config = ChatConfig(
-            base_url=environ.get(f"SCIENTIST_CHAT_PROFILE_{suffix}_ENDPOINT") or DEFAULT_ENDPOINT,
-            model=model,
-            api_key=environ.get(f"SCIENTIST_CHAT_API_KEY_{suffix}") or None,
-            allow_hosted=_env_bool(environ.get(f"SCIENTIST_CHAT_PROFILE_{suffix}_ALLOW_HOSTED")),
-        )
-        profiles.append(ChatProfile(id=profile_id, label=model, config=config))
-        seen.add(profile_id)
-    return profiles
 
 
 def _load_specs(path: str) -> list[NewExperiment]:
@@ -603,11 +408,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             from .api import create_app
 
-            chat_profiles = _chat_profiles_from_args(args)
             allowed = frozenset({"127.0.0.1", "localhost", "::1", args.host.lower()})
             app = create_app(
                 _serve_paths(args),
-                chat_profiles=chat_profiles or None,
                 allowed_hosts=allowed,
                 monitor_runs=args.monitor_runs,
             )  # raises early on an invalid repository

@@ -94,6 +94,13 @@ afterEach(async () => {
   sessionStorage.clear()
 })
 
+it('keeps Follow agent in the header without a built-in chat control', () => {
+  const header = host.querySelector('.app__header')!
+  expect(header.textContent).toContain('Follow agent')
+  expect(header.textContent).not.toContain('Copilot')
+  expect(header.contains(toggle())).toBe(true)
+})
+
 it('reveals hidden branches, fits and traverses with the original pins, then clears', async () => {
   expect(host.querySelector('.graph-canvas')?.textContent).not.toContain('trial')
   await send({ action: 'show', id: 'trial', commit: old })

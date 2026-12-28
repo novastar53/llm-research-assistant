@@ -125,78 +125,28 @@ workers are reachable. The current registry is controller-local and per-run
 inspection can take network time. Keep this data in the CLI for this release
 so loading the explorer continues to depend on Git alone.
 
-## 2026-12-17 — Read-only explorer copilot (Phase 1 of #4)
-
-**Issue contract:** an optional, lightweight chat copilot in the explorer with
-a configurable OpenAI-compatible endpoint (local Ollama by default, hosted
-only by explicit opt-in), bounded tool calling, verified citations, and no
-agent framework, vector database, or Git mutations in Phase 1.
-
-**Decision:**
-
-- **Stdlib-only provider adapter.** `scientist.chat_provider` posts
-  non-streaming Chat Completions requests with `urllib.request` and explicit
-  timeouts, rather than adding an SDK or streaming framework. Cancellation
-  aborts the browser request and signals a `threading.Event` checked between
-  steps and tool calls. Verified against Ollama 0.40.23 with `qwen2.5:3b`.
-- **Explicit hosted opt-in and backend-only credentials.** `ChatConfig`
-  rejects non-loopback hosts unless `--chat-allow-hosted` (or
-  `SCIENTIST_CHAT_ALLOW_HOSTED=1`) is set. Credentials come only from
-  `SCIENTIST_CHAT_API_KEY` (never `OPENAI_API_KEY` implicitly, and never a CLI
-  flag that would leak via shell history or `ps`). Endpoint and credentials
-  are frozen at startup; chat input and repository files cannot alter them.
-- **Four allowlisted read tools.** `get_graph`, `search_experiments`,
-  `list_files`, and `read_file` delegate to `ResearchRepository` with strict
-  Pydantic argument validation. `read_file` adds line ranges and character
-  budgets so small local models can fetch progressively, and refuses
-  credential-looking paths even if committed. Retrieved content is labeled
-  untrusted data, and no mutation, shell, or network tool exists at all.
-- **Verified citations with read-log fallback.** Models are asked to end with
-  a ` ```sources ` JSON array. Each entry is checked against the exact
-  `(experiment_id, commit, path)` tuples whose content was actually delivered
-  to the model (marked `full` or `partial`); unmatched or budget-withheld
-  reads are never cited. Omitting the block falls back to displaying that
-  delivered-content log.
-- **Pre-merge hardening.** Historical manifests are read from the exact
-  selected commit (never HEAD), and `read_file`/`list_files` default to that
-  revision for the selected experiment. Loopback inference disables redirects
-  and environment proxies; hosted inference requires `https://`; provider
-  responses are capped at 2 MiB with credential-redacted error bodies; and
-  `/api/chat` enforces `application/json` plus same-origin checks in
-  middleware before body parsing. One cumulative budget covers history,
-  graph/search/listing outputs, file reads, and assistant tool-call messages,
-  and every provider call receives the remaining overall deadline. Every
-  outgoing request (including the final synthesis call) is measured directly
-  — messages plus tool schemas — and trimmed in whole assistant/tool groups
-  (dropping stale history first, then withholding tool bodies, then dropping
-  the oldest current-turn groups) while preserving the system prompt,
-  explorer context, and current user question. Delivered-evidence records are
-  rebuilt from the actual outgoing messages after trimming, so reads whose
-  content was withheld or dropped are not cited, and completeness uses exact
-  character coverage so cuts inside an unterminated final line are marked
-  partial.
-- **Deferred read-only rex listing.** `rex inspect` can block on network
-  calls to workers; Phase 1 keeps chat turns Git-local so cancellation and
-  timeouts stay predictable.
-- **Strictly read-only until Phase 2 review.** Phase 1 makes the explorer
-  convenient to interrogate without changing its read-only guarantee. Any
-  future edits (Phase 2) will be restricted to `experiment.md`, `blog.md`,
-  and `references.md` and require an explicit human approval of an immutable
-  diff outside the model's tool loop.
-
-**Cost:** non-streaming turns wait for the whole tool loop; small local
-models can still guess nonexistent paths or stop early, so verified source
-links remain the ground truth for consequential claims.
-
 ## 2026-12-22 — Repository switching and experiment permalinks
 
 The server opens a fixed list of Git repositories at startup. Each API request
-resolves its alias independently so concurrent tabs and chat turns cannot
+resolves its alias independently so concurrent tabs cannot
 change each other's active repository. Single-repository commands and API
 requests without an alias keep their original semantics.
 
-The browser navigates to a separate URL per alias, isolating chat and file
-requests. Session storage holds UI preferences and selected revisions only.
+The browser navigates to a separate URL per alias, isolating file requests.
+Session storage holds UI preferences and selected revisions only.
 An explicit experiment URL takes precedence over restored state. Copied links
 pin a full commit and the server validates revision access through the usual
 experiment-specific history checks.
+
+## 2026-12-28 — Keep model access in the external coding agent
+
+The external coding agent already reads pinned Git revisions and can use
+`scientist selection` to inspect evidence. **Follow agent** lets it show the
+same evidence in the Explorer. This removes the need to configure a second
+model, send repository contents to a provider from the server, or maintain
+a separate conversation in the browser.
+
+This supersedes the December 17 Copilot decision. Replace the Sabi launcher
+or any `serve --chat` invocation with `scientist serve`, preserving the
+repository, host, port and monitoring options. Rebuild the frontend and
+restart the server together. The Explorer no longer reads model credentials.

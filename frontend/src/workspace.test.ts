@@ -4,7 +4,7 @@ import { experimentLink, parseRoute, resolvePin, scoped } from './workspace'
 
 it('scopes requests without changing existing parameters', () => {
   expect(scoped('/api/graph', 'left')).toBe('/api/graph?repo=left')
-  expect(scoped('/api/chat', 'right')).toBe('/api/chat?repo=right')
+  expect(scoped('/api/heads', 'right')).toBe('/api/heads?repo=right')
   expect(scoped('/api/file?path=x%26y', 'left')).toBe('/api/file?path=x%26y&repo=left')
   expect(scoped('/api/graph', '')).toBe('/api/graph')
 })

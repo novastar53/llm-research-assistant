@@ -9,10 +9,10 @@ from io import BytesIO
 from typing import Any
 from urllib.parse import urlencode
 
-from .chat_tools import is_secret_path
 from .errors import GitError, InvalidArgumentError, ListingLimitError, UnsupportedPathError
 from .models import ExperimentStatus, FileKind
 from .repository import MAX_PREVIEW_BYTES, ResearchRepository
+from .secret_paths import is_secret_path
 
 MAX_BYTES = 64 * 1024 * 1024
 MAX_FILES = 20_000

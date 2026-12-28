@@ -4,13 +4,6 @@ import type { ApiError, Graph } from './types'
 /** Which revision of the selected experiment is being viewed. */
 export type Revision = { kind: 'head' } | { kind: 'pinned'; commit: string }
 
-/** A file that the copilot asked the explorer to open at an exact commit. */
-export interface FileRequest {
-  path: string
-  commit: string
-  nonce: number
-}
-
 export interface ExplorerState {
   graph: Graph | null
   /** Error from the most recent graph load. */
@@ -20,7 +13,6 @@ export interface ExplorerState {
   selection: ReadonlyMap<string, Revision>
   selectedId: string | null
   revision: Revision
-  requestedFile: FileRequest | null
 }
 
 export const initialState: ExplorerState = {
@@ -30,7 +22,6 @@ export const initialState: ExplorerState = {
   selection: new Map(),
   selectedId: null,
   revision: { kind: 'head' },
-  requestedFile: null,
 }
 
 export type Action =
@@ -38,7 +29,6 @@ export type Action =
   | { type: 'graph_failed'; error: ApiError }
   | { type: 'select'; id: string }
   | { type: 'select_pinned'; id: string; commit: string }
-  | { type: 'open_source'; id: string; commit: string; path: string }
   | { type: 'return_to_head' }
   | { type: 'toggle'; id: string }
   | { type: 'traverse'; ids: ReadonlySet<string>; focus: string | null }
@@ -64,18 +54,17 @@ export function reducer(state: ExplorerState, action: Action): ExplorerState {
     return {
       ...state, selection, selectedId,
       revision: selectedId ? selection.get(selectedId)! : { kind: 'head' },
-      requestedFile: selectedId && selectedId === state.selectedId ? state.requestedFile : null,
     }
   }
   if (action.type === 'clear') {
-    return { ...state, selectedId: null, selection: new Map(), revision: { kind: 'head' }, requestedFile: null }
+    return { ...state, selectedId: null, selection: new Map(), revision: { kind: 'head' } }
   }
   if (action.type === 'toggle') {
     const selection = new Map(state.selection)
     if (selection.delete(action.id)) {
       if (action.id !== state.selectedId) return { ...state, selection }
       const last = [...selection.keys()].at(-1) ?? null
-      return { ...state, selection, selectedId: last, requestedFile: null,
+      return { ...state, selection, selectedId: last,
         revision: last ? selection.get(last)! : { kind: 'head' } }
     }
     selection.set(action.id, { kind: 'head' })
@@ -95,29 +84,17 @@ export function reducer(state: ExplorerState, action: Action): ExplorerState {
 function inspect(state: ExplorerState, action: Exclude<Action, { type: 'toggle' | 'clear' | 'traverse' }>): ExplorerState {
   switch (action.type) {
     case 'select':
-      return { ...state, selectedId: action.id, revision: state.selection.get(action.id) ?? { kind: 'head' }, requestedFile: null }
+      return { ...state, selectedId: action.id, revision: state.selection.get(action.id) ?? { kind: 'head' } }
     case 'select_pinned':
       return {
         ...state,
         selectedId: action.id,
         revision: { kind: 'pinned', commit: action.commit },
-        requestedFile: null,
-      }
-    case 'open_source':
-      return {
-        ...state,
-        selectedId: action.id,
-        revision: { kind: 'pinned', commit: action.commit },
-        requestedFile: {
-          path: action.path,
-          commit: action.commit,
-          nonce: (state.requestedFile?.nonce ?? 0) + 1,
-        },
       }
     case 'return_to_head':
-      return { ...state, revision: { kind: 'head' }, requestedFile: null }
+      return { ...state, revision: { kind: 'head' } }
     case 'deselect':
-      return { ...state, selectedId: null, revision: { kind: 'head' }, requestedFile: null }
+      return { ...state, selectedId: null, revision: { kind: 'head' } }
     case 'graph_loaded': {
       const stillThere = state.selectedId !== null && graphIndex(action.graph).has(state.selectedId)
       return {
@@ -127,7 +104,6 @@ function inspect(state: ExplorerState, action: Exclude<Action, { type: 'toggle' 
         stale: false,
         selectedId: stillThere ? state.selectedId : null,
         revision: stillThere ? state.revision : { kind: 'head' },
-        requestedFile: stillThere ? state.requestedFile : null,
       }
     }
     case 'graph_failed':
