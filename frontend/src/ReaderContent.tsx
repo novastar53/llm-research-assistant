@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { api, isImagePath, toApiError } from './api'
+import { useEvidenceSource, type ReportEvidence } from './evidence'
 import { ImageCanvas } from './ImageCanvas'
 import { ResultViewer } from './ResultViewer'
 import { parseResult, resultFormat } from './results'
@@ -11,6 +12,7 @@ interface DocumentProps {
   path: string
   listing: FileListing
   line?: number
+  onEvidence?: ReportEvidence
 }
 
 export function figureResolver({ experimentId, listing, path }: DocumentProps) {
@@ -82,13 +84,14 @@ function TextDocument(props: DocumentProps) {
   }, [experimentId, listing, path, format])
 
   const markdown = isMarkdownPath(path)
+  const sourceRef = useEvidenceSource(props.onEvidence, experimentId, listing.commit, path, source, markdown && !raw)
   const result = useMemo(() => format && source ? parseResult(source, format) : undefined, [format, source])
   const resolveImage = useMemo(() => figureResolver({ experimentId, listing, path }), [experimentId, listing, path])
   const content = useMemo(() => {
     if (source === undefined) return null
     if (markdown && !raw) {
-      const html = renderMarkdown(source, resolveImage)
-      return <article className="markdown-preview reader-prose" dangerouslySetInnerHTML={{ __html: html }} />
+      const html = renderMarkdown(source, resolveImage, true)
+      return <article ref={sourceRef} className="markdown-preview reader-prose" dangerouslySetInnerHTML={{ __html: html }} />
     }
     if (result && result.kind !== 'error' && !raw) return null
     // Count lines without allocating an array of every line in a large file.
@@ -104,12 +107,12 @@ function TextDocument(props: DocumentProps) {
       const end = source.indexOf('\n', start)
       const row = source.slice(start, end < 0 ? source.length : end)
       return <pre className="reader-code"><span aria-hidden="true">{lines}</span>
-        <code>{highlight(source.slice(0, start), path)}<mark ref={target}>{row}</mark>{highlight(
+        <code ref={sourceRef}>{highlight(source.slice(0, start), path)}<mark ref={target}>{row}</mark>{highlight(
           source.slice(start + row.length), path)}</code></pre>
     }
     return <pre className="reader-code"><span aria-hidden="true">{lines}</span>
-      <code>{highlight(source, path)}</code></pre>
-  }, [source, raw, markdown, resolveImage, path, line, result])
+      <code ref={sourceRef}>{highlight(source, path)}</code></pre>
+  }, [source, raw, markdown, resolveImage, path, line, result, sourceRef])
 
   if (error) return <p className="reader-message error" role="alert">{error}</p>
   if (source === undefined) return <p className="reader-message" role="status">Loading file…</p>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { api } from './api'
+import { api, ApiClientError } from './api'
+import type { Excerpt } from './evidence'
 import type { ExplorerState } from './state'
 import type { Graph } from './types'
 
@@ -15,13 +16,15 @@ export function snapshot({ graph, selection }: ExplorerState) {
   }))
 }
 
-export function useLive(state: ExplorerState, refresh: () => void, busy: boolean) {
+export function useLive(state: ExplorerState, refresh: () => void, busy: boolean, excerpt?: Excerpt) {
   const [live, setLive] = useState(true)
   const [offline, setOffline] = useState(false)
   const [syncError, setSyncError] = useState(false)
+  const [excerptError, setExcerptError] = useState('')
   const { graph, stale } = state
-  const payload = graph ? JSON.stringify(snapshot(state)) : null
+  const payload = graph ? JSON.stringify({ experiments: snapshot(state), excerpt }) : null
   useEffect(() => {
+    setExcerptError('')
     if (!payload) return
     let active = true
     let sequence = 0
@@ -30,7 +33,15 @@ export function useLive(state: ExplorerState, refresh: () => void, busy: boolean
       if (!active || document.hidden || !document.hasFocus()) return
       window.clearTimeout(retry)
       const current = ++sequence
-      void api.share(JSON.parse(payload!)).then(() => {
+      const { experiments, excerpt } = JSON.parse(payload!)
+      const publish = excerpt ? api.share(experiments, excerpt) : api.share(experiments)
+      void publish.catch(error => {
+        if (!active || sequence !== current) return
+        if (!excerpt || !(error instanceof ApiClientError) || error.status >= 500) throw error
+        // Replace an older quotation even when the new excerpt is refused.
+        setExcerptError('Text not shared. ' + error.message)
+        if (!document.hidden && document.hasFocus()) return api.share(experiments)
+      }).then(() => {
         if (active && sequence === current) setSyncError(false)
       }).catch(() => {
         if (!active || sequence !== current) return
@@ -76,5 +87,5 @@ export function useLive(state: ExplorerState, refresh: () => void, busy: boolean
       document.removeEventListener('visibilitychange', check)
     }
   }, [graph, stale, live, busy, refresh])
-  return { live, setLive, offline, syncError }
+  return { live, setLive, offline, syncError, excerptError }
 }

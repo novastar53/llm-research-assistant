@@ -102,7 +102,13 @@ export function ContextBar({ graph, selection, active, dispatch }: Props) {
               )
             })}
           </div>
-          <button onClick={copy} disabled={status === 'Preparing…'}>Copy research context ({selection.size})</button>
+          <details className="context-more">
+            <summary aria-label="More context options" title="More context options">•••</summary>
+            <button disabled={status === 'Preparing…'} onClick={event => {
+              event.currentTarget.closest('details')!.open = false
+              void copy()
+            }}>Copy research context ({selection.size})</button>
+          </details>
           <button onClick={() => dispatch({ type: 'clear' })}>Clear</button>
           <span role="status">{status}</span>
           {manual && <textarea aria-label="Research context Markdown" readOnly value={manual}

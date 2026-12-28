@@ -9,6 +9,7 @@ import { defaults, Progress } from './Filters'
 import { ExplorerSearch, loadTarget } from './FileSearch'
 import { FilePanel } from './FilePanel'
 import { GraphPane } from './GraphPane'
+import { EvidenceBar, type Evidence } from './evidence'
 import { ContextBar } from './ContextBar'
 import { Reader, type ReaderSession } from './Reader'
 import { RunDashboard, runIndicators } from './RunDashboard'
@@ -167,8 +168,15 @@ export default function App() {
     return () => controller.abort()
   }, [loadGraph])
 
-  const { live, setLive, offline, syncError } = useLive(state, onRefresh, refreshing || reader !== null)
   const selected = state.graph?.nodes.find((node) => node.manifest.id === state.selectedId)
+  const pin = state.revision.kind === 'pinned' ? state.revision.commit : selected?.commit
+  const [evidence, setEvidence] = useState<Evidence | null>(null)
+  const excerpt = evidence?.excerpt
+  const current = excerpt && (excerpt.id !== state.selectedId || excerpt.commit !== pin) ? null : evidence
+  const { live, setLive, offline, syncError, excerptError } = useLive(
+    state, onRefresh, refreshing || reader !== null, current?.excerpt)
+  const contextBar = <EvidenceBar evidence={current} clear={() => setEvidence(null)}
+    error={syncError ? 'Agent context out of sync. Retrying…' : excerptError} />
   const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
   const [filters, setFilters] = useState(saved.filters)
   const latestState = useRef(state)
@@ -201,6 +209,7 @@ export default function App() {
       actions.push({ type: 'traverse', ids: new Set(ids), focus: ids[0] })
     } else if (command.action === 'clear') actions.push({ type: 'clear' })
     flushSync(() => {
+      setEvidence(null)
       setLibrary(false)
       setHealth(false)
       setTimeline(false)
@@ -223,11 +232,10 @@ export default function App() {
         (command.action === 'highlight' && command.fit) })
     })
     // The user may have focus in a terminal. Publish explicit selection changes there too.
-    if ('id' in command || command.action === 'highlight' || command.action === 'clear') {
+    if (current?.excerpt || 'id' in command || command.action === 'highlight' || command.action === 'clear') {
       await api.share(snapshot(latestState.current))
     }
   })
-  const pin = state.revision.kind === 'pinned' ? state.revision.commit : selected?.commit
   const link = selected && pin ? experimentLink(selected.manifest.id, pin) : ''
   useEffect(() => {
     if (!state.graph || !route.alias) return
@@ -430,6 +438,7 @@ export default function App() {
                   onClose={() => dispatch({ type: 'deselect' })}
                 />
                 <FilePanel
+                  onEvidence={reader ? undefined : setEvidence}
                   key={`files:${selected.manifest.id}:${pin}`}
                   experimentId={selected.manifest.id}
                   revision={{ kind: 'pinned', commit: pin! }}
@@ -507,7 +516,9 @@ export default function App() {
           dispatch({ type: 'select_pinned', id, commit })
           setShowRuns(false)
         }} />}
+      {!reader && contextBar}
       {reader && <Reader key={reader.requestId}
+        onEvidence={setEvidence} contextBar={contextBar}
         stopFollowing={agent.enabled ? () => agent.follow(false) : undefined}
         session={reader} onClose={() => setReader(null)} />}
     </div>
