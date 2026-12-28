@@ -12,10 +12,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: macos-explorer-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   desktop:
     name: macOS app and WebKit smoke test
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +37,11 @@ jobs:
           uv run --no-sync pytest -q tests/test_desktop.py
           npm ci --prefix frontend
           npm run build --prefix frontend
+      - name: Compile the Apple Silicon app as well as the native Intel build
+        run: |
+          xcrun swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx13.0 \
+            macos/main.swift macos/Explorer.swift macos/Server.swift -o "$RUNNER_TEMP/explorer-arm64"
+          lipo "$RUNNER_TEMP/explorer-arm64" -verify_arch arm64
       - name: Build the native window and verify the installed bundle
         run: |
           bash macos/install.sh --monitor-runs --output-dir "$RUNNER_TEMP/Apps"
