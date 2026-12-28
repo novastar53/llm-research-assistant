@@ -7,6 +7,7 @@ import { api, isAbortError, toApiError } from './api'
 import { defaults, Progress } from './Filters'
 import { ExplorerSearch, loadTarget } from './FileSearch'
 import { FilePanel } from './FilePanel'
+import { RepositoryPicker, useCanvas } from './SharedCanvas'
 import { GraphPane } from './GraphPane'
 import { ActiveExcerpt } from './resultEvidence'
 import { EvidenceBar, type Evidence } from './evidence'
@@ -30,7 +31,6 @@ const loadReader = () => import('./Reader').then(m => m.Reader)
 const LazyReader = deferred('reader', loadReader)
 const RunDashboard = deferred('runs', () => import('./RunDashboard').then(m => m.RunDashboard))
 const HealthDashboard = deferred('health dashboard', () => import('./HealthDashboard').then(m => m.HealthDashboard))
-const SharedCanvas = deferred('shared canvas', () => import('./SharedCanvas').then(m => m.SharedCanvas))
 const Timeline = deferred('timeline', () => import('./Timeline').then(m => m.Timeline))
 const Literature = deferred('literature', () => import('./Literature').then(m => m.Literature))
 
@@ -50,7 +50,6 @@ export default function App() {
   }, [])
   const [health, setHealth] = useState(false)
   const [timeline, setTimeline] = useState(false)
-  const [canvas, setCanvas] = useState(false)
   const [library, setLibrary] = useState(false)
   const [mode, setMode] = useState<GraphMode>('experiments')
   const [focus, setFocus] = useState<string>()
@@ -70,6 +69,7 @@ export default function App() {
     ? runIndicators(monitor.data.runs, monitor.checked, !!monitor.error) : undefined,
   [monitoring, monitor.data, monitor.checked, monitor.error])
   const [repositories, setRepositories] = useState<string[]>([])
+  const canvas = useCanvas(repositories, route.alias, state.graph)
   const [linked, setLinked] = useState<{ head: string; commit: string; manifest: ExperimentManifest }>()
   const [linkError, setLinkError] = useState('')
   const [copyError, setCopyError] = useState('')
@@ -269,7 +269,6 @@ export default function App() {
     } else if (command.action === 'clear') actions.push({ type: 'clear' })
     flushSync(() => {
       setEvidence(null)
-      setCanvas(false)
       setLibrary(false)
       setHealth(false)
       setTimeline(false)
@@ -326,26 +325,20 @@ export default function App() {
   return (
     <ActiveExcerpt.Provider value={current?.excerpt}><div className="app">
       <header className="app__header">
-        <h1>
-          Research Explorer
-          {repositories.length ? (
-            <select aria-label="Research repository" className="repository-picker" value={route.alias}
-              onChange={event => window.location.assign('/repos/' + event.target.value)}>
-              {repositories.map(name => <option key={name} value={name}>{name}</option>)}
-            </select>
-          ) : state.graph?.repository && (
-            <span className="repository-name" title={state.graph.repository}>
-              {state.graph.repository}
-            </span>
-          )}
-        </h1>
+        <div className="explorer-heading">
+          <h1>Research Explorer</h1>
+          {repositories.length > 1 ? <RepositoryPicker canvas={canvas} /> :
+            (route.alias || state.graph?.repository) && <span className="repository-name">
+              {route.alias || state.graph?.repository}
+            </span>}
+        </div>
         <div className="app__header-actions">
           <ExplorerSearch key={navigation?.request} reading={reader !== null}
             query={search} change={value => { setPaper(null); setSearch(value) }} results={results}
             onGraph={() => setReader(null)}
             onExperiment={id => { setReader(null); dispatch({ type: 'select', id }) }}
             onRead={read} />
-          <label title="Check local experiment branches every five seconds">
+          <label title="Check local branches in the active repository for changes">
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
           </label>
@@ -354,7 +347,6 @@ export default function App() {
               onChange={event => agent.follow(event.target.checked)} />
             Follow agent{agent.enabled && !agent.connected ? ' (connecting…)' : ''}
           </label>}
-          {repositories.length > 1 && <button onClick={() => setCanvas(true)} aria-haspopup="dialog">Shared canvas</button>}
           {state.graph && <button onClick={() => setTimeline(true)} aria-haspopup="dialog">Timeline</button>}
           {state.graph && <button onClick={() => setHealth(true)} aria-haspopup="dialog">Health</button>}
           {state.graph && <button onClick={() => {
@@ -411,7 +403,7 @@ export default function App() {
         </div>
       )}
 
-      {state.graph && state.graph.nodes.length === 0 && !state.error && (
+      {state.graph && state.graph.nodes.length === 0 && canvas.visible.length < 2 && !state.error && (
         <div className="app__empty">
           <h2>No experiments yet</h2>
           <p>
@@ -423,9 +415,10 @@ export default function App() {
         </div>
       )}
 
-      {state.graph && state.graph.nodes.length > 0 && (
+      {state.graph && (state.graph.nodes.length > 0 || canvas.visible.length > 1) && (
         <main className="app__main">
           <GraphPane
+            canvas={canvas}
             navigation={navigation}
             papers={{
               mode, scan, focus, open: openPaper,
@@ -474,7 +467,7 @@ export default function App() {
                 {copyError === link && <input readOnly aria-label="Experiment link"
                   value={new URL(link, window.location.origin).href} onFocus={e => e.target.select()} />}
                 <Inspector
-                  pauseRuns={showRuns || canvas}
+                  pauseRuns={showRuns}
                   key={`inspector:${selected.manifest.id}:${selected.commit}`}
                   graph={state.graph}
                   node={selected}
@@ -501,7 +494,6 @@ export default function App() {
           )}
         </main>
       )}
-      {canvas && <SharedCanvas aliases={repositories} current={route.alias} theme={theme} onClose={() => setCanvas(false)} />}
       {timeline && state.graph && <Timeline
         repository={route.alias || state.graph.repository || 'Repository'}
         graph={state.graph} selection={included}

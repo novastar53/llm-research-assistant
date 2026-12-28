@@ -452,17 +452,35 @@ A loopback address opens on the recipient's own computer.
 
 ### Shared canvas and permanent references
 
-With two or more repositories configured, choose **Shared canvas** in the
-Explorer header, check the aliases and click **Show graphs**. Each region
-shows one local graph. Solid arrows run from parent to child. Dashed arrows
-run from a citing experiment to a referenced experiment. Choose a card to
-filter references, **Fit pair** to locate both endpoints, or a revision link
-to open that exact commit in a new tab. Cards show the captured branch tips.
-A historical citation opens its older revision even after the target advances.
+A fresh Explorer tab starts with the active repository alone. Click its name
+beside **Research Explorer** to open the repository dropdown. Check another
+repository to add its graph, then check more to keep adding them in order.
+Uncheck any additional repository to remove its graph. The dropdown stays
+open while you choose. Click outside it or press **Esc** to close it.
+Your selection survives reloads in the same tab when session storage is
+available. A single visible repository needs no shared canvas request.
 
-**Refresh snapshot** rereads the selected repositories. The canvas does not
-poll, change the active repository, share a new evidence selection or write
-to Git. The same snapshot is available as JSON to coding agents.
+The active repository is always checked. Use **Activate** beside another
+repository to switch focus. Switching to a checked repository keeps the
+current group. Activating an unchecked repository starts a new group with
+that repository alone.
+
+Search, selection, traversal, collapse controls, dashboards, literature and
+agent commands apply to the active repository in the header. Click a card in
+another region to switch to that repository and inspect the exact displayed
+commit. This opens its normal Explorer page in the same tab. **Fit** focuses
+a region without changing the active repository.
+
+Solid arrows run from parent to child. Dashed arrows point from a citing
+experiment to the referenced experiment. Open **External references** above
+the graph to see links and unresolved references. Select a card to filter
+the list. Use **Fit pair** to see both endpoints or open a revision link in
+a new tab to inspect historical evidence.
+
+**Live updates** checks the active repository. Other visible graphs refresh
+when the active graph reloads, when visibility changes or when you click
+**Refresh**. Hidden repositories are excluded from the canvas request.
+The same snapshot is available as JSON to coding agents.
 
 ```bash
 scientist canvas interpretability compression
