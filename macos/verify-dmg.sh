@@ -22,6 +22,9 @@ hdiutil detach "$mount"
 mounted=false
 
 codesign --verify --strict --deep "$app"
+for key in CFBundleShortVersionString CFBundleVersion CFBundleIdentifier; do
+  test "$(plutil -extract "$key" raw "$app/Contents/Info.plist")" = "$(plutil -extract "$key" raw macos/Info.plist)"
+done
 if plutil -extract ScientistCheckout raw "$app/Contents/Info.plist" &>/dev/null; then
   echo "Unexpected developer checkout in the standalone bundle" >&2
   exit 1
@@ -60,7 +63,7 @@ env -i HOME="$home" PATH="$home/.local/bin:$runtime/bin" \
   "$runtime/bin/python3.12" -IB macos/verify-agent.py "$resources" "$fixture"
 codesign --verify --strict --deep "$app"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
-  macos/Smoke.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift \
+  macos/Smoke.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift macos/Updates.swift \
   -o "$app/Contents/MacOS/ResearchExplorer"
 codesign --force --sign - "$app"
 SCIENTIST_REX="$work/no-rex" "$app/Contents/MacOS/ResearchExplorer" \

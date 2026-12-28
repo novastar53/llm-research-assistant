@@ -22,7 +22,8 @@ struct Smoke {
         let server = ExplorerServer(runtime: runtime,
                                     config: URL(fileURLWithPath: CommandLine.arguments[1]),
                                     monitor: bundle.object(forInfoDictionaryKey: "ScientistMonitorRuns") as! Bool, defaults: defaults)
-        let delegate = AppDelegate(server: server)
+        verifyUpdates(defaults)
+        let delegate = AppDelegate(server: server, defaults: defaults)
         app.delegate = delegate
         app.setActivationPolicy(.regular)
 
@@ -43,6 +44,10 @@ struct Smoke {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             if case .failed(let reason) = delegate.server.phase { fatalError(reason) }
             guard delegate.server.phase == .ready else { return check(delegate) }
+            let menu = NSApp.mainMenu?.items.first?.submenu
+            precondition(menu?.item(withTitle: "About Research Explorer") != nil)
+            precondition(menu?.item(withTitle: "Check for Updates…") != nil)
+            precondition(menu?.item(withTitle: "Check for Updates at Launch")?.state == .off)
             guard let activity = delegate.activity, let snapshot = activity.snapshot else {
                 return check(delegate)
             }
@@ -148,5 +153,54 @@ struct Smoke {
                 NSApp.terminate(nil)
             }
         }
+    }
+}
+
+extension Smoke {
+    static func verifyUpdates(_ defaults: UserDefaults) {
+        let version = ReleaseVersion("10.0.2")!
+        precondition(version > ReleaseVersion("9.99.99")!)
+        precondition(ReleaseVersion("1.10.0")! > ReleaseVersion("1.9.99")!)
+        precondition(ReleaseVersion("1.0.11")! > ReleaseVersion("1.0.2")!)
+        for invalid in ["01.2.3", "1.0", "1.2.3-rc", "-1.2.3", "1.2.3/other", "1..3", "1.2.9999999999"] {
+            precondition(ReleaseVersion(invalid) == nil)
+        }
+        let name = "Research-Explorer-\(ExplorerRelease.architecture).dmg"
+        let asset: [String: Any] = ["name": name, "state": "uploaded", "size": 32,
+                                    "browser_download_url": "https://example.org/unsafe"]
+        let valid: [String: Any] = ["tag_name": "v10.0.2", "body": "Release notes", "draft": false,
+                                    "prerelease": false, "assets": [asset]]
+        func decode(_ changes: [String: Any]) -> ExplorerRelease? {
+            let object = valid.merging(changes) { _, new in new }
+            return try? ExplorerRelease.decode(JSONSerialization.data(withJSONObject: object))
+        }
+        let release = decode([:])!
+        precondition(release.version == version && release.notes == "Release notes")
+        precondition(release.download.absoluteString == "\(ExplorerRelease.releases)/download/v10.0.2/\(name)")
+        precondition(release.page.absoluteString == "\(ExplorerRelease.releases)/tag/v10.0.2")
+        precondition(decode(["draft": true]) == nil && decode(["prerelease": true]) == nil)
+        precondition(decode(["tag_name": "10.0.2"]) == nil && decode(["tag_name": "v10.0.2-rc"]) == nil)
+        for change: [String: Any] in [["name": "wrong.dmg"], ["state": "open"], ["size": 0]] {
+            precondition(decode(["assets": [asset.merging(change) { _, new in new }]]) == nil)
+        }
+
+        let updates = AppUpdates(defaults: defaults)
+        let item = NSMenuItem()
+        let now = Date()
+        precondition(!updates.scheduleLaunchCheck(now: now))
+        updates.toggle(item)
+        precondition(updates.scheduleLaunchCheck(now: now))
+        let reopened = AppUpdates(defaults: defaults)
+        precondition(!reopened.scheduleLaunchCheck(now: now.addingTimeInterval(86399)))
+        precondition(reopened.scheduleLaunchCheck(now: now.addingTimeInterval(86400)))
+        let installed = ReleaseVersion(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as! String)!
+        let newer = ReleaseVersion("\(installed.major + 1).0.0")!
+        precondition(!updates.recordAnnouncement(installed, manual: false))
+        precondition(updates.recordAnnouncement(newer, manual: false))
+        precondition(!reopened.recordAnnouncement(newer, manual: false))
+        precondition(reopened.recordAnnouncement(newer, manual: true))
+        updates.toggle(item)
+        precondition(!updates.scheduleLaunchCheck(now: now.addingTimeInterval(172800)))
+        print("Verified stable release selection, architecture, download links and update preferences")
     }
 }

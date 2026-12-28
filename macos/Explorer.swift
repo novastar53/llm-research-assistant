@@ -98,8 +98,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var preferencesWindow: NSWindow?
     private(set) var window: NSWindow!
 
-    init(server: ExplorerServer) {
+    private let updates: AppUpdates
+
+    init(server: ExplorerServer, defaults: UserDefaults = .standard) {
         self.server = server
+        updates = AppUpdates(defaults: defaults)
         super.init()
     }
 
@@ -132,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.setFrameAutosaveName("ResearchExplorerWindow")
         showWindow()
         server.start()
+        updates.checkAtLaunch()
     }
 
     private func installContent() {
@@ -222,6 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return menu
         }
         let app = submenu("Research Explorer")
+        updates.install(in: app)
         app.addItem(withTitle: "Preferences…", action: #selector(openPreferences), keyEquivalent: ",").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Research Explorer", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
