@@ -49,7 +49,7 @@ final class Preferences: ObservableObject {
         guard !busy else { return }
         busy = true
         error = nil
-        let process = server.pythonProcess(["-I", "-m", "scientist.desktop_preferences", server.config.path])
+        let process = server.pythonProcess(["scientist.desktop_preferences", server.config.path])
         let task = Task.detached(priority: .userInitiated) { () throws -> SettingsResponse in
             let data = try JSONEncoder().encode(request)
             let input = Pipe()

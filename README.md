@@ -47,6 +47,50 @@ cd frontend && npm install && npm run build && cd ..   # browser UI (optional)
 
 ## Research Explorer for macOS
 
+### Install the standalone app
+
+1. Open a successful [macOS Explorer workflow run](https://github.com/novastar53/llm-research-assistant/actions/workflows/macos.yml).
+   Download **Research-Explorer-arm64** for Apple Silicon or
+   **Research-Explorer-x86_64** for Intel under **Artifacts**. These test
+   builds are retained for 14 days. Use **Run workflow** on `main` to rebuild.
+2. Unzip the artifact, open its **.dmg**, and drag **Research Explorer**
+   into **Applications**. Eject the disk image and open the app from Finder.
+   Only open builds from a trusted commit. The app is ad-hoc signed and
+   has no Apple notarization. macOS may block first launch.
+3. Choose your local repository or use the existing repository list.
+   The app includes Python, Scientist, Git for local reads and the compiled
+   web interface. It requires macOS 13 or later. You can move the app or
+   remove the build checkout afterward.
+
+Run monitoring is optional and requires a separately installed `rex` on
+your controller. Use **Preferences…** to enable it. The app leaves your
+terminal's `scientist` command untouched. Keep the CLI installed separately
+if you use agent navigation or run experiments.
+
+To update, quit the app and replace it with a newer build. Preferences and
+research repositories live outside the app. To uninstall, move the app to
+the Trash.
+
+### Build a disk image
+
+On a Mac with Xcode command line tools, Node.js 20, npm and uv, run the
+following from a clean checkout. Building downloads the pinned standalone
+CPython archive, Git source and locked Python and frontend dependencies.
+The output targets the build Mac's architecture.
+
+```bash
+npm ci --prefix frontend
+bash macos/package.sh
+```
+
+Find the disk image and SHA-256 checksum in `dist/`. The script also accepts
+an empty output directory as its argument. It leaves existing images alone.
+The disk image includes the Git source and build instructions in **Sources**.
+The app includes licenses in **Contents/Resources/Licenses** and Python
+packages retain their distribution metadata.
+
+### Install a development build
+
 After the install steps above, build the Mac app once from this checkout.
 Use macOS 13 or later with the Xcode command line tools. The app needs the
 existing `.venv` and built `frontend/dist`.
@@ -59,6 +103,8 @@ Omit `--monitor-runs` to start with read-only rex monitoring disabled. The insta
 creates `~/Applications/Research Explorer.app` for the current Mac. Open it
 from Finder or Spotlight and choose **Options → Keep in Dock** on its Dock
 icon. No terminal or browser is needed for subsequent launches.
+
+### Using the app
 
 - The native window loads the same Explorer in WebKit. It uses your
   [repository list](#switch-repositories-and-share-experiment-links) at
@@ -77,18 +123,18 @@ icon. No terminal or browser is needed for subsequent launches.
   settings and session, so enable **Follow agent** there when needed.
 - Finder launches use Git and rex from the checkout's virtual environment,
   `~/.local/bin`, Homebrew or standard system locations. The app does
-  not source shell startup files. It reads the existing backend and
+  not source shell startup files. Standalone builds use their own Git first.
+  The development build reads the existing backend and
   frontend from the checkout at launch. After a frontend update, rebuild
   with `npm run build --prefix frontend` and relaunch.
-- This is a locally built, ad-hoc signed app tied to the checkout. Quit
+- The development build is tied to the checkout. Quit
   and rerun the installer after moving the checkout or updating the native code. The installer accepts
   `--output-dir DIRECTORY` for another destination. To uninstall, quit and
   move the app to the Trash. Repositories and run records are unaffected.
 
 ### Manage repositories in the Mac app
 
-Open **Research Explorer → Preferences…** (**⌘,**). If you installed the
-original Mac app, quit it and rerun the installer above once to get this menu.
+Open **Research Explorer → Preferences…** (**⌘,**).
 
 - Choose **Add…** or **File → Add Repository…** (**⌘O**) to select one or
   more local Git folders. Each must contain at least one commit.

@@ -8,12 +8,18 @@ struct Smoke {
     static func main() {
         let app = NSApplication.shared
         let bundle = Bundle.main
-        let checkout = bundle.object(forInfoDictionaryKey: "ScientistCheckout") as! String
+        let runtime = ExplorerRuntime(bundle: bundle)
         let defaults = UserDefaults(suiteName: "smoke-" + UUID().uuidString)!
+        precondition(runtime.bundled == CommandLine.arguments.contains("--bundled"))
+        if runtime.bundled {
+            precondition(bundle.object(forInfoDictionaryKey: "ScientistMonitorRuns") as? Bool == false)
+            precondition(runtime.installationError == nil)
+            defaults.set(true, forKey: "MonitorRuns")
+        }
         let initial = RunSettings(defaults: defaults, monitorDefault: true)
         precondition(initial.monitor && !initial.background && !initial.alerts)
         defaults.set(true, forKey: "BackgroundRuns")
-        let server = ExplorerServer(checkout: URL(fileURLWithPath: checkout),
+        let server = ExplorerServer(runtime: runtime,
                                     config: URL(fileURLWithPath: CommandLine.arguments[1]),
                                     monitor: bundle.object(forInfoDictionaryKey: "ScientistMonitorRuns") as! Bool, defaults: defaults)
         let delegate = AppDelegate(server: server)

@@ -30,17 +30,7 @@ fi
 stage=$(mktemp -d "$destination/.explorer.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 bundle="$stage/Research Explorer.app"
-contents="$bundle/Contents"
-mkdir -p "$contents/MacOS" "$contents/Resources" "$stage/AppIcon.iconset"
-cp macos/Info.plist "$contents/Info.plist"
-plutil -insert ScientistCheckout -string "$root" "$contents/Info.plist"
-plutil -insert ScientistMonitorRuns -bool "$monitor" "$contents/Info.plist"
-xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O \
-    macos/main.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift -o "$contents/MacOS/ResearchExplorer"
-xcrun swift macos/Icon.swift docs/images/robot-scientist-banner.png "$stage/AppIcon.iconset"
-iconutil -c icns "$stage/AppIcon.iconset" -o "$contents/Resources/AppIcon.icns"
-codesign --force --sign - "$bundle"
-codesign --verify --strict "$bundle"
+bash macos/build-app.sh "$stage" "$bundle" development "$monitor"
 
 if [[ -d "$app" ]]; then
   mv "$app" "$stage/previous.app"

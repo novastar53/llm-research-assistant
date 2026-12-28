@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'macos/**'
+      - 'tests/test_macos_package.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'frontend/package-lock.json'
       - 'src/scientist/desktop.py'
       - 'src/scientist/desktop_watch.py'
       - 'src/scientist/monitor.py'
@@ -70,3 +74,44 @@ jobs:
           SCIENTIST_REX="$RUNNER_TEMP/no-rex" "$app/Contents/MacOS/ResearchExplorer" "$RUNNER_TEMP/repos.toml" "$RUNNER_TEMP/second project"
           .venv/bin/scientist --repos "$RUNNER_TEMP/repos.toml" repos | .venv/bin/python -c 'import json,sys; assert list(json.load(sys.stdin)) == ["second", "lab"]'
           .venv/bin/python -c 'import socket; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1",8000)); s.listen()'
+
+  package:
+    name: Standalone DMG (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.15"
+      - name: Package standalone Research Explorer
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          npm ci --prefix frontend
+          bash macos/package.sh
+      - name: Mount, move, detach and run the bundled app
+        run: bash macos/verify-dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Research-Explorer-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
