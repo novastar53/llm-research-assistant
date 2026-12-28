@@ -135,6 +135,27 @@ def check_canvas(browser, folder: Path, dist: Path) -> None:
         methods.check()
         picker.click()
         page.locator(".canvas-card").nth(1).wait_for()
+        # Exercise the actual React Flow hit area, including the background
+        # above the cards. A drag here must pan without following the link.
+        box = page.get_by_role("link", name="Activate repository methods")
+        corner = {"x": 10, "y": 10}
+        box.hover(position=corner)
+        bounds = box.bounding_box()
+        page.mouse.down()
+        page.mouse.move(bounds["x"] + 38, bounds["y"] + 20, steps=6)
+        page.mouse.up()
+        if page.url != url + "repos/study" or box.bounding_box()["x"] <= bounds["x"] + 10:
+            raise RuntimeError("Dragging a repository box should only pan the canvas")
+        with page.expect_response(url + "api/graph?repo=methods"):
+            box.click(position=corner)
+        page.get_by_role("button", name="Repositories · methods active · 2 visible").wait_for()
+        with page.expect_response(url + "api/search?repo=methods"):
+            page.get_by_role("searchbox").fill("type:file exp-1")
+        page.get_by_role("searchbox").fill("")
+        with page.expect_response(url + "api/heads?repo=methods"):
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.get_by_role("link", name="Activate repository study").press("Enter")
+        picker.wait_for()
         page.locator(".canvas-card", has_text="methods / exp-1").click()
         page.locator(".inspector__meta", has_text=target.tips["exp-1"][:12]).first.wait_for()
         page.get_by_role("button", name="Repositories · methods active · 2 visible").wait_for()
