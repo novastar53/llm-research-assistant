@@ -15,7 +15,7 @@ permissions:
 jobs:
   desktop:
     name: macOS app and WebKit smoke test
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
