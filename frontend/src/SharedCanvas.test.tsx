@@ -9,20 +9,28 @@ import { route } from './workspace'
 import { layoutGraph } from './layout'
 import type { CanvasLink, CanvasSnapshot } from './types'
 
-vi.mock('@xyflow/react', async original => ({
-  ...await original<typeof import('@xyflow/react')>(),
-  ReactFlow: ({ nodes, edges, onNodeClick, nodeTypes }: {
-    nodes: Card[]
-    nodeTypes: { region: ComponentType<{ data: Card['data'] }> }
-    edges: { id: string }[]
-    onNodeClick: (event: unknown, node: unknown) => void
-  }) => <div className="flow">
-    {nodes.map(node => node.type === 'region'
-      ? <nodeTypes.region key={node.id} data={node.data} />
-      : <button key={node.id} onClick={event => onNodeClick(event, node)}>{node.id}</button>)}
-    {edges.map(edge => <span key={edge.id}>{edge.id}</span>)}
-  </div>,
-}))
+const flow = vi.hoisted(() => ({ fitView: vi.fn(), fitBounds: vi.fn() }))
+vi.mock('@xyflow/react', async original => {
+  const { useLayoutEffect } = await import('react')
+  return {
+    ...await original<typeof import('@xyflow/react')>(),
+    ReactFlow: ({ nodes, edges, onNodeClick, nodeTypes, onInit }: {
+      nodes: Card[]
+      nodeTypes: { region: ComponentType<{ data: Card['data'] }> }
+      edges: { id: string }[]
+      onNodeClick: (event: unknown, node: unknown) => void
+      onInit: (instance: typeof flow) => void
+    }) => {
+      useLayoutEffect(() => { onInit(flow) }, [onInit])
+      return <div className="flow">
+        {nodes.map(node => <div key={node.id} onClick={event => onNodeClick(event, node)}>
+          {node.type === 'region' ? <nodeTypes.region data={node.data} /> : <button>{node.id}</button>}
+        </div>)}
+        {edges.map(edge => <span key={edge.id}>{edge.id}</span>)}
+      </div>
+    },
+  }
+})
 
 const head = 'a'.repeat(40)
 const pin = 'b'.repeat(40)
@@ -78,6 +86,10 @@ async function settle() {
 }
 beforeEach(() => {
   vi.useFakeTimers()
+  flow.fitBounds.mockClear()
+  flow.fitView.mockClear()
+  vi.stubGlobal('requestAnimationFrame', (fn: () => void) => window.setTimeout(fn, 0))
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id))
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   route.alias = 'lab'
   localStorage.clear()
@@ -92,6 +104,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  history.replaceState(null, '', '/')
   route.alias = ''
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -105,7 +118,7 @@ async function toggle(index = 1) {
   await act(async () => choices()[index].click())
   await settle()
 }
-const cards = () => [...host.querySelectorAll('.flow button')].map(btn => btn.textContent)
+const cards = () => [...host.querySelectorAll('.flow button:not(.canvas-region)')].map(btn => btn.textContent)
 
 it('renders both graphs on one main canvas and opens verified revision links', async () => {
   await mount()
@@ -142,20 +155,22 @@ it('renders both graphs on one main canvas and opens verified revision links', a
   expect(cards()).toContain('methods:trial')
 })
 
-it('links the entire inactive box to the picker destination and retains the visible group', async () => {
+it('centers the clicked repository once after activation and retains the visible group', async () => {
   await mount()
   await toggle()
   const box = host.querySelector<HTMLAnchorElement>('a.canvas-region')!
   expect(box.getAttribute('aria-label')).toBe('Activate repository methods')
   expect(box.draggable).toBe(false)
   expect(box.pathname).toBe('/repos/methods')
-  expect(box.href).toBe(menu().querySelector('a')!.href)
+  expect(box.hash).toBe('#fit-repository')
+  expect(menu().querySelector('a')!.hash).toBe('')
   expect(box.querySelector('strong')?.textContent).toBe('methods')
-  expect(host.querySelector('div.canvas-region strong')?.textContent).toBe('lab')
-  expect(host.querySelector('div.canvas-region span')?.textContent).toBe('Active')
+  expect(host.querySelector('button.canvas-region strong')?.textContent).toBe('lab')
+  expect(host.querySelector('button.canvas-region span')?.textContent).toBe('Active')
 
   // A same-tab repository link starts a new app instance with the target alias.
   await act(async () => root.unmount())
+  history.replaceState(null, '', box.href)
   route.alias = 'methods'
   vi.mocked(api.canvas).mockResolvedValue({ repositories: [...snapshot.repositories].reverse(), links: [] })
   root = createRoot(host)
@@ -163,8 +178,35 @@ it('links the entire inactive box to the picker destination and retains the visi
   expect(api.canvas).toHaveBeenLastCalledWith(['methods', 'lab'], expect.any(AbortSignal))
   expect(choices()[0].checked).toBe(true)
   expect(choices()[1].disabled).toBe(true)
-  expect(host.querySelector('div.canvas-region strong')?.textContent).toBe('methods')
-  expect(host.querySelector('a.canvas-region')?.getAttribute('href')).toBe('/repos/lab')
+  expect(host.querySelector('button.canvas-region strong')?.textContent).toBe('methods')
+  expect(host.querySelector('a.canvas-region')?.getAttribute('href')).toBe('/repos/lab#fit-repository')
+  await settle()
+  expect(location.hash).toBe('')
+  expect(flow.fitBounds).toHaveBeenCalledTimes(1)
+  expect(flow.fitBounds).toHaveBeenCalledWith(
+    { x: -40, y: -64, width: 528, height: 248 }, expect.objectContaining({ padding: 0.1 }))
+  vi.mocked(api.graph).mockResolvedValue({ ...graph })
+  const refresh = [...host.querySelectorAll('button')].find(btn => btn.textContent === 'Refresh')!
+  await act(async () => refresh.click())
+  await settle()
+  await settle()
+  expect(flow.fitBounds).toHaveBeenCalledTimes(1)
+})
+
+it('recenters the active box without reloading it or changing the checked repositories', async () => {
+  await mount()
+  await toggle()
+  await settle()
+  expect(flow.fitBounds).not.toHaveBeenCalled()
+  const calls = vi.mocked(api.graph).mock.calls.length
+  for (const count of [1, 2]) {
+    await act(async () => host.querySelector<HTMLButtonElement>('button.canvas-region')!.click())
+    await settle()
+    expect(flow.fitBounds).toHaveBeenCalledTimes(count)
+  }
+  expect(api.graph).toHaveBeenCalledTimes(calls)
+  expect(api.canvas).toHaveBeenCalledTimes(1)
+  expect(choices()[1].checked).toBe(true)
 })
 
 it('preserves active graph when loading fails and retries with Refresh', async () => {

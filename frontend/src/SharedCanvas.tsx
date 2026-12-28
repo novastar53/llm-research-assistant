@@ -8,16 +8,20 @@ import type { CanvasLink, CanvasSnapshot, Graph } from './types'
 import './sharedCanvas.css'
 
 const repositoryLink = (alias: string) => '/repos/' + encodeURIComponent(alias)
+export const fitRepositoryHash = '#fit-repository'
 
 function Region({ data }: NodeProps<Card>) {
   const { alias, color } = data
   const active = alias === route.alias
   const label = <><strong>{alias}</strong><span>{active ? 'Active' : 'Activate'}</span></>
   // Use the same route as the picker so search, polling and agent actions switch together.
-  if (active) return <div className="canvas-region" style={{ borderColor: color }}>{label}</div>
+  if (active) return <button type="button" className="canvas-region" style={{ borderColor: color }}
+    aria-label={'Center repository ' + alias} title={'Zoom to and center ' + alias}>
+    {label}
+  </button>
   return <a className="canvas-region" style={{ borderColor: color }} draggable={false}
-    href={repositoryLink(alias)} aria-label={'Activate repository ' + alias}
-    title={'Use ' + alias + ' for search, live updates and agent commands'}>
+    href={repositoryLink(alias) + fitRepositoryHash} aria-label={'Activate repository ' + alias}
+    title={'Center ' + alias + ' and use it for search, live updates and agent commands'}>
     {label}
   </a>
 }

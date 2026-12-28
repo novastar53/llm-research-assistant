@@ -86,13 +86,15 @@
   background: color-mix(in srgb, var(--panel) 35%, transparent);
 }
 .canvas-region span { color: var(--accent); font-size: 14px; font-weight: 600; }
-.graph-canvas a.canvas-region {
+.graph-canvas .canvas-region {
+  width: 100%;
   pointer-events: auto;
   color: var(--text);
   text-decoration: none;
   cursor: pointer;
 }
-.graph-canvas a.canvas-region:is(:hover, :focus-visible) {
+.graph-canvas button.canvas-region { cursor: zoom-in; }
+.graph-canvas .canvas-region:is(:hover, :focus-visible) {
   background: var(--accent-soft);
   outline: 2px solid var(--accent);
   outline-offset: 2px;
