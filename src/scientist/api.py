@@ -24,6 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import monitor
 from .audit import DEFAULT_INACTIVE_DAYS, audit, tip_cache
+from .canvas import CanvasQuery, canvas, github_url
 from .errors import InvalidArgumentError, ScientistError, UnsupportedContentError
 from .evidence import IMAGE_MEDIA_TYPES, Selection
 from .graph_cache import GraphCache
@@ -55,22 +56,6 @@ class ExplorerGraph(ExperimentGraph):
     repository: str
     github_url: str | None = None
     commit_dates: dict[str, str]
-
-
-def _github_url(repo: ResearchRepository) -> str | None:
-    """Expose only canonical GitHub paths, never raw remote URLs or credentials."""
-    try:
-        remote = repo.remote_url("origin")
-    except InvalidArgumentError:
-        return None
-    match = re.fullmatch(
-        r"(?:https://github[.]com/|git@github[.]com:|ssh://git@github[.]com/)"
-        r"([a-zA-Z0-9-]+)/([a-zA-Z0-9_.-]+?)(?:[.]git)?/?",
-        remote,
-    )
-    if not match or match[2] in {".", ".."}:
-        return None
-    return f"https://github.com/{match[1]}/{match[2]}"
 
 
 def _default_static_dir() -> Path:
@@ -148,6 +133,7 @@ def create_app(
     searching = threading.Lock()
     scanning = threading.Lock()
     auditing = threading.Lock()
+    composing = threading.Lock()
     history_lock = threading.Lock()
 
     # One active selection per single-user server. Assign the request order
@@ -162,6 +148,7 @@ def create_app(
         monitoring = bool(re.fullmatch(r"/api/(?:experiments/[^/]+/)?runs/?", request.url.path))
         local_scan = request.url.path.rstrip("/") in {
             "/api/search",
+            "/api/canvas",
             "/api/literature",
             "/api/audit",
             "/api/timeline",
@@ -251,6 +238,16 @@ def create_app(
     @app.get("/api/repositories")
     def list_repositories() -> list[str]:
         return list(repositories) if configured else []
+
+    @app.post("/api/canvas")
+    def shared_canvas(body: CanvasQuery) -> JSONResponse:
+        if not composing.acquire(blocking=False):
+            return JSONResponse(_error_body("busy", "Canvas busy. Retry soon."), 429)
+        try:
+            expire_idle()
+            return JSONResponse(canvas(repositories, body.aliases))
+        finally:
+            composing.release()
 
     @app.get("/api/heads")
     def heads(request: Request) -> dict[str, str]:
@@ -389,7 +386,7 @@ def create_app(
         return ExplorerGraph(
             monitor_runs=monitor_runs,
             repository=repo.path.resolve().name,
-            github_url=_github_url(repo),
+            github_url=github_url(repo),
             commit_dates=repo.commit_dates(graph),
             nodes=graph.nodes,
             edges=graph.edges,

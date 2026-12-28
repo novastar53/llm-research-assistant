@@ -24,6 +24,7 @@ export interface ExperimentManifest {
   parents: ParentRef[]
   status?: ExperimentStatus | null
   tags?: string[]
+  external_references?: ExternalReference[]
 }
 
 export interface Experiment {
@@ -221,4 +222,24 @@ export interface HealthReport {
   incomplete: boolean
   revisions: Record<string, string>
   findings: AuditFinding[]
+}
+
+export interface ExternalReference {
+  repository: string
+  experiment: string
+  commit: string
+  relationship: 'extends' | 'reproduces' | 'applies_method' | 'uses_data' | 'contradicts' | 'motivated_by'
+}
+
+export interface CanvasLink extends ExternalReference {
+  from_alias: string
+  from_id: string
+  from_commit: string
+  target_alias: string | null
+  status: 'verified' | 'unmatched' | 'ambiguous' | 'same_repository' | 'unavailable' | 'missing_experiment' | 'invalid_revision'
+}
+
+export interface CanvasSnapshot {
+  repositories: ({ alias: string; graph: Graph } | { alias: string; error: string })[]
+  links: CanvasLink[]
 }

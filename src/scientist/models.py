@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 import re
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -71,6 +72,41 @@ class ParentRef(BaseModel):
     _validate_commit = field_validator("commit", mode="after")(_check_commit)
 
 
+class ExternalReference(BaseModel):
+    """An authored scientific citation, independent of local Git ancestry."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    repository: str = Field(
+        pattern=r"^(@[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}|github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)$",
+        max_length=256,
+    )
+    experiment: str
+    commit: str
+    relationship: Literal[
+        "extends", "reproduces", "applies_method", "uses_data", "contradicts", "motivated_by"
+    ]
+
+    _validate_id = field_validator("experiment")(_check_id)
+    _validate_commit = field_validator("commit")(_check_commit)
+
+    @field_validator("repository")
+    @classmethod
+    def _repository(cls, value: str) -> str:
+        if value.endswith(("/.", "/..")):
+            raise ValueError("invalid repository name")
+        return value if value.startswith("@") else value.lower()
+
+
+def _unique_references(refs: list[ExternalReference]) -> list[ExternalReference]:
+    if len(set(refs)) != len(refs):
+        raise ValueError("duplicate external reference")
+    return refs
+
+
+ExternalReferences = Annotated[list[ExternalReference], AfterValidator(_unique_references)]
+
+
 class ExperimentStatus(StrEnum):
     PROPOSED = "proposed"
     IN_PROGRESS = "in_progress"
@@ -93,6 +129,7 @@ class ExperimentManifest(BaseModel):
     parents: list[ParentRef]
     status: ExperimentStatus | None = None
     tags: list[Tag] = Field(default_factory=list)
+    external_references: ExternalReferences = Field(default_factory=list)
 
     _validate_id = field_validator("id", mode="after")(_check_id)
 
@@ -162,6 +199,7 @@ class NewExperiment(BaseModel):
 
     status: ExperimentStatus | None = None
     tags: list[Tag] = Field(default_factory=list)
+    external_references: ExternalReferences = Field(default_factory=list)
 
     _validate_id = field_validator("id", mode="after")(_check_id)
 
@@ -207,6 +245,8 @@ class FileListing(BaseModel):
 def manifest_to_bytes(manifest: ExperimentManifest) -> bytes:
     """Deterministic UTF-8 JSON: indentation, field order, trailing newline."""
     data = manifest.model_dump(mode="json", exclude_none=True)
+    if not manifest.external_references:
+        del data["external_references"]
     if not manifest.tags:
         del data["tags"]
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")

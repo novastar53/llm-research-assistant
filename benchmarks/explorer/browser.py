@@ -52,7 +52,7 @@ def fixture(path: Path, size: int) -> tuple[str, str]:
 
 
 @contextmanager
-def serve(path: Path, dist: Path):
+def serve(path: Path | dict[str, Path], dist: Path):
     app = create_app(path, static_dir=dist)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -69,6 +69,48 @@ def serve(path: Path, dist: Path):
         finally:
             server.should_exit = True
             thread.join(5)
+
+
+def check_canvas(browser, folder: Path, dist: Path) -> None:
+    """Check real edge geometry and revision navigation outside the timed benchmark."""
+    paths = {name: folder / name for name in ("study", "methods")}
+    for path in paths.values():
+        path.mkdir()
+    source = Fixture(paths["study"], 2, 1)
+    target = Fixture(paths["methods"], 2, 1)
+    pin = target.tips["exp-1"]
+    target.advance("exp-1")
+    manifest = json.loads(source.git("show", f"{source.tips['exp-1']}:experiment.json"))
+    manifest["external_references"] = [
+        {
+            "repository": "@methods",
+            "experiment": "exp-1",
+            "commit": pin,
+            "relationship": "uses_data",
+        }
+    ]
+    oid = source.git("hash-object", "-w", "--stdin", data=json.dumps(manifest))
+    source.trees["exp-1"] = source.git("mktree", data=f"100644 blob {oid}\texperiment.json\n")
+    source.advance("exp-1")
+    with serve(paths, dist) as url:
+        page = browser.new_page()
+        page.goto(url + "repos/study")
+        page.get_by_role("button", name="Shared canvas").click()
+        dialog = page.get_by_role("dialog", name="Shared canvas")
+        dialog.get_by_role("checkbox", name="methods").check()
+        dialog.get_by_role("button", name="Show graphs").click()
+        dialog.locator(".canvas-card").nth(3).wait_for()
+        dialog.locator(".react-flow__edge-path").nth(2).wait_for()
+        dialog.get_by_text("Verified · historical revision").wait_for()
+        dialog.get_by_role("button", name="Fit pair").click()
+        with page.expect_popup() as popup:
+            dialog.get_by_role("link", name="methods / exp-1").click()
+        popup.value.locator(".badge--pinned", has_text=pin[:12]).wait_for()
+        popup.value.close()
+        dialog.get_by_role("button", name="Close").click()
+        if page.get_by_label("Research repository").input_value() != "study":
+            raise RuntimeError("Shared canvas changed the active repository")
+        page.close()
 
 
 def motion(page, zoom: bool) -> list[float]:
@@ -290,6 +332,8 @@ def main() -> None:
             pair = fixture(path, args.nodes)
             with serve(path, dist) as url:
                 data = run(browser, url, pair, args)
+            if args.smoke:
+                check_canvas(browser, folder, dist)
             report = save_report(data, args.output.resolve())
             print(json.dumps(data["summary"], indent=2))
             print(f"Report written to {report}")

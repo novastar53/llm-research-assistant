@@ -450,6 +450,63 @@ the commit opens HEAD. Single-repository links use `/experiments/<id>`.
 Links require access to a running explorer with the same alias and Git history.
 A loopback address opens on the recipient's own computer.
 
+### Shared canvas and permanent references
+
+With two or more repositories configured, choose **Shared canvas** in the
+Explorer header, check the aliases and click **Show graphs**. Each region
+shows one local graph. Solid arrows run from parent to child. Dashed arrows
+run from a citing experiment to a referenced experiment. Choose a card to
+filter references, **Fit pair** to locate both endpoints, or a revision link
+to open that exact commit in a new tab. Cards show the captured branch tips.
+A historical citation opens its older revision even after the target advances.
+
+**Refresh snapshot** rereads the selected repositories. The canvas does not
+poll, change the active repository, share a new evidence selection or write
+to Git. The same snapshot is available as JSON to coding agents.
+
+```bash
+scientist canvas interpretability compression
+scientist --repos /path/to/repos.toml canvas interpretability compression
+```
+
+To record a link, commit an optional `external_references` array in the
+**citing** branch's `experiment.json`. For example, add the following field
+alongside the existing `parents` field, replacing the illustrative SHA with
+the full commit from the referenced experiment.
+
+```json
+{
+  "external_references": [
+    {
+      "repository": "github.com/novastar53/information-theory",
+      "experiment": "conditional-entropy",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "relationship": "applies_method"
+    }
+  ]
+}
+```
+
+- Use a GitHub identity without a scheme or clone suffix. Matching uses the
+  selected checkouts' local SSH or HTTPS `origin` URLs, ignoring case. For a
+  local project use an exact alias such as `@compression`. Alias links depend
+  on the same mapping on every machine. No remote is fetched.
+- Choose `extends`, `reproduces`, `applies_method`, `uses_data`, `contradicts`
+  or `motivated_by`. Use a full lowercase SHA (40 or 64 hex digits). The
+  `create`, `extend` and `merge` commands accept repeatable `--external-reference`
+  arguments, each containing one JSON object. Split specs accept the array.
+  Older manifests need no changes. Older clients with strict schemas must
+  upgrade before reading the new field.
+- The source manifest records the claim. Verification checks Git identity and
+  reachability, not scientific validity. The target must resolve uniquely on
+  this canvas, and the pinned manifest must identify the requested experiment
+  in its branch history. Unresolved references remain listed without arrows.
+  Multiple references between the same pair share an arrow. Each retains its
+  own revision link. A malformed graph is flagged separately.
+- These links never become local parents or affect ancestry, merge, split or
+  layout. Reciprocal references are allowed. There is no automatic matching by
+  experiment title, shared paper, filename or similar metrics.
+
 ### Use the same repositories from a coding session
 
 From the assistant checkout, run these commands with the same local configuration

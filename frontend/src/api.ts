@@ -2,6 +2,7 @@ import type { Excerpt } from './evidence'
 import { scoped } from './workspace'
 import type {
   ApiError,
+  CanvasSnapshot,
   Experiment,
   ExperimentCommit,
   FileListing,
@@ -107,6 +108,8 @@ export const api = {
   heads: (signal: AbortSignal) => getJson<Record<string, string>>('/api/heads', signal),
   share: (experiments: { id: string; commit: string }[], excerpt?: Excerpt, pins?: Excerpt[]) =>
     postJson('/api/selection', { experiments, excerpt, pinned_excerpts: pins }),
+  canvas: (aliases: string[], signal: AbortSignal) =>
+    postJson<CanvasSnapshot>('/api/canvas', { aliases }, signal),
   repositories: (signal?: AbortSignal): Promise<string[]> => getJson('/api/repositories', signal),
   graph: (signal?: AbortSignal): Promise<Graph> => getJson('/api/graph', signal),
   commits: (id: string, signal?: AbortSignal): Promise<ExperimentCommit[]> =>

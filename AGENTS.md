@@ -45,6 +45,14 @@ for analysis, without delaying a known view.
    Check `incomplete` and compare `total` to the number of returned hits.
    Verify each excerpt in the full file at its returned commit. For historical
    selections and parent pins, read those exact revisions directly.
+   For a cross-repository question, run `scientist canvas alias1 alias2` with
+   the intended local aliases. Use `from_alias`, `from_id`, `from_commit` and
+   the verified target's `target_alias`, `experiment`, `commit` to read both
+   exact revisions. Report unresolved links and repository errors. A verified
+   pin establishes provenance only. Check the scientific claim against the
+   evidence. When asked to record a relationship, use the citing manifest's
+   [external references](README.md#shared-canvas-and-permanent-references).
+   Keep local parents separate and never infer links from matching IDs.
    Read the target instructions below before changing anything.
 4. Keep the same explicit alias for create, extend, split, merge, run and runs.
    Use the resolved path for Git worktrees. Follow the existing run approval

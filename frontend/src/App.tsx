@@ -30,6 +30,7 @@ const loadReader = () => import('./Reader').then(m => m.Reader)
 const LazyReader = deferred('reader', loadReader)
 const RunDashboard = deferred('runs', () => import('./RunDashboard').then(m => m.RunDashboard))
 const HealthDashboard = deferred('health dashboard', () => import('./HealthDashboard').then(m => m.HealthDashboard))
+const SharedCanvas = deferred('shared canvas', () => import('./SharedCanvas').then(m => m.SharedCanvas))
 const Timeline = deferred('timeline', () => import('./Timeline').then(m => m.Timeline))
 const Literature = deferred('literature', () => import('./Literature').then(m => m.Literature))
 
@@ -49,6 +50,7 @@ export default function App() {
   }, [])
   const [health, setHealth] = useState(false)
   const [timeline, setTimeline] = useState(false)
+  const [canvas, setCanvas] = useState(false)
   const [library, setLibrary] = useState(false)
   const [mode, setMode] = useState<GraphMode>('experiments')
   const [focus, setFocus] = useState<string>()
@@ -267,6 +269,7 @@ export default function App() {
     } else if (command.action === 'clear') actions.push({ type: 'clear' })
     flushSync(() => {
       setEvidence(null)
+      setCanvas(false)
       setLibrary(false)
       setHealth(false)
       setTimeline(false)
@@ -351,6 +354,7 @@ export default function App() {
               onChange={event => agent.follow(event.target.checked)} />
             Follow agent{agent.enabled && !agent.connected ? ' (connecting…)' : ''}
           </label>}
+          {repositories.length > 1 && <button onClick={() => setCanvas(true)} aria-haspopup="dialog">Shared canvas</button>}
           {state.graph && <button onClick={() => setTimeline(true)} aria-haspopup="dialog">Timeline</button>}
           {state.graph && <button onClick={() => setHealth(true)} aria-haspopup="dialog">Health</button>}
           {state.graph && <button onClick={() => {
@@ -470,7 +474,7 @@ export default function App() {
                 {copyError === link && <input readOnly aria-label="Experiment link"
                   value={new URL(link, window.location.origin).href} onFocus={e => e.target.select()} />}
                 <Inspector
-                  pauseRuns={showRuns}
+                  pauseRuns={showRuns || canvas}
                   key={`inspector:${selected.manifest.id}:${selected.commit}`}
                   graph={state.graph}
                   node={selected}
@@ -497,6 +501,7 @@ export default function App() {
           )}
         </main>
       )}
+      {canvas && <SharedCanvas aliases={repositories} current={route.alias} theme={theme} onClose={() => setCanvas(false)} />}
       {timeline && state.graph && <Timeline
         repository={route.alias || state.graph.repository || 'Repository'}
         graph={state.graph} selection={included}
