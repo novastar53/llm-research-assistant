@@ -8,7 +8,6 @@ local trusted-user tool, not a hardened multi-tenant server.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 import threading
@@ -16,7 +15,6 @@ from datetime import UTC, datetime
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -26,18 +24,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import monitor
 from .audit import DEFAULT_INACTIVE_DAYS, audit, tip_cache
-from .chat import (
-    ChatCancelledError,
-    ChatConfig,
-    ChatNotConfiguredError,
-    ChatProfile,
-    ChatProfileInfo,
-    ChatRequest,
-    ChatResponse,
-    ChatStatus,
-    run_chat,
-)
-from .chat_provider import ChatProvider
 from .errors import InvalidArgumentError, ScientistError, UnsupportedContentError
 from .evidence import IMAGE_MEDIA_TYPES, Selection
 from .graph_cache import GraphCache
@@ -107,10 +93,6 @@ _STATUS_BY_CODE: dict[str, int] = {
     "git_error": 500,
     "invalid_repository": 500,
     "internal_error": 500,
-    "chat_not_configured": 503,
-    "chat_provider_error": 502,
-    "chat_timeout": 504,
-    "chat_cancelled": 499,
 }
 
 
@@ -121,48 +103,11 @@ def _error_body(code: str, message: str) -> dict[str, dict[str, str]]:
 DEFAULT_ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "testserver"})
 
 
-def _chat_request_guard(request: Request, allowed_hosts: frozenset[str]) -> JSONResponse | None:
-    """Block cross-site, simple-request, and DNS-rebinding chat POSTs.
-
-    Runs in middleware before FastAPI parses the request body, because a
-    CORS-safelisted ``text/plain`` POST would otherwise be parsed as JSON.
-    """
-    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if content_type != "application/json":
-        return JSONResponse(
-            _error_body("unsupported_content", "chat requires Content-Type: application/json"),
-            status_code=415,
-        )
-    host_name = (urlsplit(f"//{request.headers.get('host', '')}").hostname or "").lower()
-    if host_name not in allowed_hosts:
-        return JSONResponse(
-            _error_body("forbidden", f"host {host_name!r} is not allowed for chat requests"),
-            status_code=403,
-        )
-    if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
-        return JSONResponse(
-            _error_body("forbidden", "cross-site chat requests are not allowed"), status_code=403
-        )
-    origin = request.headers.get("origin")
-    if origin:
-        origin_name = (urlsplit(origin).hostname or "").lower()
-        if origin_name not in allowed_hosts or origin_name != host_name:
-            return JSONResponse(
-                _error_body("forbidden", "cross-origin chat requests are not allowed"),
-                status_code=403,
-            )
-    return None
-
-
 def create_app(
     repo_path: str | Path | dict[str, Path],
     *,
     static_dir: str | Path | None = None,
     monitor_runs: bool = False,
-    chat_config: ChatConfig | None = None,
-    chat_provider: ChatProvider | None = None,
-    chat_profiles: list[ChatProfile] | None = None,
-    chat_providers: dict[str, ChatProvider] | None = None,
     allowed_hosts: frozenset[str] | set[str] | None = None,
 ) -> FastAPI:
     """Build the app around a single path or a startup allowlist of research repositories.
@@ -172,9 +117,7 @@ def create_app(
 
     If a built frontend exists (``frontend/dist`` next to ``src/``, or an
     explicit *static_dir*), it is served from the same origin at non-/api
-    paths; API routes always take precedence. When *chat_config* is omitted
-    or has no model, the copilot endpoints report disabled and the explorer
-    remains strictly read-only.
+    paths; API routes always take precedence.
     """
     configured = isinstance(repo_path, dict)
     paths = repo_path if isinstance(repo_path, dict) else {"default": repo_path}
@@ -184,25 +127,7 @@ def create_app(
     }
     default = next(iter(repositories))
     app = FastAPI(title="LLM Scientist Explorer")
-    if chat_config is not None and chat_profiles is not None:
-        raise ValueError("pass either chat_config or chat_profiles, not both")
-    profiles: dict[str, ChatProfile] = {}
-    if chat_profiles is not None:
-        for profile in chat_profiles:
-            if profile.id in profiles:
-                raise ValueError(f"duplicate chat profile id: {profile.id!r}")
-            profiles[profile.id] = profile
-    elif chat_config is not None and chat_config.model:
-        default_profile = ChatProfile(
-            id="default",
-            label=chat_config.model,
-            config=chat_config,
-        )
-        profiles[default_profile.id] = default_profile
-    default_profile_id = next(iter(profiles), None)
     app.state.repo = repositories[default]
-    app.state.chat_config = chat_config
-    app.state.chat_profiles = profiles
     hosts = (
         DEFAULT_ALLOWED_HOSTS
         if allowed_hosts is None
@@ -266,11 +191,6 @@ def create_app(
             if sharing:
                 order += 1
                 request.state.order = order
-        if request.method == "POST" and request.url.path == "/api/chat":
-            rejected = _chat_request_guard(request, hosts)
-            if rejected is not None:
-                rejected.headers["Cache-Control"] = "no-store"
-                return rejected
         if request.url.path.startswith("/api/"):
             aliases = request.query_params.getlist("repo")
             alias = aliases[0] if aliases else default
@@ -294,68 +214,6 @@ def create_app(
             _error_body(exc.code, exc.message),
             status_code=_STATUS_BY_CODE.get(exc.code, 500),
         )
-
-    @app.get("/api/chat/status", response_model=ChatStatus)
-    def chat_status() -> ChatStatus:
-        if default_profile_id is None:
-            return ChatStatus(enabled=False, error=None)
-        default_cfg = profiles[default_profile_id].config
-        return ChatStatus(
-            enabled=True,
-            model=default_cfg.model,
-            base_url=default_cfg.base_url,
-            destination=default_cfg.destination,
-            allow_hosted=default_cfg.allow_hosted,
-            max_steps=default_cfg.max_steps,
-            active_profile=default_profile_id,
-            profiles=[
-                ChatProfileInfo(
-                    id=profile.id,
-                    label=profile.label,
-                    model=profile.config.model or "",
-                    base_url=profile.config.base_url,
-                    destination=profile.config.destination,
-                )
-                for profile in profiles.values()
-            ],
-        )
-
-    @app.post("/api/chat", response_model=ChatResponse)
-    async def post_chat(request: Request, body: ChatRequest) -> ChatResponse:
-        profile_id = body.profile or default_profile_id
-        if profile_id is None or profile_id not in profiles:
-            if not profiles:
-                raise ChatNotConfiguredError(
-                    "chat is not configured; restart with scientist serve --chat --chat-model MODEL"
-                )
-            raise InvalidArgumentError(f"unknown chat profile {body.profile!r}")
-        active_config = profiles[profile_id].config
-        active_provider = (chat_providers or {}).get(profile_id) or chat_provider or None
-        cancel_event = threading.Event()
-        worker = asyncio.create_task(
-            asyncio.to_thread(
-                run_chat,
-                request.state.research_repo,
-                active_config,
-                body,
-                provider=active_provider,
-                cancel_event=cancel_event,
-            )
-        )
-        try:
-            while True:
-                done, _ = await asyncio.wait({worker}, timeout=0.1)
-                if done:
-                    return worker.result()
-                if await request.is_disconnected():
-                    cancel_event.set()
-                    worker.add_done_callback(
-                        lambda finished: finished.exception() if not finished.cancelled() else None
-                    )
-                    raise ChatCancelledError("client disconnected; chat request cancelled")
-        except BaseException:
-            cancel_event.set()
-            raise
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:

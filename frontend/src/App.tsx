@@ -26,7 +26,6 @@ import { reducer } from './state'
 import { experimentLink, parseFileTarget, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
 import { deferred } from './deferred'
 
-const ChatPanel = deferred('Copilot', () => import('./ChatPanel').then(m => m.ChatPanel))
 const loadReader = () => import('./Reader').then(m => m.Reader)
 const LazyReader = deferred('reader', loadReader)
 const RunDashboard = deferred('runs', () => import('./RunDashboard').then(m => m.RunDashboard))
@@ -79,7 +78,6 @@ export default function App() {
   const [initialized, setInitialized] = useState(false)
   const [refreshing, setRefreshing] = useState(true)
   const [sideWidth, setSideWidth] = useState(DEFAULT_SIDE_WIDTH)
-  const [chatOpen, setChatOpen] = useState(false)
   const [search, setSearch] = useState(saved.search)
   const [theme, setTheme] = useState<Theme>(
     () => (document.documentElement.dataset.theme as Theme) || 'dark',
@@ -365,13 +363,6 @@ export default function App() {
             {monitor.error ? 'Stale' : partial ? 'Partial snapshot' : 'Snapshot'} · {new Date(monitor.checked).toLocaleTimeString()}
           </span>}
           {state.stale && <span className="badge badge--stale">stale (refresh failed)</span>}
-          <button
-            onClick={() => setChatOpen((open) => !open)}
-            aria-expanded={chatOpen}
-            title="Toggle the read-only research copilot"
-          >
-            {chatOpen ? 'Hide Copilot' : 'Copilot'}
-          </button>
           <button onClick={toggleTheme}>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</button>
           <button onClick={onRefresh} disabled={refreshing}>
             {refreshing ? 'Refreshing…' : 'Refresh'}
@@ -500,26 +491,9 @@ export default function App() {
                     experimentId: selected.manifest.id, listing, path,
                     repository: route.alias || state.graph?.repository || 'Repository',
                   })}
-                  requestedFile={state.requestedFile}
                 />
               </div>
             </>
-          )}
-          {chatOpen && (
-            <ChatPanel
-              graph={state.graph}
-              selectedId={state.selectedId}
-              revision={state.revision}
-              onOpenSource={(source) =>
-                dispatch({
-                  type: 'open_source',
-                  id: source.experiment_id,
-                  commit: source.commit,
-                  path: source.path,
-                })
-              }
-              onClose={() => setChatOpen(false)}
-            />
           )}
         </main>
       )}

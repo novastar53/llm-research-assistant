@@ -9,11 +9,11 @@ from functools import cache, lru_cache
 from typing import Any
 from urllib.parse import quote, unquote
 
-from .chat_tools import is_secret_path
 from .errors import ListingLimitError, UnsupportedPathError
 from .models import FileKind
 from .repository import MAX_PREVIEW_BYTES, ResearchRepository
 from .search import file_link
+from .secret_paths import is_secret_path
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_ENTRIES = 5000

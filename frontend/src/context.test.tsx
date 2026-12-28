@@ -33,7 +33,7 @@ it('preserves independent revisions, prunes missing nodes and clears', () => {
 })
 
 it('copies exact evidence links and historical parent pins without model calls', async () => {
-  const chat = vi.spyOn(api, 'chat')
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'))
   vi.spyOn(api, 'file').mockResolvedValue({
     path: 'experiment.json', commit: old,
     content: JSON.stringify({ id: 'one', parents: [{ id: 'base', commit: parent, relationship: 'extends' }] }),
@@ -46,7 +46,7 @@ it('copies exact evidence links and historical parent pins without model calls',
   expect(text).toContain('/tree/' + parent)
   for (const sha of [old, head]) expect(text).toContain(graph.github_url + '/blob/' + sha + '/experiment.md')
   expect(text).not.toContain('blog.md')
-  expect(chat).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
 })
 
 it('works without a remote and rejects mismatched evidence', async () => {

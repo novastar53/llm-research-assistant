@@ -11,11 +11,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .chat_tools import is_secret_path
 from .errors import GitError, InvalidArgumentError, ManifestError, RefConflictError
 from .models import ID_PATTERN, ExperimentManifest
 from .recent import RepositoryReads
 from .repository import MANIFEST_PATH, MAX_MANIFEST_BYTES, ResearchRepository
+from .secret_paths import is_secret_path
 
 MAX_HISTORY = 20_000
 BATCH = 25

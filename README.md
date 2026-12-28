@@ -16,15 +16,10 @@ research experiment graph:
   commit a child was derived from.
 - **The repository is the only persistent state.** No database, no registry,
   no artifact store — Git and the repository's own files are the product.
-- **The web app is a read-only projection** of the experiment DAG, with
-  metadata, committed-text-file inspection, and an optional read-only LLM
-  research copilot.
-- **A coding agent (or a human) is the scientist**, using ordinary Git and a
-  thin `scientist` CLI for graph-aware operations.
-
-The central rule: *the research repository is the source of truth; the
-explorer is a read-only projection (its optional copilot cannot mutate Git),
-and the coding agent is an external operator.*
+- **The Explorer is read-only.** Use it to inspect the experiment graph,
+  read committed files, and select evidence for your coding agent.
+- **A coding agent or a human runs the research** using Git and the
+  `scientist` CLI. The Explorer runs without model credentials.
 
 ![The Research Explorer showing a real experiment graph: the selected
 experiment's manifest, parents and children, committed file list, and an
@@ -77,7 +72,7 @@ Select an experiment and expand **Commit history** to see dated revisions.
 Choose a revision to inspect its pinned manifest. **Return to HEAD** follows
 the branch again. Expand **Files** and click a filename to open the reader. The eye
 button previews a file in the sidebar instead. Use **Open reader** to
-expand a preview, including a file opened from a copilot citation.
+expand a preview.
 
 - **Files** toggles the directory tree. Open files in tabs and switch
   between them without losing your place. Closing the last tab or pressing
@@ -442,12 +437,8 @@ Every listed path must be an existing Git repository with a commit.
 - Use `scientist serve --repos PATH` to choose another TOML file.
 - Use `scientist --repo PATH serve` to ignore the allowlist. With no configuration
   file or explicit path, the current directory is used.
-- For Sabi, pass `./scripts/serve-sabi.sh --repos ~/.config/scientist/repos.toml`
-  explicitly. The launcher defaults to the current directory. Hosted chat settings
-  apply to every configured repository. Only include repositories appropriate for
-  the configured provider.
 
-Switching opens a fresh page and starts a fresh chat. Selections, pins, filters,
+Switching opens a fresh page. Selections, pins, filters,
 search and viewport are saved per alias in this browser tab when storage is
 available. Collapse settings persist across browser sessions. Keep aliases
 stable to avoid reusing preferences or breaking bookmarks.
@@ -462,7 +453,7 @@ A loopback address opens on the recipient's own computer.
 ### Use the same repositories from a coding session
 
 From the assistant checkout, run these commands with the same local configuration
-as the Explorer. No browser chat or model credentials are required.
+as the Explorer.
 
 ```bash
 scientist repos
@@ -526,7 +517,7 @@ Open a committed file in the reader or quick preview. Highlight a passage or
 some code with the mouse or keyboard. **Agent context** shows the experiment,
 path and source lines. Switch to your local coding agent and ask it to explain
 the selection. The agent can run `scientist selection` without clipboard access,
-**Follow agent**, **Live updates** or a browser copilot.
+**Follow agent** or **Live updates**.
 
 - The JSON keeps the existing `experiments` list and adds one optional
   `excerpt` with `id`, full `commit`, `path`, `type` (`text`), `start`, `end`,
@@ -606,7 +597,7 @@ and identifies the pin. Remove or replace it before retrying.
 Open the Explorer on the same machine as the coding agent and check
 **Follow agent** in the header of one tab. Ask the agent to show you an
 experiment, trace its ancestry or open a particular result. It can use these
-commands directly, with no desktop access or browser copilot.
+commands directly without desktop access.
 
 ```sh
 scientist explorer show double-q
@@ -776,159 +767,6 @@ concurrent inspections, eight seconds per list or inspect call and a shared
 Logs, diagnostics, artifact downloads and job controls stay outside the UI.
 The `scientist runs` CLI continues to query rex directly.
 
-## Optional research copilot
-
-The explorer can optionally run a small, **read-only** chat copilot against an
-OpenAI-compatible Chat Completions endpoint. With [Ollama](https://ollama.com)
-running locally, pull a tool-capable model and start the explorer with chat
-enabled:
-
-```bash
-ollama pull qwen2.5:3b
-scientist --repo . serve --chat --chat-model qwen2.5:3b
-```
-
-Click **Copilot** in the explorer header. The sidebar shows the selected
-experiment and exact revision (including historical parent pins) as context,
-or answers repository-wide questions when nothing is selected. Clicking a
-verified source opens that exact committed file in the historical file view.
-
-- **Configuration** (CLI flags or environment variables at server startup):
-  - `--chat-endpoint` / `SCIENTIST_CHAT_ENDPOINT` (default
-    `http://127.0.0.1:11434/v1`)
-  - `--chat-model` / `SCIENTIST_CHAT_MODEL`
-  - `SCIENTIST_CHAT_API_KEY` (optional bearer token; read from the environment
-    only so keys never appear in shell history or process arguments, and never
-    exposed to the browser or model)
-  - `--chat-timeout` / `SCIENTIST_CHAT_TIMEOUT` (default `60` seconds)
-  - `--chat-max-steps` / `SCIENTIST_CHAT_MAX_STEPS` (default `6`)
-  - `--chat-allow-hosted` / `SCIENTIST_CHAT_ALLOW_HOSTED=1` (required opt-in
-    for any non-loopback endpoint; hosted endpoints must use `https://`, and
-    there is no automatic hosted fallback)
-- **Hosted OpenAI-compatible providers:** any OpenAI-compatible
-  `/chat/completions` endpoint that supports function/tool calling can be used
-  by passing its base URL and setting `SCIENTIST_CHAT_API_KEY` in the
-  server environment (never as a CLI flag). For example, with OpenAI:
-
-  ```bash
-  export SCIENTIST_CHAT_API_KEY="sk-..."
-  scientist --repo . serve --chat \
-    --chat-endpoint https://api.openai.com/v1 \
-    --chat-model gpt-4o-mini \
-    --chat-allow-hosted
-  ```
-
-  Non-loopback hosts are refused unless `--chat-allow-hosted` is set and the
-  URL uses `https://`. Repository excerpts and questions are sent to that
-  hosted endpoint when you opt in; redirects and URL-embedded credentials are
-  rejected.
-
-- **Sabi-Noema on Modal:** with a Modal deployment of
-  [Sabi-Noema-1.5](https://huggingface.co/sabicap/sabi-noema-1.5-GGUF) behind
-  [Modal proxy authentication](https://modal.com/docs/guide/webhook-proxy-auth),
-  put the proxy token in a gitignored `.env` file at the research assistant's
-  installation root (the directory containing `scripts/serve-sabi.sh`):
-
-  ```dotenv
-  SABI_URL=https://<workspace>--sabi-noema-15-serve.modal.run
-  SABI_PROXY_KEY=<modal-proxy-token-id>
-  SABI_PROXY_SECRET=<modal-proxy-token-secret>
-  # Optional overrides:
-  # SABI_MODEL=sabi-noema-1.5
-  ```
-
-  Then start the explorer with the reusable script, passing any normal
-  `serve` options (`--host`, `--port`, etc.):
-
-  ```bash
-  ./scripts/serve-sabi.sh --repo /path/to/experiments --host 127.0.0.1 --port 8000
-  ```
-
-  For security, `.env` is auto-loaded only from the research assistant's
-  installation directory — never from the current working directory or the
-  target experiment repository, so an untrusted checkout cannot override
-  `SABI_URL` and redirect your credentials. To load a token file from
-  elsewhere (for example, another project's `.env`), pass it explicitly with
-  `--env-file /path/to/.env`.
-
-  The script validates the required variables, maps
-  `SABI_PROXY_KEY.SABI_PROXY_SECRET` to `SCIENTIST_CHAT_API_KEY` (combined
-  bearer auth), sets the endpoint to `${SABI_URL%/}/v1` with hosted opt-in and
-  a 180 s timeout, and sizes the context/output budgets for Sabi-Noema's
-  shared 8,192-token window (`SCIENTIST_CHAT_MAX_CONTEXT_CHARS=26000`,
-  `SCIENTIST_CHAT_MAX_TOOL_CHARS=4000`,
-  `SCIENTIST_CHAT_MAX_TOTAL_TOOL_CHARS=16000`,
-  `SCIENTIST_CHAT_MAX_OUTPUT_TOKENS=1024`), keeping the cumulative tool
-  budget below the total context limit so delivered file contents are not
-  trimmed to make room for later calls. Once the tool budget is exhausted
-  (or a file range was already read in the turn), the copilot stops calling
-  tools and synthesizes from the evidence already delivered. All `SCIENTIST_CHAT_*` budget
-  settings can be overridden in `.env`. To keep multi-step turns responsive
-  on a single L4, `serve-sabi.sh` disables verbose reasoning by default
-  (`SABI_ENABLE_THINKING=0`; set `1` for deep reasoning) and allows up to
-  `SCIENTIST_CHAT_TURN_TIMEOUT=600` seconds per turn. Because Modal scales the
-  L4 container to zero after ~60 idle seconds, the first request after an idle
-  period may take tens of seconds while the 15.5 GiB weights load.
-
-  **Switching models in the GUI:** `serve-sabi.sh` also registers a local
-  Ollama profile (`qwen2.5:3b`, or `LOCAL_CHAT_MODEL`), so the Copilot header
-  shows a model dropdown to switch between Sabi-Noema (hosted) and Ollama
-  (local) without restarting the server. Your selection is remembered in
-  browser `localStorage` (profile ID only — credentials never leave the
-  backend). Additional startup profiles can be registered with repeatable
-  `--chat-profile ID=MODEL` flags (endpoint via
-  `SCIENTIST_CHAT_PROFILE_<ID>_ENDPOINT`, key via
-  `SCIENTIST_CHAT_API_KEY_<ID>`) or a `SCIENTIST_CHAT_PROFILES` JSON object;
-  requests naming an unregistered profile ID are rejected.
-- **Privacy boundary:** redirects are disabled and environment proxies are
-  bypassed for loopback inference; provider responses are size-capped and
-  error bodies are redacted before display. `POST /api/chat` requires
-  `application/json`, an allowlisted `Host`, and matching same-origin headers
-  in middleware, blocking cross-site and DNS-rebinding request forgery.
-- **Tools:** the model can only call four validated read-only tools —
-  `get_graph`, `search_experiments` (keyword search over titles, descriptions,
-  and the first 32 KiB of `experiment.md`, `blog.md`, `references.md`),
-  `list_files`, and `read_file` (line-ranged, defaulting to the selected
-  revision when inspecting the selected experiment). All tool outputs,
-  history, and tool-call messages share one cumulative context budget. It
-  cannot run shell commands, fetch URLs, read uncommitted files or
-  credential-looking files, or mutate Git. Run monitoring is separate from
-  chat so chat turns never block on remote SSH workers.
-- **Citations:** answers list the exact `(experiment_id, commit, path)` of
-  content actually present in the outgoing provider messages (derived after
-  context trimming), marked `full` or `partial` (budget-truncated); reads
-  withheld or dropped during trimming are never cited. Explicit model
-  citations are checked against that delivered-content record and unverified
-  entries are dropped; if a small model omits the block, the delivered-content
-  record itself is shown. Under a tight budget, stale history groups are
-  dropped first (preserving the system prompt, explorer context, and current
-  question), followed by withholding tool bodies or dropping oldest
-  assistant/tool groups whole.
-- **Privacy & limits:** sessions are ephemeral (never written to Git or
-  browser storage), responses are non-streaming with cancel/timeout/step
-  limits, and repository contents are treated as untrusted data rather than
-  instructions. The explorer works normally when no model is configured or
-  when the endpoint is unreachable. Substantial research, coding, and
-  execution stay with the external coding agent and rex; approval-gated
-  document edits are deferred to a separate Phase 2 review.
-
-### Known copilot limitations
-
-- **Non-streaming answers:** responses appear once the turn completes (or is
-  cancelled), with a 2 MiB provider response cap and overall deadline.
-- **Small local models:** models such as `qwen2.5:3b` can guess missing file
-  paths, stop before finishing multi-step comparisons, or omit the `sources`
-  block (in which case verified delivered reads are shown instead). Always
-  check the cited historical revisions for consequential claims.
-- **Single-user loopback posture:** browser cross-site and DNS-rebinding
-  protections are enforced, but any local process can still call `/api/chat`.
-- **Scope:** read-only Git blobs only (no uncommitted files, PDFs, URL
-  fetching, remote `rex` log streaming, or Phase 2 file edits). A reusable
-  local-model evaluation harness is available in
-  [`benchmarks/copilot/`](benchmarks/copilot/README.md).
-
-See [`docs/decisions.md`](docs/decisions.md) for the architectural rationale.
-
 ## The Git convention
 
 - Experiment branches live at `refs/heads/experiments/<id>`; an ID matches
@@ -1058,8 +896,7 @@ scientist --repo PATH extend PARENT ID --title T [--parent-commit OID]
 scientist --repo PATH split PARENT --specs children.json [--parent-commit OID]
 scientist --repo PATH merge P1 P2 ... --id ID --title T --base-parent P1
 scientist --repo PATH serve [--host 127.0.0.1] [--port 8000]
-          [--chat] [--chat-model MODEL] [--chat-endpoint URL]
-          [--chat-allow-hosted] [--chat-timeout SECONDS] [--chat-max-steps N]
+          [--monitor-runs]
 ```
 
 - `--base` accepts a full commit ID or a local ref, resolved once.
@@ -1075,11 +912,11 @@ scientist --repo PATH serve [--host 127.0.0.1] [--port 8000]
   (whose Git parent is the chosen base). Researcher-authorized structural
   maintenance, such as a rename, uses ordinary Git as described above.
 
-## HTTP API (read-only explorer + optional read-only chat)
+## Explorer HTTP API
 
 `GET /api/repositories` returns configured aliases in order, or an empty list
 in single-repository mode. Supply `?repo=<alias>` to scope graph, experiment,
-file, image and chat requests. Omitting it uses the first repository.
+file and image requests. Omitting it uses the first repository.
 Unknown or repeated aliases return 404.
 
 | Endpoint | Response |
@@ -1097,8 +934,6 @@ Unknown or repeated aliases return 404.
 | `GET /api/experiments/{id}/files?commit=...` | `{commit, files}` at the pinned revision |
 | `GET /api/experiments/{id}/file?path=...&commit=...` | exact text content (`TextFile`), with optional `reader=true` for larger structured results |
 | `GET /api/experiments/{id}/file/raw?path=...&commit=...` | inline raster image bytes (PNG/JPEG/GIF/WebP only; SVG never served) |
-| `GET /api/chat/status` | copilot configuration status (`enabled`, `model`, `base_url`, `destination`; never credentials) |
-| `POST /api/chat` | bounded read-only tool-calling turn returning `{answer, sources, dropped_sources, tool_calls, steps, incomplete, warnings, usage}` |
 
 Errors share one envelope: `{"error": {"code", "message"}}` with statuses
 404 / 400 / 409 / 413 / 415 / 503 / 500. All responses are `Cache-Control:
@@ -1119,7 +954,7 @@ uv run ruff format --check .   # format
 
 cd frontend
 npm run dev                    # vite dev server (proxies /api to :8000)
-npm test                       # vitest: layout, selection/revision state, chat panel + sanitization
+npm test                       # vitest: layout, selection/revision state, agent navigation and sanitization
 npm run typecheck              # tsc
 npm run build                  # emits frontend/dist, served by FastAPI
 ```
@@ -1177,10 +1012,10 @@ Selecting a graph node uses its existing metadata. Expanding **Commit history**
 or **Files** loads just that list. Collapsing either section cancels pending
 requests and releases its contents. Reopening requests a fresh list.
 Full experiment links validate the pinned manifest directly. Short commit
-prefixes still require history to check uniqueness. File links, search hits,
-agent file navigation and Copilot citations open the requested file directly.
+prefixes still require history to check uniqueness. File links, search hits and
+agent navigation open the requested file directly.
 
-The browser loads the reader, dashboards and Copilot on first use.
+The browser loads the reader and dashboards on first use.
 Plain source needs no Markdown renderer. Structured results load their
 parsers separately, and only a notebook opens the notebook viewer.
 Loaded modules stay available in that tab. After a server upgrade, reload
@@ -1314,7 +1149,3 @@ on authorized workers.
   or display uncommitted results. Notebook output is a saved snapshot.
 - The library reports invalid repository state; it never repairs or mutates
   your research data to "fix" it.
-- The copilot is non-streaming in Phase 1 and only as reliable as the selected
-  local model: small models (e.g. 3B parameters) can occasionally guess a
-  missing filename or skip the citation block, so verify consequential claims
-  against the linked committed sources.

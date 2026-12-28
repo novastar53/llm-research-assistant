@@ -13,10 +13,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .chat_tools import is_secret_path
 from .errors import InvalidArgumentError, ScientistError
 from .models import HEX_PATTERN, ID_PATTERN
 from .repository import MAX_RESULT_BYTES, ResearchRepository
+from .secret_paths import is_secret_path
 
 # Only passive raster formats are served inline or selected as images.
 IMAGE_MEDIA_TYPES = {

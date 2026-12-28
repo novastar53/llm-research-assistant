@@ -149,20 +149,18 @@ it('keeps the graph accessible and lets users dismiss a failed module download',
   expect(close).toHaveBeenCalledOnce()
 })
 
-it('does not replay a dismissed Copilot preview when reopening Files', async () => {
-  const panel = (nonce: number) => <FilePanel experimentId="baseline" revision={{ kind: 'pinned', commit }}
-    requestedFile={{ path: 'run.py', commit, nonce }} />
-  await act(async () => root.render(panel(1)))
+it('clears a quick preview when reopening Files and preserves the pinned revision', async () => {
+  await act(async () => root.render(<FilePanel experimentId="baseline"
+    revision={{ kind: 'pinned', commit }} onRead={vi.fn()} />))
+  await click('.files-toggle')
+  await click('[aria-label="Quick preview run.py"]')
+  expect(api.file).toHaveBeenCalledWith('baseline', 'run.py', commit, expect.anything())
   expect(div.querySelector('.file-preview')?.textContent).toBe(python)
   await click('.files-toggle')
   await click('.files-toggle')
   expect(api.files).toHaveBeenCalledTimes(2)
   expect(api.file).toHaveBeenCalledTimes(1)
   expect(div.querySelector('.file-preview')).toBeNull()
-  await click('.files-toggle')
-  await act(async () => root.render(panel(2)))
-  expect(api.file).toHaveBeenCalledTimes(2)
-  expect(div.querySelector('.file-preview')?.textContent).toBe(python)
 })
 
 it('rejects quick preview content from the wrong path or commit', async () => {
