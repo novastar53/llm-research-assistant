@@ -233,7 +233,7 @@ export function GraphPane({ canvas, navigation, papers, runIndicators, graph, se
   useEffect(() => {
     // Switching out of a literature view mounts a new ReactFlow instance.
     if (!fit || !flow || flow.mode !== mode) return
-    const frame = requestAnimationFrame(() => {
+    let frame = requestAnimationFrame(() => {
       const transition = {
         duration: 220,
         // A smooth flight between distant cards zooms out to show the
@@ -243,8 +243,14 @@ export function GraphPane({ canvas, navigation, papers, runIndicators, graph, se
       // Region geometry is known even if React Flow has culled the box offscreen.
       const box = fit.length === 1 && extra?.nodes.find(n => n.type === 'region' && n.id === fit[0])
       if (box && box.width && box.height) {
-        void flow.instance.fitBounds({ ...box.position, width: box.width, height: box.height },
-          { ...transition, padding: 0.1 })
+        const bounds = { ...box.position, width: box.width, height: box.height }
+        // The loaded toolbar can resize the pane. Let React Flow's ResizeObserver
+        // see that change before fitBounds reads its cached viewport dimensions.
+        frame = requestAnimationFrame(() => {
+          void flow.instance.fitBounds(bounds, { ...transition, padding: 0.1 })
+          setFit(null)
+        })
+        return
       } else {
         void flow.instance.fitView({
           ...transition, nodes: fit.length ? fit.map(id => ({ id })) : undefined,

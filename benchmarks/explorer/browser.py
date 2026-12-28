@@ -73,19 +73,30 @@ def serve(path: Path | dict[str, Path], dist: Path):
 
 def wait_for_focused_box(page, alias: str, overview_width: float) -> None:
     """Wait for the animated fit, checking actual screen coordinates in Chrome."""
-    page.wait_for_function(
-        """([alias, overviewWidth]) => {
-            const active = document.querySelector('button.canvas-region')
-            if (active?.querySelector('strong')?.textContent !== alias) return false
-            const viewport = active.closest('.react-flow').getBoundingClientRect()
-            const box = active.getBoundingClientRect()
-            return box.width > overviewWidth + 10 &&
-                box.width <= viewport.width && box.height <= viewport.height &&
-                Math.abs(box.left + box.right - viewport.left - viewport.right) < 4 &&
-                Math.abs(box.top + box.bottom - viewport.top - viewport.bottom) < 4
-        }""",
-        arg=[alias, overview_width],
-    )
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    try:
+        page.wait_for_function(
+            """([alias, overviewWidth]) => {
+                const active = document.querySelector('button.canvas-region')
+                if (active?.querySelector('strong')?.textContent !== alias) return false
+                const viewport = active.closest('.react-flow').getBoundingClientRect()
+                const box = active.getBoundingClientRect()
+                return box.width > overviewWidth + 10 &&
+                    box.width <= viewport.width && box.height <= viewport.height &&
+                    Math.abs(box.left + box.right - viewport.left - viewport.right) < 4 &&
+                    Math.abs(box.top + box.bottom - viewport.top - viewport.bottom) < 4
+            }""",
+            arg=[alias, overview_width],
+            timeout=8000,
+        )
+    except PlaywrightTimeout as exc:
+        geometry = page.evaluate("""() => ['.react-flow', 'button.canvas-region'].map(
+            selector => document.querySelector(selector)?.getBoundingClientRect().toJSON()
+        )""")
+        raise RuntimeError(
+            f"Off-center {alias}. Overview width {overview_width}, viewport and box {geometry}"
+        ) from exc
 
 
 def check_canvas(browser, folder: Path, dist: Path) -> None:
@@ -156,6 +167,14 @@ def check_canvas(browser, folder: Path, dist: Path) -> None:
         # above the cards. A drag here must pan without following the link.
         box = page.get_by_role("link", name="Activate repository methods")
         corner = {"x": 10, "y": 10}
+        page.wait_for_function("""() => {
+            const pane = document.querySelector('.react-flow').getBoundingClientRect()
+            const boxes = [...document.querySelectorAll('.canvas-region')]
+            return boxes.length === 2 && boxes.every(element => {
+                const box = element.getBoundingClientRect()
+                return box.top >= pane.top && box.bottom <= pane.bottom
+            })
+        }""")
         box.hover(position=corner)
         bounds = box.bounding_box()
         page.mouse.down()
