@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -347,3 +348,98 @@ else:
         self.assertTrue(set(finished).issubset(self.calls))
         self.assertEqual(result["pending_count"], 10)
         self.assertEqual(sum(bool(row.get("stale")) for row in result["runs"]), 10)
+
+    def test_details_are_opt_in_and_scoped(self):
+        urls = ("/api/runs/costs", "/api/runs/demo/progress")
+        with TestClient(create_app(self.repo)) as client:
+            for url in urls:
+                self.assertEqual(client.get(url, headers=self.headers).status_code, 404)
+        with TestClient(create_app(self.repo, monitor_runs=True)) as client:
+            for url in urls:
+                self.assertEqual(client.get(url).status_code, 403)
+                response = client.get(
+                    url, headers={**self.headers, "Origin": "https://bad.example"}
+                )
+                self.assertEqual(response.status_code, 403)
+            with patch("scientist.costs.report", return_value={}) as report:
+                client.get(urls[0], headers=self.headers).raise_for_status()
+                report.assert_called_once_with(
+                    Path.home() / ".local/state/scientist/runpod", "github.com/example/lab"
+                )
+
+    def test_worker_metrics_are_bounded_and_reverified(self):
+        url = "/api/runs/demo/progress"
+        target = dict(
+            host="local",
+            root=str(self.root),
+            run_id="demo",
+            repository="https://github.com/example/lab.git",
+        )
+        link = dict(
+            experiment_id="trial",
+            branch="experiments/trial",
+            source_commit=self.pin,
+            repository="github.com/example/lab",
+        )
+        manifest = dict(
+            target,
+            configuration={"provenance": {"scientist": link}},
+            configuration_hash="a" * 64,
+            resolved_commit=self.pin,
+        )
+        inspection = dict(manifest=manifest, status={"run_id": "demo", "state": "running"})
+        run = self.root / "runs/demo"
+        (run / "artifacts").mkdir(parents=True)
+        (run / "manifest.json").write_text(json.dumps(manifest))
+        metrics = run / "artifacts/metrics.jsonl"
+        metrics.write_text(
+            '{"step":1,"loss":1}\n'
+            * 10000
+            + '{"step":2,"loss":0.4,"secret":"private","invalid":NaN,"done":true}\n'
+            'not json\n{"step":3,"loss":0.2}'
+        )
+        original = monitor._query
+
+        def query(deadline, executable, *args):
+            if args[0] == "pull":
+                self.assertIn("--dry-run", args)
+                return {"target": target}
+            if args[0] == "inspect":
+                return inspection
+            if executable == "ssh":
+                self.assertEqual(args[-3:-1], ("--", "user@worker"))
+                self.assertIn("BatchMode=yes", args)
+                return original(deadline, *shlex.split(args[-1]))
+            return original(deadline, executable, *args)
+
+        with (
+            TestClient(create_app(self.repo, monitor_runs=True)) as client,
+            patch.object(runner, "_executable", return_value="rex"),
+            patch.object(monitor, "_query", side_effect=query) as probe,
+        ):
+            result = client.get(url, headers=self.headers)
+            result.raise_for_status()
+            self.assertNotIn("private", result.text)
+            rows = result.json()["samples"]
+            self.assertEqual(len(rows), 199)
+            self.assertEqual(rows[-1], {"step": 2, "loss": 0.4})
+            manifest["host"] = target["host"] = "user@worker"
+            (run / "manifest.json").write_text(json.dumps(manifest))
+            self.assertEqual(client.get(url, headers=self.headers).json()["samples"], rows)
+            metrics.unlink()
+            self.assertEqual(client.get(url, headers=self.headers).json()["samples"], [])
+            metrics.symlink_to(run / "manifest.json")
+            self.assertEqual(client.get(url, headers=self.headers).status_code, 503)
+            probe.reset_mock()
+            target["repository"] = "https://github.com/example/other"
+            self.assertEqual(client.get(url, headers=self.headers).status_code, 503)
+            self.assertEqual(probe.call_count, 1)
+
+    def test_remote_probe_redacts_devices_and_rechecks_numeric_fields(self):
+        from scientist.progress import _gpus
+
+        devices = {"other": [95, 1, 10], "a": [103, 0, 10], "b": [83, 5, 10], "c": [50, 20, 10]}
+        self.assertEqual(
+            _gpus(["a", "b", "c"], devices),
+            [{"index": 1, "utilization": 83, "used_mib": 5, "total_mib": 10}],
+        )

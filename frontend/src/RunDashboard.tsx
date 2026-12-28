@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 
 import { Discovery, elapsed, useRunPage, type useRunMonitor } from './Runs'
 import type { RepositoryRun } from './types'
+import { Costs, Progress } from './RunDetails'
 import './runDashboard.css'
 
 function LogCommand({ id }: { id: string | null }) {
@@ -54,6 +55,9 @@ function Filter({ label, values, value, change }: {
 
 export function RunDashboard({ repository, monitor, onClose, onInspect }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const [costs, setCosts] = useState(false)
+  const [reload, setReload] = useState(0)
+  const [selected, setSelected] = useState<string | null>(null)
   const [experiment, setExperiment] = useState('')
   const [worker, setWorker] = useState('')
   const [state, setState] = useState('')
@@ -84,15 +88,21 @@ export function RunDashboard({ repository, monitor, onClose, onInspect }: Props)
     || (a.run_id ?? '').localeCompare(b.run_id ?? ''))
 
   const { visible, controls, page } = useRunPage(rows, JSON.stringify([experiment, worker, state, query]))
+  const current = visible.find(row => selected && row.run_id === selected)
   return <dialog className="run-dashboard" ref={dialog} aria-labelledby="run-title"
     onCancel={event => { event.preventDefault(); onClose() }}
     onKeyDown={event => event.stopPropagation()}>
     <header>
       <h2 id="run-title">Runs <span className="muted">/ {repository}</span></h2>
-      <button onClick={() => refresh(visible)} disabled={busy}
-        title="Recheck visible runs, including finished runs">{busy ? 'Checking…' : 'Refresh runs'}</button>
+      <button aria-pressed={costs} onClick={() => { setCosts(!costs); setSelected(null) }}>
+        {costs ? 'Back to runs' : 'Costs'}
+      </button>
+      {costs ? <button onClick={() => setReload(reload + 1)}>Reload costs</button>
+        : <button onClick={() => refresh(visible)} disabled={busy}
+        title="Recheck visible runs, including finished runs">{busy ? 'Checking…' : 'Refresh runs'}</button>}
       <button onClick={onClose}>Close</button>
     </header>
+    {costs ? <Costs key={reload} /> : <>
     <div className="run-dashboard__meta muted">
       Read-only · Checks active runs every 30s · Refresh runs also rechecks this page
       {checked > 0 && <> · Last success {new Date(checked).toLocaleString()}</>}
@@ -119,13 +129,14 @@ export function RunDashboard({ repository, monitor, onClose, onInspect }: Props)
           onClick={() => { setExperiment(''); setWorker(''); setState(''); setSearch('') }}>Clear filters</button>
         <span className="muted" role="status">{rows.length} of {runs.length} runs</span>
       </div>
+      {current && <Progress key={current.run_id + current.source_commit} run={current} />}
       {rows.length === 0 ? <p>{data.pending_count ? 'No matching runs discovered yet.'
             : runs.length ? 'No runs match these filters.' : 'No verified runs in this repository.'}</p>
         : <div key={page} className="run-dashboard__table" tabIndex={0}>
           <table aria-label="Verified runs">
             <thead><tr>
               <th>Experiment / Run ID</th><th>State</th><th>Worker</th><th>Started</th>
-              <th>Elapsed</th><th>Source commit</th><th>Terminal logs</th>
+              <th>Elapsed</th><th>Source commit</th><th>Terminal logs</th><th>Metrics</th>
             </tr></thead>
             <tbody>{visible.map(run => {
               const time = start(run)
@@ -142,11 +153,16 @@ export function RunDashboard({ repository, monitor, onClose, onInspect }: Props)
                   {run.source_commit.slice(0, 12)}
                 </button></td>
                 <td><LogCommand id={run.run_id} /></td>
+                <td>{run.run_id && /^[A-Za-z0-9][A-Za-z0-9_-]{0,78}$/.test(run.run_id) &&
+                  <button aria-pressed={run === current} onClick={() => setSelected(run === current ? null : run.run_id)}>
+                    {run === current ? 'Hide progress' : 'Progress'}
+                  </button>}</td>
               </tr>
             })}</tbody>
           </table>
         </div>}
       {controls}
+    </>}
     </>}
   </dialog>
 }

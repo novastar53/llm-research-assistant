@@ -175,7 +175,20 @@ def check_canvas(browser, folder: Path, dist: Path) -> None:
                 return box.top >= pane.top && box.bottom <= pane.bottom
             })
         }""")
-        box.hover(position=corner)
+
+        def hover_without_highlight(region):
+            page.mouse.move(1, 1)
+            style = """el => {
+                const { backgroundColor, borderColor, outline } = getComputedStyle(el)
+                return [backgroundColor, borderColor, outline,
+                        getComputedStyle(el.querySelector('span')).textDecorationLine]
+            }"""
+            before = region.evaluate(style)
+            region.hover(position=corner)
+            if region.evaluate(style) != before:
+                raise RuntimeError("Hovering must leave repository colors and outlines unchanged")
+
+        hover_without_highlight(box)
         bounds = box.bounding_box()
         page.mouse.down()
         page.mouse.move(bounds["x"] + 38, bounds["y"] + 20, steps=6)
@@ -187,7 +200,7 @@ def check_canvas(browser, folder: Path, dist: Path) -> None:
         page.get_by_role("button", name="Repositories · methods active · 2 visible").wait_for()
         wait_for_focused_box(page, "methods", bounds["width"])
         active = page.get_by_role("button", name="Center repository methods")
-        active.hover(position=corner)
+        hover_without_highlight(active)
         origin = active.bounding_box()
         page.mouse.down()
         page.mouse.move(origin["x"] + 55, origin["y"] + 20, steps=6)

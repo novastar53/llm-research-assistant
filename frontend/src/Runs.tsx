@@ -87,7 +87,7 @@ export function useRunMonitor<T extends RunSummary>(
 
 const PAGE_SIZE = 20
 
-export function useRunPage<T extends RunSummary>(rows: T[], filters: string) {
+export function useRunPage<T,>(rows: T[], filters: string) {
   const [position, setPosition] = useState({ filters, page: 0 })
   const pages = Math.ceil(rows.length / PAGE_SIZE)
   const page = position.filters === filters ? Math.max(0, Math.min(position.page, pages - 1)) : 0

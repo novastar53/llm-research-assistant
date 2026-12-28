@@ -141,7 +141,7 @@ class Rex:
                     host=host,
                     project=project,
                     runner=REX,
-                    profile="train",
+                    profile=option("--profile"),
                     hardware={"passed": passed},
                     required_gpu_count=2,
                     resources=dict(
@@ -160,7 +160,7 @@ class Rex:
                 )
             }
             self.config = {"project": project, "provenance": {"scientist": provenance}}
-            self.target = dict(host=host, root="/workspace/rex", run_id="demo")
+            self.target = dict(host=host, root="/workspace/rex", run_id=option("--run-id"))
             if "--dry-run" in args:
                 return {
                     "target": self.target,
@@ -179,7 +179,7 @@ class Rex:
         inspect = {
             "manifest": dict(
                 host=self.target["host"],
-                run_id="demo",
+                run_id=self.target["run_id"],
                 repository=URL,
                 configuration=self.config,
                 artifact_files=self.artifacts,
@@ -248,8 +248,8 @@ max_hourly_usd=1.1
     monkeypatch.setattr(runpod_ssh, "check_include", lambda *a: None)
     monkeypatch.setattr(runpod_ssh, "connect", lambda *a: True)
 
-    def call(*args, error=None):
-        code = main(["--repo", str(repo), "runpod", *args])
+    def call(*args, error=None, command="runpod"):
+        code = main(["--repo", str(repo), command, *args])
         output = capsys.readouterr()
         assert TOKEN not in output.out + output.err and os.environ["RUNPOD_API_KEY"] == TOKEN
         if error:
@@ -726,3 +726,120 @@ def test_orphans_reject_unlinked_job_status(lab, audit, monkeypatch, status_run_
     report = audit.scan("--check", code=2)
     assert report["candidate_count"] == 0
     assert report["pods"][0]["reason"] == "unverified_run"
+
+
+def test_costs_synced_once_cached_after_release(lab, monkeypatch):
+    d = lab.plan()
+    assert lab.call("costs")["totals"]["rentals"] == 0
+    lab.start(d)
+    lab.collect()
+    lab.release()
+    before = lab.call("costs")
+    assert before["totals"]["billed_usd"] is None
+    assert before["totals"]["estimated_usd"] == d["plan"]["rental"]["offer"]["estimated_window_usd"]
+    calls = []
+    now = datetime.now(UTC)
+    start = (now - timedelta(days=1)).isoformat()
+    end = (now + timedelta(days=1)).isoformat()
+    record = dict(startTime=start, endTime=end, totalAmount="0.1091", podId="pod1")
+    records = [record, dict(record, podId="other", totalAmount="13.50")]
+    original = lab.api.request
+
+    def request(path):
+        if path == "/account":
+            return original(path)
+        assert path.startswith("/billing/pods?bucketSize=day&lastN=")
+        calls.append(path)
+        return dict(
+            records=records,
+            metadata=dict(
+                recordCount=len(records), query=dict(startTime=start, endTime=end, bucketSize="day")
+            ),
+        )
+
+    monkeypatch.setattr(lab.api, "request", request)
+    report = lab.call("costs", "--sync")
+    assert report == lab.call("costs")
+    assert len(calls) == 1
+    assert report["totals"]["billed_count"] == 1
+    for key in ("runs", "repositories", "projects", "experiments"):
+        assert report[key][0]["billed_usd"] == "0.1091"
+    assert report["projects"][0]["project"] == "study"
+    records.append(record)
+    lab.call("costs", "--sync", error="bucket")
+    assert lab.call("costs") == report
+
+
+def sweep_plan(lab, *extra, **kw):
+    return lab.call(
+        "plan",
+        "study",
+        "--sweep-id",
+        "batch",
+        "--profile",
+        "a",
+        "--profile",
+        "b",
+        "--policy",
+        str(lab.policy),
+        *extra,
+        command="sweep",
+        **kw,
+    )
+
+
+def test_sweep_budget_and_approval(lab):
+    sweep_plan(lab, "--budget-usd", "0", error="exceeds")
+    sweep_plan(lab, "--budget-usd", "NaN", error="Invalid USD")
+    sweep_plan(lab, "--budget-usd", "3", "--profile", "a", error="distinct")
+    review = sweep_plan(lab, "--budget-usd", "3", "--project", "thesis")
+    assert all(t["project"] == "thesis" for t in review["plan"]["trials"])
+    lab.call("start", "batch", "--approve", "wrong", command="sweep", error="Approval")
+    assert not lab.api.pod
+
+    def start():
+        return lab.call("start", "batch", "--approve", review["plan_sha256"], command="sweep")
+
+    assert start()["queued"] == 1
+    assert start()["occupied"] == 1  # Even a completed rental occupies a slot until release.
+    assert lab.rex.launched == 1
+    lab.call(
+        "start",
+        "batch-01",
+        "--approve",
+        runpod.digest(review["plan"]["trials"][0]),
+        error="sweep start",
+    )
+
+
+def test_worker_sweep_does_not_relaunch_uncertain_dispatch(lab):
+    review = sweep_plan(lab, "--worker", "local", "--budget-usd", "0")
+    lab.rex.dispatched = True
+    args = ("start", "batch", "--approve", review["plan_sha256"])
+    lab.call(*args, command="sweep", error="connection lost")
+    lab.rex.dispatched = False
+    lab.rex.target["host"] = "changed"
+    result = lab.call(*args, command="sweep")
+    assert result["queued"] == 1 and result["trials"][0]["state"] == "unknown"
+    assert lab.rex.launched == 1
+    lab.rex.target["host"] = "local"
+    assert lab.call(*args, command="sweep")["queued"] == 0
+    assert lab.rex.launched == 2 and not lab.api.pod
+
+
+def test_cost_scope_and_conflicts(lab, tmp_path, capsys):
+    lab.start(lab.plan())
+    directory = tmp_path / ".local/state/scientist/runpod"
+    receipt = json.loads((directory / "demo.json").read_bytes())
+    receipt["plan"].update(repository="github.com/example/second", run_id="second")
+    receipt.update(pod_id="pod2")
+    (directory / "second.json").write_text(json.dumps(receipt))
+    assert lab.call("costs")["totals"]["rentals"] == 1
+    assert main(["runpod", "costs"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert len(report["experiments"]) == len(report["repositories"]) == 2
+    assert report["projects"][0]["rentals"] == 2
+    receipt["pod_id"] = "pod1"
+    (directory / "second.json").write_text(json.dumps(receipt))
+    assert lab.call("costs")["totals"]["rentals"] == 0
+    lab.call("costs", "--run-id", "demo", error="No matching rental")

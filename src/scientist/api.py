@@ -121,6 +121,8 @@ def create_app(
     dist = Path(static_dir) if static_dir is not None else _default_static_dir()
 
     inspection = threading.Lock()
+    sampling = threading.Lock()
+    billing = threading.Lock()
     run_caches = monitor.RunCaches()
 
     def expire_idle() -> None:
@@ -145,7 +147,11 @@ def create_app(
     async def explorer_guard(request: Request, call_next: Any) -> Any:
         nonlocal order
         sharing = request.url.path.rstrip("/") == "/api/selection"
-        monitoring = bool(re.fullmatch(r"/api/(?:experiments/[^/]+/)?runs/?", request.url.path))
+        monitoring = bool(
+            re.fullmatch(
+                r"/api/(?:experiments/[^/]+/)?runs(?:/costs|/[^/]+/progress)?/?", request.url.path
+            )
+        )
         local_scan = request.url.path.rstrip("/") in {
             "/api/search",
             "/api/canvas",
@@ -400,15 +406,38 @@ def create_app(
     def get_runs(request: Request, experiment_id: str) -> JSONResponse:
         return inspect_runs(request, experiment_id)
 
-    def inspect_runs(request: Request, experiment_id: str | None) -> JSONResponse:
+    @app.get("/api/runs/costs")
+    def costs(request: Request) -> JSONResponse:
+        return inspect_runs(request, None, costs=True)
+
+    @app.get("/api/runs/{run_id}/progress")
+    def progress(request: Request, run_id: str) -> JSONResponse:
+        return inspect_runs(request, None, run_id=run_id)
+
+    def inspect_runs(
+        request: Request, experiment_id: str | None, *, costs=False, run_id=None
+    ) -> JSONResponse:
         if not monitor_runs:
             return JSONResponse(_error_body("disabled", "Run monitoring is disabled"), 404)
         if request.headers.get("x-scientist-monitor") != "1":
             return JSONResponse(_error_body("forbidden", "Use the Explorer Runs panel"), 403)
-        if not inspection.acquire(blocking=False):
+        lock = billing if costs else sampling if run_id is not None else inspection
+        if not lock.acquire(blocking=False):
             return JSONResponse(_error_body("busy", "Another run check is in progress"), 429)
         try:
             path = request.state.research_repo.path
+            if costs:
+                from . import runner
+                from .costs import report
+
+                identity = runner._repository_identity(
+                    request.state.research_repo.remote_url("origin")
+                )
+                return JSONResponse(report(Path.home() / ".local/state/scientist/runpod", identity))
+            if run_id is not None:
+                from .progress import read
+
+                return JSONResponse(read(path, run_id))
             recheck = request.query_params.getlist("recheck")
             return JSONResponse(run_caches.read(path, experiment_id, recheck))
         except ScientistError:
@@ -416,7 +445,7 @@ def create_app(
                 _error_body("unavailable", "Check rex version, Git origin and worker access"), 503
             )
         finally:
-            inspection.release()
+            lock.release()
 
     @app.get("/api/experiments/{experiment_id}/commits")
     def list_commits(request: Request, experiment_id: str) -> list[dict[str, str]]:

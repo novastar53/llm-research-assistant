@@ -235,3 +235,120 @@ without returning a misleading partial report.
   disposable local CPU lifecycle with rex 0.2.0 and rsync 3, set
   `SCIENTIST_TEST_RUNPOD_REX` to the executable path and run
   `pytest -q tests/test_runpod_local.py`. Neither test rents hardware.
+
+## Sweep several profiles
+
+Define named rex 0.2.0 profiles in the experiment's committed `remote.toml`.
+For example, if the existing command accepts a learning rate, add these tables.
+
+```toml
+[profiles.slow.run]
+command = ["python3", "train.py", "--lr", "0.001"]
+
+[profiles.fast.run]
+command = ["python3", "train.py", "--lr", "0.01"]
+```
+
+Preview both profiles on an authorized local worker. No rental is possible
+with this example. Review the commit, commands, worker and per-run resources.
+
+```bash
+scientist --repo . sweep plan baseline --sweep-id rates-01 \
+  --profile slow --profile fast --worker local --max-parallel 1 \
+  --project learning-rates --budget-usd 0
+```
+
+After authorization, use the top-level `plan_sha256` from that preview.
+
+```bash
+scientist --repo . sweep start rates-01 --approve "$reviewed_sha" --wait-seconds 60
+scientist --repo . sweep status rates-01
+```
+
+- Each of 1–32 distinct profiles runs at the same commit, with IDs such as
+  `rates-01-01` and `rates-01-02`. Supply `--revision FULL_SHA` for an older pin.
+  An external `--config` is bound by digest as in a single run.
+- Launches are sequential and jobs are detached. Up to `--max-parallel`
+  jobs can overlap within this sweep (default one). Repeated `--worker`
+  aliases rotate in priority across trials. Each trial uses the first match.
+  Workers can be shared. Check that they have capacity for concurrent jobs.
+- By default start fills available slots and returns. The optional wait
+  keeps checking for slots while trials are queued. Individual operations
+  can extend beyond the wait. No daemon runs after exit. Resume with the
+  same approved start command. An ambiguous dispatch holds a slot until
+  verified. Never delete receipts to force a retry.
+- Adding the controller `--policy` allows quoting a Pod for any trial
+  without a matching worker. A nonzero budget alone never authorizes
+  payment. Approve the exact combined plan, including each stop time,
+  before starting. The budget limits the **sum of quoted rental windows**.
+  Actual charges may differ and persistent storage continues to accrue.
+  Existing workers contribute zero additional Runpod rental spend.
+- Rental slots remain occupied until explicit release. Use the individual
+  `scientist runpod status`, `collect` and `release` commands above with
+  each child run ID. Quotes expire within ten minutes of planning, even for
+  queued trials. For expired trials, review a fresh sweep of only the
+  outstanding profiles. No automatic renewal, cleanup or replacement occurs.
+  Plans live under `~/.local/state/scientist/runpod/sweeps/` on the controller.
+
+## Track Runpod costs
+
+```bash
+scientist runpod costs
+scientist --repo . runpod costs --sync
+scientist --repo . runpod costs --run-id rates-01-01
+```
+
+The first command groups allocated rentals recorded on this controller,
+including released Pods, by repository, experiment, project and run.
+An experiment ID in two repositories stays separate. Use the same
+`--project` on single or sweep plans to combine a research project across
+repositories. The default is the rex project name. Legacy entries use
+`unassigned`. Unallocated quotes and existing workers are excluded.
+
+Only `--sync` contacts Runpod. It requires `RUNPOD_API_KEY` with
+`account:read` and `billing:read` and uses the current account's
+[Pod billing history](https://docs.runpod.io/api-reference-v2/billing/get-pod-billing-history).
+Scientist sums provider totals for matching Pods and caches each amount
+and timestamp in the private controller directory under `runpod/billing/`.
+A scoped sync can still request the account's daily records. Use
+`--run-id` to narrow a large response to one Pod. Unrelated records are discarded.
+
+The estimate covers the quoted running window. Billed amounts include
+reported storage and may lag. Missing records preserve the previous
+timestamp and value, or remain unknown if never reported. Check
+`billed_count` against `rentals` before interpreting totals. The Explorer
+shows this repository's share of each project under **Runs → Costs**.
+Select **Run** for individual sync times. No billing key is needed by the UI.
+
+## Show live progress
+
+Start the Explorer with `--monitor-runs` on the trusted rex controller.
+Append one newline-terminated JSON object per sample in the job.
+
+```python
+import json
+import os
+from pathlib import Path
+
+metrics = Path(os.environ["REX_ARTIFACTS"]) / "metrics.jsonl"
+with metrics.open("a", encoding="utf-8") as stream:
+    for step, loss in enumerate(losses):
+        print(json.dumps({"step": step, "loss": float(loss)}), file=stream, flush=True)
+```
+
+Choose **Runs → Progress** on a verified run, then select a metric.
+The probe reads up to 128 KiB from the tail and considers the last 200
+complete lines. Keep lines under 8 KiB, with a numeric `step` and at least
+one finite numeric metric among the first 32 fields. Use short printable
+ASCII names. Avoid sensitive data. Incomplete or malformed lines are skipped.
+Progress is provisional. Preserve final evidence with a verified pull.
+
+The Explorer checks the registered target with `rex pull --dry-run` and
+verifies its manifest and reachable Git pin with `rex inspect`. A fixed
+Python 3 probe runs locally or via noninteractive SSH. It reads only the
+run manifest and the fixed metrics path. While running, NVIDIA devices
+assigned by rex can report instantaneous utilization and memory through
+`nvidia-smi`. These are device-wide readings. Missing readings stay blank.
+The tab checks again five seconds after a successful active sample and backs
+off after errors. It stores no telemetry history. A released or unreachable
+worker may no longer serve progress.

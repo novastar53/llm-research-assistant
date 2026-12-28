@@ -77,7 +77,7 @@ def _match(repo, binary, plan):
     return _run(repo, binary, plan, match=True)["rex"]["hardware"]["passed"]
 
 
-def _plan(repo, args, api, path, state):
+def preview_plan(repo, args, api):
     binary = runner._executable(args.rex, resources=True)
     _available(binary, args.run_id)
     pin = repo.get_experiment(args.id).commit if not args.revision else args.revision
@@ -158,13 +158,15 @@ def _plan(repo, args, api, path, state):
             re.fullmatch(r"/workspace/[A-Za-z0-9_-]+", root),
             "Set remote.root to /workspace/rex or another direct child of /workspace",
         )
+    group = args.project or request["config"]["project"]["name"]
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,78}", group), "Invalid project name")
     plan.update(
+        project=group,
         repository=preview["repository"],
         rex_plan_sha256=preview["plan_sha256"],
         root=root,
         config_sha256=digest(request["config"]),
     )
-    _save(path, state, plan=plan, phase="planned")
     return {"plan": plan, "plan_sha256": digest(plan), "offers": offers, "dry_run": preview["rex"]}
 
 
@@ -473,7 +475,9 @@ def _dispatch(repo_path, args, api, path, state):
     repo = ResearchRepository(repo_path, use_replace_refs=False)
     if args.action == "plan":
         require(not path.exists(), "Run ID already planned. Use a fresh ID")
-        return _plan(repo, args, api, path, state)
+        review = preview_plan(repo, args, api)
+        _save(path, state, plan=review["plan"], phase="planned")
+        return review
     require(path.is_file(), "No Runpod receipt for this run ID")
     state.update(json.loads(path.read_text()))
     plan = state["plan"]
@@ -485,6 +489,7 @@ def _dispatch(repo_path, args, api, path, state):
     if "rental" in plan:
         require(re.fullmatch(r"scientist-[a-f0-9]{20}", plan["host"]), "Invalid Pod alias")
     if args.action == "start":
+        require("sweep_id" not in plan, "Use scientist sweep start for this run")
         return _start(repo, args, api, path, state)
     if args.action == "release":
         return _release(args, api, path, state)
@@ -497,26 +502,35 @@ def execute(repo_path, args):
     state = {}
     try:
         root = Path.home() / ".local/state/scientist/runpod"
-        scanning = args.action == "orphans"
-        if not scanning:
+        scanning = args.action in ("orphans", "costs")
+        if not scanning and args.command != "sweep":
             require(
                 re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,78}", args.run_id), "Invalid rex run ID"
             )
+        if not scanning:
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(
             not root.is_symlink()
             and (not root.exists() or (root.is_dir() and not root.stat().st_mode & 0o077)),
             "Use a private Runpod receipt directory (0700)",
         )
+        if args.command == "sweep":
+            from .sweep import sweep
+
+            return sweep(repo_path, args, Client(token), root)
         if scanning:
             from .runpod_orphans import scan
 
-            require(args.grace_minutes >= 0, "--grace-minutes must be nonnegative")
             identity = None
             if args.repo is not None:
                 repo = ResearchRepository(repo_path, use_replace_refs=False)
                 identity = runner._repository_identity(repo.remote_url(args.remote))
             api = Client(token)
+            if args.action == "costs":
+                from .costs import report
+
+                return report(root, identity, api if args.sync else None, args.run_id)
+            require(args.grace_minutes >= 0, "--grace-minutes must be nonnegative")
             return scan(root, api, _account(api), identity, args)
         path = root / (args.run_id + ".json")
         with path.with_suffix(".lock").open("a") as lock:

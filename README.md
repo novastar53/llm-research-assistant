@@ -827,6 +827,12 @@ It flags running Pods with finished jobs, missed stops and retained storage.
 Use `--check` to signal findings with exit code 2. The command never stops
 or deletes a Pod.
 
+For a [profile sweep](docs/runpod.md#sweep-several-profiles), use
+`scientist sweep plan` with one pinned experiment, multiple profiles, a
+parallelism limit and a shared Runpod quote budget. Review the combined
+plan before launching. Use `scientist runpod costs` for local estimates and
+last known charges by run, experiment, repository and project.
+
 ### Monitor runs in the Explorer
 
 Start the Explorer on the rex controller with `scientist serve --monitor-runs`
@@ -839,6 +845,13 @@ registered for the selected repository.
   combine filters for experiment, worker and state. Click a
   source commit to inspect the exact revision used by the run. **Copy command**
   copies `rex stream RUN_ID` for use in a terminal on the controller.
+- Click **Progress** beside one run to see training curves and current GPU
+  utilization and memory. [Emit numeric metrics](docs/runpod.md#show-live-progress)
+  to `$REX_ARTIFACTS/metrics.jsonl` with rex 0.2.0. Sampling pauses in hidden
+  tabs and stops when the panel closes or the job finishes.
+- Choose **Costs** for the active repository's Runpod estimates, reported
+  charges and billing coverage. [Sync charges](docs/runpod.md#track-runpod-costs)
+  on the controller, then click **Reload costs**. The browser reads local records.
 - Close the dashboard to see running (▶) and failed (×) counts on graph nodes.
   These reflect the last dashboard snapshot of discovered runs across **all commits**.
   Reopen **Runs** to update them. Execution state is separate from scientific status.
@@ -869,10 +882,12 @@ Unverified records are counted separately from failures. A failed refresh
 marks the previous snapshot stale. Slow workers may delay discovery and
 leave individual active rows stale.
 
-Use a supported rex build on PATH or set `SCIENTIST_REX`. The server permits one monitoring
-request at a time. It checks matching Git `origin` records with up to four
+Use a supported rex build on PATH or set `SCIENTIST_REX`. The server permits one run listing
+at a time. It checks matching Git `origin` records with up to four
 concurrent inspections, eight seconds per list or inspect call and a shared
-30-second rex budget. The adapter only invokes version, list and inspect.
+30-second rex budget. Listing uses version, list and inspect.
+A selected progress panel has a separate limit of one sample at a time and
+also uses a rex pull dry run and a read-only local or SSH probe.
 Logs, diagnostics, artifact downloads and job controls stay outside the UI.
 The `scientist runs` CLI continues to query rex directly.
 

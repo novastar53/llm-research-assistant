@@ -8,6 +8,7 @@ import pytest
 from conftest import add_experiment, advance_branch, run_git
 
 from scientist.cli import main
+from scientist.progress import read
 
 
 def test_local_worker_lifecycle(repo, tmp_path, monkeypatch, capsys):
@@ -24,6 +25,7 @@ def test_local_worker_lifecycle(repo, tmp_path, monkeypatch, capsys):
     script = """import os
 from pathlib import Path
 assert 'RUNPOD_API_KEY' not in os.environ
+Path(os.environ['REX_ARTIFACTS'],'metrics.jsonl').write_text('{"step":1,"loss":0.5}' + chr(10))
 Path(os.environ['REX_ARTIFACTS'],'value.txt').write_text(str(sum(range(10))))
 """
     advance_branch(repo, "experiments/cpu", "compute.py", script)
@@ -40,13 +42,17 @@ repository = "{mirror.as_uri()}"
 root = "{tmp_path}/worker"
 [run]
 command = ["python3","compute.py"]
+[profiles.small.run]
+command = ["python3","compute.py","small"]
+[profiles.large.run]
+command = ["python3","compute.py","large"]
 """,
     )
     run_git(repo, "clone", "--bare", str(repo), str(mirror))
     run_git(repo, "remote", "add", "origin", mirror.as_uri())
 
-    def call(*args):
-        code = main(["--repo", str(repo), "runpod", *args])
+    def call(*args, command="runpod"):
+        code = main(["--repo", str(repo), command, *args])
         output = capsys.readouterr()
         assert code == 0, output.err
         return json.loads(output.out)
@@ -67,3 +73,38 @@ command = ["python3","compute.py"]
     assert (
         tmp_path / "downloads/demo" / result["snapshot"]["snapshot"] / "artifacts/value.txt"
     ).read_text() == "45"
+    assert read(repo, "demo")["samples"] == [{"step": 1, "loss": 0.5}]
+    review = call(
+        "plan",
+        "cpu",
+        "--revision",
+        pin,
+        "--sweep-id",
+        "batch",
+        "--worker",
+        "local",
+        "--profile",
+        "small",
+        "--profile",
+        "large",
+        "--budget-usd",
+        "0",
+        command="sweep",
+    )
+    result = call(
+        "start",
+        "batch",
+        "--approve",
+        review["plan_sha256"],
+        "--wait-seconds",
+        "15",
+        command="sweep",
+    )
+    assert result["queued"] == 0 and result["occupied"] == 1
+    assert [row["run_id"] for row in result["trials"]] == ["batch-01", "batch-02"]
+    for _ in range(20):
+        status = call("status", "batch", command="sweep")
+        if not status["occupied"]:
+            break
+        time.sleep(0.25)
+    assert [row["run"]["state"] for row in status["trials"]] == ["completed"] * 2
