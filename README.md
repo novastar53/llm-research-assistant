@@ -1165,6 +1165,44 @@ It reports raw bytes and per-file gzip estimates. These exclude dynamic
 imports, fonts, HTML and API responses. Use the browser network panel to
 check the actual transfers. Bundle sizes do not measure elapsed time or RAM.
 
+### Graph rendering and benchmark
+
+Below 35% zoom, experiment cards show the ID and branch controls. Selected
+cards and search matches keep full details. Zoom in to restore all details.
+With at least 250 experiments visible after branch collapse, the Experiments
+view mounts only cards and edges in the viewport. The minimap still covers
+the whole projection. Use **Fit selected** or search to reach offscreen cards.
+Literature and Combined keep their full citation paths mounted.
+
+The Explorer reuses the last layout while the ordered experiment IDs and
+edge endpoints stay the same. Moving a single selection updates the two
+affected cards. A long sequence of extensions uses an iterative layout.
+
+To measure the graph in your browser, run the following from the repository
+root after installing the usual frontend dependencies.
+
+```sh
+cd frontend
+node benchmarks/graph.mjs
+```
+
+Open [the benchmark](http://127.0.0.1:4174/benchmarks/graph.html) in a
+foreground tab. Choose 100, 500, 1,000 or 5,000 synthetic experiments and
+click **Run benchmark**. The temporary production build uses the real graph
+and minimap without reading a repository or changing the Explorer build.
+For comparisons, reload between runs and use the same browser and machine.
+
+- Startup runs from mounting the graph to a stable overview. The initial
+  and focused counts include experiment cards only. At minimum zoom the
+  overview may show part of a large graph.
+- Selection measures time to the first animation frame showing each of
+  nine alternating selections in the DOM. Navigation includes the 220 ms
+  fit animation and two stable frames, excluding agent and network time.
+- Moving frame intervals sample three animated pan and zoom transitions.
+  Lower intervals are smoother. These samples do not measure GPU paint time.
+- Heap is a single approximate browser reading in MiB when supported.
+  A missing reading is reported as `null`. It excludes native and GPU memory.
+
 ### Manual browser smoke test
 
 1. Create a demo repository, run `scientist create baseline`, two `extend`s

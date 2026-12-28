@@ -1,8 +1,8 @@
-import { Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow } from '@xyflow/react'
-import type { Edge as FlowEdge, Node, NodeProps, ReactFlowInstance } from '@xyflow/react'
+import { Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, useStore } from '@xyflow/react'
+import type { Edge as FlowEdge, Node, NodeProps, NodeMouseHandler, ReactFlowInstance } from '@xyflow/react'
 import { TraversalMenu } from './TraversalMenu'
 import type { MenuPosition } from './TraversalMenu'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { GraphNavigation } from './agent'
 import { restoreViewport, route, sessionKey } from './workspace'
@@ -18,14 +18,18 @@ import type { RunIndicator } from './runIndicators'
 import type { Graph } from './types'
 
 export type ExperimentFlowNode = Node<
-  { combined?: boolean; runs?: RunIndicator; status: Status; title: string; expId: string; commit: string; match?: boolean; dimmed?: boolean; hidden?: number; revealed?: boolean; toggle?: () => void },
+  { combined?: boolean; runs?: RunIndicator; status: Status; title: string; expId: string; commit: string; match?: boolean; hidden?: number; revealed?: boolean; toggle?: (id: string) => void },
   'experiment'
 >
 
+// Only cross the detail boundary on zoom. Panning does not update card content.
+const isOverview = (state: { transform: [number, number, number] }) => state.transform[2] < 0.35
+
 function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
+  const compact = useStore(isOverview) && !selected && !data.match
   return (
     <div
-      className={`exp-node${selected ? ' exp-node--selected' : ''}${data.match ? ' exp-node--match' : ''}${data.dimmed ? ' exp-node--dimmed' : ''}`}
+      className={`exp-node${selected ? ' exp-node--selected' : ''}${data.match ? ' exp-node--match' : ''}${compact ? ' exp-node--compact' : ''}`}
       style={
         data.match
           ? {
@@ -40,16 +44,18 @@ function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
     >
       <Handle type="target" position={Position.Left} />
       {data.combined && <Handle type="target" id="paper" position={Position.Top} />}
-      <div className="exp-node__title">{data.title}</div>
-      <div className="exp-node__id">{data.expId}</div>
-      <StatusLabel status={data.status} />
-      {data.runs && <span className="run-indicator" title={data.runs.label} aria-label={data.runs.label} role="img">
-        {data.runs.running > 0 && <span>▶ {data.runs.running}</span>}
-        {data.runs.failed > 0 && <span className="error">× {data.runs.failed}</span>}
-      </span>}
-      <div className="exp-node__commit" title={`commit ${data.commit}`}>
-        {data.commit.slice(0, 12)}
-      </div>
+      {compact ? <div className="exp-node__title" title={data.title}>{data.expId}</div> : <>
+        <div className="exp-node__title">{data.title}</div>
+        <div className="exp-node__id">{data.expId}</div>
+        <StatusLabel status={data.status} />
+        {data.runs && <span className="run-indicator" title={data.runs.label} aria-label={data.runs.label} role="img">
+          {data.runs.running > 0 && <span>▶ {data.runs.running}</span>}
+          {data.runs.failed > 0 && <span className="error">× {data.runs.failed}</span>}
+        </span>}
+        <div className="exp-node__commit" title={`commit ${data.commit}`}>
+          {data.commit.slice(0, 12)}
+        </div>
+      </>}
       {data.toggle && (
         <button className="branch-toggle nodrag nopan" aria-expanded={data.hidden === undefined || data.revealed}
           disabled={data.revealed}
@@ -57,7 +63,7 @@ function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
             : `Expand ${data.expId} (${data.hidden} hidden)`}
           title={data.revealed ? 'Temporarily open for matches' : data.hidden === undefined ? 'Collapse descendants' : `Expand branch · ${data.hidden} hidden`}
           onKeyDown={event => event.stopPropagation()}
-          onClick={event => { event.stopPropagation(); data.toggle?.() }}>
+          onClick={event => { event.stopPropagation(); data.toggle?.(data.expId) }}>
           {data.hidden === undefined ? '−' : `+ ${data.hidden}`}
         </button>
       )}
@@ -67,8 +73,41 @@ function ExperimentNode({ data, selected }: NodeProps<ExperimentFlowNode>) {
 }
 
 type FlowNode = ExperimentFlowNode | PaperNode
-const nodeTypes = { experiment: ExperimentNode, paper: PaperCard }
+const nodeTypes = { experiment: memo(ExperimentNode), paper: memo(PaperCard) }
 const edgeTypes = { citation: CitationPath }
+
+// Offscreen nodes cannot be measured by ResizeObserver. Supply the fixed card
+// and handle geometry so Fit selected, crossing edges and the minimap still work.
+const card = { width: 180, height: 144 }
+const handles: ExperimentFlowNode['handles'] = [
+  { type: 'target', position: Position.Left, x: -2, y: 69, width: 6, height: 6 },
+  { type: 'source', position: Position.Right, x: 176, y: 69, width: 6, height: 6 },
+]
+const cullingThreshold = 250
+
+function sameTopology(a: Graph, b: Graph) {
+  return a.nodes.length === b.nodes.length && a.edges.length === b.edges.length &&
+    a.nodes.every((n, i) => n.manifest.id === b.nodes[i].manifest.id) &&
+    a.edges.every((e, i) => e.source === b.edges[i].source && e.target === b.edges[i].target)
+}
+
+// Reuse only the last committed projection. Never mutate a prior render's
+// arrays or retain per-selection entries across a browsing session.
+function mapShared<T, R>(items: T[], previous: R[] | undefined, project: (item: T, old?: R) => R): R[] {
+  const prior = previous ?? []
+  let next: R[] | undefined = prior.length === items.length ? undefined : []
+  for (let i = 0; i < items.length; i++) {
+    const value = project(items[i], prior[i])
+    if (!next && value !== prior[i]) next = prior.slice(0, i)
+    next?.push(value)
+  }
+  return next ?? prior
+}
+
+function minimapColor(node: FlowNode) {
+  if (node.type === 'paper') return 'var(--paper)'
+  return node.selected ? 'var(--accent)' : node.data.match ? '#f5b942' : 'var(--muted)'
+}
 
 interface GraphPaneProps {
   navigation?: GraphNavigation
@@ -103,10 +142,24 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
   const layout = useMemo(() => mode !== 'experiments'
     ? paperLayout(visible, matches?.sources ?? [], mode, focus, page) : undefined,
   [visible, matches, mode, focus, page])
+  const priorLayout = useRef<{ graph: Graph; positions: ReturnType<typeof layoutGraph> }>()
+  const positioned = useMemo(() => {
+    if (layout) return layout.experiments
+    const last = priorLayout.current
+    return last && sameTopology(last.graph, visible) ? last.positions : layoutGraph(visible)
+  }, [layout, visible])
+  useLayoutEffect(() => {
+    priorLayout.current = layout ? undefined : { graph: visible, positions: positioned }
+  }, [layout, visible, positioned])
+  const byId = useMemo(() => new Map(visible.nodes.map(n => [n.manifest.id, n])), [visible])
+  const cull = mode === 'experiments' && positioned.length >= cullingThreshold
   const [flow, setFlow] = useState<{ mode: GraphMode; instance: ReactFlowInstance<FlowNode> } | null>(null)
   const handleInit = useCallback((instance: ReactFlowInstance<FlowNode>) => {
+    // The initial viewport may contain no cards at all. In that case a
+    // measurement-triggered fit would wait forever for a mounted node.
+    if (cull && !experimentView.current) void instance.fitView()
     setFlow({ mode, instance })
-  }, [mode])
+  }, [mode, cull])
   const [fit, setFit] = useState<string[] | null>(null)
   useEffect(() => setPage(0), [focus, report])
   useEffect(() => {
@@ -148,11 +201,30 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
       void flow.instance.fitView({
         nodes: fit.length ? fit.map(id => ({ id })) : undefined,
         padding: 0.22, maxZoom: 1.3, duration: 220,
+        // A smooth flight between distant cards zooms out to show the
+        // entire route, mounting thousands of cards just for the transition.
+        interpolate: cull ? 'linear' : 'smooth',
       })
       setFit(null)
     })
     return () => cancelAnimationFrame(frame)
-  }, [fit, view, layout, flow, mode])
+  }, [fit, view, layout, flow, mode, cull])
+
+  const toggleBranch = useCallback((id: string) => {
+    setCollapsed(previous => {
+      const next = new Set(previous)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+    setFit([])
+  }, [])
+  const nodeClick = useCallback<NodeMouseHandler<FlowNode>>((event, node) => {
+    if (node.type !== 'paper') onSelect(node.id, event.metaKey || event.ctrlKey)
+  }, [onSelect])
+  const nodeMenu = useCallback<NodeMouseHandler<FlowNode>>((event, node) => {
+    event.preventDefault()
+    if (node.type !== 'paper' && !literature) setMenu({ anchor: node.id, x: event.clientX, y: event.clientY })
+  }, [literature])
 
   function changeBranches(next: ReadonlySet<string>, targets: string[] = []) {
     setCollapsed(next)
@@ -163,81 +235,61 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
   // dark arrowheads on a dark canvas would vanish; theme the marker only
   const arrowColor = theme === 'dark' ? '#94a3b8' : '#374151'
   const dotColor = theme === 'dark' ? '#39404e' : '#c9cdd4'
-  const nodes = useMemo<ExperimentFlowNode[]>(() => {
-    const positioned = layout?.experiments ?? layoutGraph(view.graph)
-    const byId = new Map(visible.nodes.map(node => [node.manifest.id, node]))
-    return positioned.map((position) => {
-      const node = byId.get(position.id)
-      return {
-        id: position.id,
-        type: 'experiment' as const,
-        // Match the fixed .exp-node card size so MiniMap has dimensions before measurement.
-        width: 180,
-        height: 144,
-        position: { x: position.x, y: position.y },
-        className: [
-          position.id === selectedId && 'experiment-active',
-          searchMatches.has(position.id) && 'react-flow-node--search-match',
-        ].filter(Boolean).join(' '),
-        style: searchMatches.has(position.id)
-          ? { zIndex: 10 }
-          : undefined,
-        data: {
-          combined,
-          title: node?.manifest.title ?? position.id,
-          expId: position.id,
-          runs: runIndicators?.get(position.id),
-          status: node?.manifest.status ?? 'unspecified',
-          revealed: collapsed.has(position.id) && !effective.has(position.id),
-          hidden: view.counts.get(position.id),
-          toggle: !literature && index.children.has(position.id) ? () => {
-            const next = new Set(collapsed)
-            if (!next.delete(position.id)) next.add(position.id)
-            changeBranches(next)
-          } : undefined,
-          commit: node?.commit ?? '',
-          match: searchMatches.has(position.id),
-          dimmed: (hasSearch || highlighting) && !included.has(position.id)
-            && !searchMatches.has(position.id),
-        },
-        selected: included.has(position.id),
-        ariaLabel: position.id === selectedId ? position.id + " (inspecting)" : position.id,
-      }
-    })
-  }, [view, visible, layout, literature, combined, index, collapsed, effective, runIndicators, selectedId, included, searchMatches, hasSearch, highlighting])
+  const lastNodes = useRef<ExperimentFlowNode[]>()
+  const nodes = useMemo(() => mapShared(positioned, lastNodes.current, ({ id, x, y }, old): ExperimentFlowNode => {
+    const node = byId.get(id)!
+    const selected = included.has(id)
+    const active = selectedId === id
+    const match = searchMatches.has(id)
+    const status = node.manifest.status ?? 'unspecified'
+    const runs = runIndicators?.get(id)
+    const hidden = view.counts.get(id)
+    const revealed = collapsed.has(id) && !effective.has(id)
+    const toggle = !literature && index.children.has(id) ? toggleBranch : undefined
+    const ariaLabel = active ? id + ' (inspecting)' : id
+    const data = old?.data
+    if (old && data && old.id === id && old.position.x === x && old.position.y === y &&
+      !!old.handles === cull && old.selected === selected && old.ariaLabel === ariaLabel &&
+      data.combined === combined && data.match === match && data.status === status &&
+      data.commit === node.commit && data.title === node.manifest.title && data.runs === runs &&
+      data.hidden === hidden && data.revealed === revealed && data.toggle === toggle) return old
+    return {
+      id, type: 'experiment', ...card, position: { x, y }, selected, ariaLabel,
+      ...(cull && { measured: card, handles }),
+      className: [active && 'experiment-active', match && 'react-flow-node--search-match'].filter(Boolean).join(' '),
+      data: { combined, title: node.manifest.title, expId: id, runs, status, revealed, hidden, toggle,
+        commit: node.commit, match },
+    }
+  }), [positioned, byId, included, selectedId, searchMatches, runIndicators, view, collapsed, effective,
+    literature, index, toggleBranch, combined, cull])
+  useLayoutEffect(() => { lastNodes.current = nodes }, [nodes])
 
-  const displayed = useMemo<FlowNode[]>(() => layout ? [
-    ...nodes,
-    ...layout.papers.map(({ id, paper, count, lane, position }): PaperNode => ({
-      id, type: 'paper', position, width: 214, height: 128, selectable: false, focusable: false,
-      data: { paper, count, lane, open: papers.open },
-    })),
-  ] : nodes, [nodes, layout, papers.open])
+  const paperNodes = useMemo(() => layout?.papers.map(({ id, paper, count, lane, position }): PaperNode => ({
+    id, type: 'paper', position, width: 214, height: 128, selectable: false, focusable: false,
+    data: { paper, count, lane, open: papers.open },
+  })), [layout, papers.open])
+  const displayed = useMemo<FlowNode[]>(() => paperNodes ? [...nodes, ...paperNodes] : nodes, [nodes, paperNodes])
 
-  const edges = useMemo<FlowEdge[]>(
-    () =>
-      literature ? [] : view.graph.edges.map((edge) => {
-        const internal = included.has(edge.source) && included.has(edge.target)
-        const match = searchMatches.has(edge.source) || searchMatches.has(edge.target)
-        return {
-          id: `${edge.source}->${edge.target}`,
-          source: edge.source,
-          target: edge.target,
-          className: internal ? 'selection-edge' : match ? 'search-edge--match'
-            : (highlighting || hasSearch) ? 'search-edge--dimmed' : undefined,
-          type: 'smoothstep' as const,
-          pathOptions: { borderRadius: 3 },
-          markerEnd: {
-            type: MarkerType.ArrowClosed, width: 18, height: 18,
-            color: internal ? (theme === 'dark' ? '#6ea8fe' : '#2563eb') : arrowColor,
-          },
-        }
-      }),
-    [view, literature, arrowColor, hasSearch, searchMatches, included, highlighting, theme],
-  )
+  const group = highlighting ? included : undefined
+  const lastEdges = useRef<FlowEdge[]>()
+  const edges = useMemo(() => literature ? [] : mapShared(view.graph.edges, lastEdges.current, (edge, old) => {
+    const { source, target } = edge
+    const internal = group?.has(source) && group.has(target)
+    const match = searchMatches.has(source) || searchMatches.has(target)
+    const className = internal ? 'selection-edge' : match ? 'search-edge--match' : undefined
+    const color = internal ? (theme === 'dark' ? '#6ea8fe' : '#2563eb') : arrowColor
+    if (old && old.source === source && old.target === target && old.className === className &&
+      typeof old.markerEnd === 'object' && old.markerEnd.color === color) return old
+    return {
+      id: source + '->' + target, source, target, className, type: 'smoothstep',
+      pathOptions: { borderRadius: 3 },
+      markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18, color },
+    }
+  }), [view, literature, group, searchMatches, theme, arrowColor])
+  useLayoutEffect(() => { lastEdges.current = edges }, [edges])
 
-  const displayedEdges = useMemo(() => layout
-    ? [...edges, ...citationEdges(layout.links, combined)] : edges, [layout, edges, combined])
+  const citations = useMemo(() => layout && citationEdges(layout.links, combined), [layout, combined])
+  const displayedEdges = useMemo(() => citations ? [...edges, ...citations] : edges, [edges, citations])
 
   return (
     <div className="graph-pane">
@@ -270,8 +322,9 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
       {layout && <PaperControls view={papers} matches={matches} layout={layout} setPage={setPage} />}
       {menu && <TraversalMenu {...menu} graph={graph} included={included}
         apply={onTraverse} close={() => setMenu(null)} />}
-      <div className="graph-canvas">
+      <div className="graph-canvas" data-highlight={highlighting || hasSearch || undefined}>
         <ReactFlow<FlowNode> key={mode}
+          onlyRenderVisibleElements={cull}
           edgeTypes={edgeTypes}
           onInit={handleInit}
           nodes={displayed}
@@ -280,7 +333,7 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
           colorMode={theme}
           nodesDraggable={false}
           nodesConnectable={false}
-          fitView={!!layout || !experimentView.current}
+          fitView={!cull && (!!layout || !experimentView.current)}
           defaultViewport={layout ? undefined : experimentView.current}
           onMoveEnd={(_, view) => {
             if (layout) return
@@ -292,23 +345,19 @@ export function GraphPane({ navigation, papers, runIndicators, graph, selectedId
           }}
           minZoom={0.01}
           maxZoom={2}
-          onNodeContextMenu={(event, node) => {
-            event.preventDefault()
-            if (node.type === 'paper' || literature) return
-            setMenu({ anchor: node.id, x: event.clientX, y: event.clientY })
-          }}
-          onNodeClick={(event, node) => {
-            if (node.type !== 'paper') onSelect(node.id, event.metaKey || event.ctrlKey)
-          }}
+          onNodeContextMenu={nodeMenu}
+          onNodeClick={nodeClick}
         >
           <Background gap={24} color={dotColor} />
           <Controls showInteractive={false} />
           <MiniMap<FlowNode> pannable zoomable ariaLabel="Experiment minimap"
             onClick={(_, point) => {
               const instance = flow?.instance
-              if (instance) void instance.setCenter(point.x, point.y, { zoom: instance.getZoom(), duration: 180 })
+              if (instance) void instance.setCenter(point.x, point.y, {
+                zoom: instance.getZoom(), duration: 180, interpolate: cull ? 'linear' : 'smooth',
+              })
             }}
-            nodeColor={node => node.type === 'paper' ? 'var(--paper)' : node.selected ? 'var(--accent)' : node.data.match ? '#f5b942' : 'var(--muted)'}
+            nodeColor={minimapColor}
             bgColor="var(--panel)" maskColor="color-mix(in srgb, var(--bg) 65%, transparent)"
             maskStrokeColor="var(--accent)" maskStrokeWidth={2} nodeBorderRadius={8} />
         </ReactFlow>

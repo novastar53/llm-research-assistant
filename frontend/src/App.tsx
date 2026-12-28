@@ -44,6 +44,9 @@ export default function App() {
   const Reader = reader?.view ?? LazyReader
   const [saved] = useState(restoreSession)
   const [state, dispatch] = useReducer(reducer, saved.state)
+  const selectNode = useCallback((id: string, toggle: boolean) => {
+    dispatch({ type: toggle ? 'toggle' : 'select', id })
+  }, [])
   const [health, setHealth] = useState(false)
   const [timeline, setTimeline] = useState(false)
   const [library, setLibrary] = useState(false)
@@ -446,7 +449,7 @@ export default function App() {
             hasSearch={citations !== null || active}
             included={included}
             onTraverse={(ids, focus) => dispatch({ type: 'traverse', ids, focus })}
-            onSelect={(id, toggle) => dispatch({ type: toggle ? 'toggle' : 'select', id })}
+            onSelect={selectNode}
           />
           {selected && (
             <>

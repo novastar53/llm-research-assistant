@@ -12,48 +12,64 @@ export const V_GAP = 260
 
 export function layoutGraph(graph: Graph): PositionedNode[] {
   const ids = graph.nodes.map((node) => node.manifest.id).sort()
-  const parents = new Map<string, string[]>()
-  const children = new Map<string, string[]>()
-  for (const edge of graph.edges) {
-    const list = parents.get(edge.target) ?? []
-    list.push(edge.source)
-    parents.set(edge.target, list)
+  const remaining = new Map<string, number>()
+  const primary = new Map<string, string>()
+  const outgoing = new Map<string, string[]>()
+  for (const { source, target } of graph.edges) {
+    remaining.set(target, (remaining.get(target) ?? 0) + 1)
+    const parent = primary.get(target)
+    if (parent === undefined || source < parent) primary.set(target, source)
+    const list = outgoing.get(source) ?? []
+    list.push(target)
+    outgoing.set(source, list)
   }
-  for (const list of parents.values()) list.sort()
+
+  // A merge's depth follows its deepest parent. Its row belongs to the
+  // lexicographically first parent, with siblings and roots in ID order.
+  const children = new Map<string, string[]>()
+  const roots: string[] = []
   for (const id of ids) {
-    const primaryParent = parents.get(id)?.[0]
-    if (primaryParent) {
-      const siblings = children.get(primaryParent) ?? []
-      siblings.push(id)
-      children.set(primaryParent, siblings)
+    const parent = primary.get(id)
+    if (parent === undefined) roots.push(id)
+    else {
+      const list = children.get(parent) ?? []
+      list.push(id)
+      children.set(parent, list)
     }
   }
 
+  // Both passes use explicit work lists so long chains cannot exhaust the JS stack.
   const depths = new Map<string, number>()
-  const depthOf = (id: string): number => {
-    const cached = depths.get(id)
-    if (cached !== undefined) return cached
-    const sources = parents.get(id) ?? []
-    const depth = sources.length ? Math.max(...sources.map(depthOf)) + 1 : 0
-    depths.set(id, depth)
-    return depth
+  const queue = [...roots]
+  for (const id of queue) {
+    const depth = depths.get(id) ?? 0
+    for (const child of outgoing.get(id) ?? []) {
+      depths.set(child, Math.max(depth + 1, depths.get(child) ?? 0))
+      const count = remaining.get(child)! - 1
+      remaining.set(child, count)
+      if (!count) queue.push(child)
+    }
   }
+  if (queue.length !== ids.length) throw new Error('Expected an acyclic experiment graph.')
 
-  const yCoordinates = new Map<string, number>()
+  // Visiting right to left, then reversing, gives left-to-right postorder.
+  const order: string[] = []
+  const stack = [...roots]
+  while (stack.length) {
+    const id = stack.pop()!
+    order.push(id)
+    for (const child of children.get(id) ?? []) stack.push(child)
+  }
+  const rows = new Map<string, number>()
   let nextLeaf = 0
-  const place = (id: string): number => {
-    const descendants = children.get(id) ?? []
-    const positions = descendants.map(place)
-    const y = positions.length ? (positions[0] + positions[positions.length - 1]) / 2 : nextLeaf++ * V_GAP
-    yCoordinates.set(id, y)
-    return y
+  for (const id of order.reverse()) {
+    const group = children.get(id)
+    rows.set(id, group
+      ? (rows.get(group[0])! + rows.get(group[group.length - 1])!) / 2
+      : nextLeaf++ * V_GAP)
   }
-  for (const id of ids) if (!parents.has(id)) place(id)
-
-  return ids.map((id) => ({
-    id,
-    depth: depthOf(id),
-    x: depthOf(id) * H_GAP,
-    y: yCoordinates.get(id)!,
-  }))
+  return ids.map(id => {
+    const depth = depths.get(id) ?? 0
+    return { id, depth, x: depth * H_GAP, y: rows.get(id)! }
+  })
 }

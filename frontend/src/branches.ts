@@ -40,12 +40,13 @@ export function branchIndex(graph: Graph) {
         parent = via.get(parent)
       }
     }
-    return next
+    return next.size === collapsed.size ? collapsed : next
   }
 
   function project(collapsed: ReadonlySet<string>): { graph: Graph; counts: Map<string, number> } {
-    const visible = reachable(collapsed)
     const counts = new Map<string, number>()
+    if (!collapsed.size) return { graph, counts }
+    const visible = reachable(collapsed)
     for (const id of collapsed) {
       if (!visible.has(id) || !children.has(id)) continue
       const hidden = new Set<string>()
