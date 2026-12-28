@@ -11,18 +11,66 @@ Install the supported runner in its own environment on the controller:
 
 ```bash
 uv tool install \
-  'remote-experiment-runner @ git+https://github.com/novastar53/remote-experiment-runner.git@v0.1.0'
+  'remote-experiment-runner @ git+https://github.com/novastar53/remote-experiment-runner.git@8f2d16ee3016d424cc691642f61b9ced82a0a551'
 rex doctor
 ```
 
-This integration targets `rex v0.1.0` at
-`91c7bbd23e6d62a22911398701ed000177127829`. Scientist checks `rex --version`
-before execution or run listing. When rex reports its Git source revision in
-a launch plan, Scientist checks that revision too. Builds without Git metadata
+Use the pinned rex 0.2.0 build at
+`8f2d16ee3016d424cc691642f61b9ced82a0a551` for resource queries.
+The older 0.1.0 release at `91c7bbd23e6d62a22911398701ed000177127829`
+remains supported for its existing launch, listing and monitoring commands.
+Scientist checks `rex --version` before invoking those operations. When rex reports its Git source revision in
+a launch plan or requirements response, Scientist checks that revision too. Builds without Git metadata
 can only be checked by version. Scientist finds `rex` on `PATH`, or accepts
 `--rex /path/to/rex` and `SCIENTIST_REX`. The graph and explorer
 work independently of this installation. Use `local` for local CPU runs or
 an authorized, configured SSH alias. The worker needs its own Git access.
+
+## Choose a worker
+
+Keep hardware requirements in the experiment's committed `remote.toml`
+alongside the project and workload tables. Each experiment can change
+them independently. The graph manifest needs no new fields.
+
+```toml
+[resources]
+gpu_count = 1
+gpu_models = ["NVIDIA A100-SXM4-80GB", "NVIDIA H100 80GB HBM3"]
+min_vram_gib = 64
+min_cpu_cores = 8
+min_ram_gib = 64
+min_disk_gib = 150
+requires_cuda = true
+require_idle_gpus = true
+```
+
+Omit `gpu_models` to accept any GPU meeting the other constraints. Use
+complete NVIDIA model names. VRAM is free memory per GPU. CPU capacity
+counts usable logical CPUs. RAM and disk refer to available space.
+For a CPU-only experiment omit GPU and CUDA requirements.
+
+```bash
+scientist --repo "$research" run "$experiment" --revision "$revision" --requirements
+scientist --repo "$research" run "$experiment" --revision "$revision" --match --host gpu-server
+```
+
+- Both commands resolve the same selected revision and configuration source
+  as launch. A configured Git remote is required for local identity checks.
+  The output includes `source_commit`, `config_source`, `rex.resources`,
+  `rex.required_gpu_count` and `rex.deferred_checks`. Keep any explicit
+  `--profile` or external `--config` consistent across commands.
+- Requirements runs offline. Without a host it omits host overrides.
+  Supply `--host` to include those overrides while staying offline.
+- Match checks the repository and revision before contacting the named
+  worker. Inspect `rex.hardware.passed`, `errors`, per-device rejections
+  and selected GPU UUIDs. A mismatch prints JSON and exits 2. A worker
+  communication failure prints an error and exits 1.
+- Neither query takes a run ID, creates a run or executes project commands.
+  Matching does not reserve capacity. Review host overrides and approve
+  costs separately before renting a Pod. Launch still needs its own dry
+  run for `--expect-plan`. The runner repeats the hardware checks and runs
+  project checks after setup. Use `rex inspect RUN_ID --json` to compare
+  `manifest.configuration.resources` with `manifest.hardware`.
 
 ## Prepare, run, and inspect
 
@@ -32,7 +80,7 @@ an authorized, configured SSH alias. The worker needs its own Git access.
    and inputs for the hypothesis you intend to test.
 2. Commit an optional `remote.toml` on the experiment branch or provide an
    external file with `--config`. Use the runner's
-   [configuration format](https://github.com/novastar53/remote-experiment-runner/blob/v0.1.0/docs/configuration.md).
+   [configuration format](https://github.com/novastar53/remote-experiment-runner/blob/8f2d16ee3016d424cc691642f61b9ced82a0a551/docs/configuration.md).
    Review the workload command, setup, profile, resources and artifacts.
    Keep credentials in the controller's and worker's existing Git and SSH
    configuration. Each research repository can use its own configuration.
@@ -49,7 +97,10 @@ an authorized, configured SSH alias. The worker needs its own Git access.
    your selection.
 
 ```bash
-rex preflight --host local --json
+scientist --repo "$research" run "$experiment" --revision "$revision" \
+  --profile cpu --requirements
+scientist --repo "$research" run "$experiment" --revision "$revision" \
+  --profile cpu --match --host local
 plan_file=$(mktemp)
 scientist --repo "$research" run "$experiment" --revision "$revision" \
   --host local --profile cpu --run-id cpu-001 --dry-run > "$plan_file"
@@ -93,7 +144,7 @@ Scientist matches the standard GitHub.com HTTPS and `git` SSH clone URLs for
 the same owner and repository. For other servers it preserves transport, path,
 SSH user and explicit port. An SSH path relative to a login directory is distinct
 from an absolute path. For a self-hosted repository or an SSH alias, select a Git
-remote whose URL matches the runner configuration. `rex v0.1.0` executes SHA-1
+remote whose URL matches the runner configuration. `rex` executes SHA-1
 Git repositories.
 
 `rex pull --json` reports the verified snapshot `directory` and the snapshot's

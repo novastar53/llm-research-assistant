@@ -1,4 +1,4 @@
-"""Optional adapter for the rex v0.1.0 controller's command-line interface."""
+"""Optional adapter for the rex controller's command-line interface."""
 
 from __future__ import annotations
 
@@ -19,8 +19,11 @@ from .errors import InvalidArgumentError, NotFoundError, ScientistError
 from .models import HEX_PATTERN, ID_PATTERN
 from .repository import ResearchRepository
 
-REX_VERSION = "0.1.0"
-REX_REVISION = "91c7bbd23e6d62a22911398701ed000177127829"
+RESOURCE_VERSION = "0.2.0"
+REX_REVISIONS = {
+    "0.1.0": "91c7bbd23e6d62a22911398701ed000177127829",
+    RESOURCE_VERSION: "8f2d16ee3016d424cc691642f61b9ced82a0a551",
+}
 
 
 class RunnerError(ScientistError):
@@ -35,21 +38,26 @@ class RunnerCompatibilityError(RunnerError):
     code = "runner_incompatible"
 
 
-def _executable(executable: str | None) -> str:
+def _executable(executable: str | None, *, resources: bool = False) -> str:
     name = executable or os.environ.get("SCIENTIST_REX") or "rex"
     resolved = shutil.which(os.path.expanduser(name))
     if resolved is None:
         raise RunnerUnavailableError(
-            "rex executable unavailable; install rex v0.1.0 or set --rex / SCIENTIST_REX"
+            "rex executable unavailable; install rex v0.1.0 or v0.2.0, or set --rex / SCIENTIST_REX"
         )
-    message = f"unsupported rex executable; install the pinned rex v{REX_VERSION} release"
+    message = (
+        "resource queries require the pinned rex v0.2.0 build (see docs/rex.md)"
+        if resources
+        else "unsupported rex executable; install a supported rex build (see docs/rex.md)"
+    )
     try:
         version = _invoke(resolved, "--version", timeout=5).strip()
     except RunnerUnavailableError:
         raise
     except (RunnerError, subprocess.TimeoutExpired) as exc:
         raise RunnerCompatibilityError(message) from exc
-    if version != f"rex {REX_VERSION}".encode():
+    supported = (RESOURCE_VERSION,) if resources else REX_REVISIONS
+    if version not in {f"rex {value}".encode() for value in supported}:
         raise RunnerCompatibilityError(message)
     return resolved
 
@@ -61,7 +69,9 @@ def _invoke(executable: str, *args: str, timeout: float | None = None) -> bytes:
         )
     except OSError as exc:
         raise RunnerUnavailableError(f"cannot run rex: {exc}") from exc
-    if process.returncode:
+    if process.returncode and not (
+        args[0] == "match" and process.returncode == 2 and process.stdout
+    ):
         detail = process.stderr.decode("utf-8", errors="replace").strip()
         raise RunnerError(detail or f"rex {args[0]} exited with status {process.returncode}")
     return process.stdout
@@ -147,12 +157,82 @@ def _known_repository(url: Any) -> str | None:
     return None
 
 
+def _validate_runner(metadata: Any, *, resources: bool = False) -> None:
+    version = metadata.get("version") if isinstance(metadata, dict) else None
+    if (
+        not isinstance(version, str)
+        or version not in REX_REVISIONS
+        or (resources and version != RESOURCE_VERSION)
+        or "source_revision" not in metadata
+        or metadata["source_revision"] not in (None, REX_REVISIONS[version])
+    ):
+        raise RunnerCompatibilityError("rex did not report a supported pinned version and revision")
+
+
+def _validate_project(project: Any, identity: str, remote: str, commit: str, branch: str) -> None:
+    if not isinstance(project, dict) or _known_repository(project.get("repository")) != identity:
+        raise InvalidArgumentError(
+            f"execution config repository differs from Git remote {remote!r}"
+        )
+    if project.get("ref") not in (None, commit, branch, f"refs/heads/{branch}"):
+        raise InvalidArgumentError(
+            "execution config project.ref differs from the selected experiment and revision; "
+            "omit it or set the exact commit SHA"
+        )
+
+
+def _resource_query(
+    executable: str,
+    snapshot: Path,
+    host: str | None,
+    profile: str | None,
+    match: bool,
+    provenance: dict[str, str],
+    remote: str,
+) -> dict[str, Any]:
+    args = ["--config", str(snapshot), "--json"]
+    if host is not None:
+        args.extend(["--host", host])
+    if profile is not None:
+        args.extend(["--profile", profile])
+    # Resolve locally and check the pinned project before contacting any worker.
+    plan = _rex(executable, "requirements", *args)
+    if (
+        not isinstance(plan, dict)
+        or plan.get("action") != "requirements"
+        or plan.get("host") != host
+        or plan.get("profile") != profile
+        or not isinstance(plan.get("resources"), dict)
+    ):
+        raise RunnerCompatibilityError("rex returned an incompatible requirements response")
+    _validate_runner(plan.get("runner"), resources=True)
+    _validate_project(
+        plan.get("project"),
+        provenance["repository"],
+        remote,
+        provenance["source_commit"],
+        provenance["branch"],
+    )
+    if not match:
+        return plan
+    result = _rex(executable, "match", *args)
+    if (
+        not isinstance(result, dict)
+        or result.get("action") != "match"
+        or not isinstance(result.get("hardware"), dict)
+        or type(result["hardware"].get("passed")) is not bool
+        or any(result.get(k) != v for k, v in plan.items() if k != "action")
+    ):
+        raise RunnerCompatibilityError("rex match differs from the resolved requirements")
+    return result
+
+
 def run_experiment(
     repo: ResearchRepository,
     experiment_id: str,
     *,
-    host: str,
-    run_id: str,
+    host: str | None,
+    run_id: str | None,
     revision: str | None,
     config: Path | None,
     profile: str | None,
@@ -160,10 +240,21 @@ def run_experiment(
     executable: str | None,
     dry_run: bool,
     expect_plan: str | None = None,
+    requirements: bool = False,
+    match: bool = False,
 ) -> dict[str, Any]:
+    query = requirements or match
+    if query and (
+        run_id is not None or expect_plan is not None or dry_run or (match and requirements)
+    ):
+        raise InvalidArgumentError("resource queries cannot be combined with launch options")
+    if not requirements and not host:
+        raise InvalidArgumentError("--host is required for matching and launching")
+    if not query and not run_id:
+        raise InvalidArgumentError("--run-id is required for launch or preview")
     if expect_plan is not None and not re.fullmatch(r"[0-9a-f]{64}", expect_plan):
         raise InvalidArgumentError("--expect-plan requires the dry run's plan_sha256 value")
-    executable = _executable(executable)
+    executable = _executable(executable, resources=query)
     experiment = repo.get_experiment(experiment_id)
     commit = (
         experiment.commit
@@ -171,7 +262,7 @@ def run_experiment(
         else repo.resolve_revision(experiment_id, commit=revision)
     )
     if len(commit) != 40:
-        raise InvalidArgumentError("rex v0.1.0 requires a SHA-1 Git repository")
+        raise InvalidArgumentError("rex requires a SHA-1 Git repository")
     identity = _repository_identity(repo.remote_url(remote))
     provenance = {
         "experiment_id": experiment_id,
@@ -199,6 +290,16 @@ def run_experiment(
     with TemporaryDirectory(prefix="scientist-rex-") as directory:
         snapshot = Path(directory) / "remote.toml"
         snapshot.write_bytes(contents)
+        if query:
+            return {
+                **provenance,
+                "config_source": source,
+                "profile": profile,
+                "rex": _resource_query(
+                    executable, snapshot, host, profile, match, provenance, remote
+                ),
+            }
+        assert host is not None and run_id is not None
         args = [
             "start",
             "--host",
@@ -225,21 +326,14 @@ def run_experiment(
             recorded = request["config"]["provenance"]["scientist"]
             target = plan["target"]
             runner_metadata = request["runner"]
-            runner_version = runner_metadata["version"]
-            runner_revision = runner_metadata["source_revision"]
             target_matches = (
                 plan["action"] == "start"
                 and target["host"] == request["host"] == host
                 and target["run_id"] == run_id
             )
         except (KeyError, TypeError) as exc:
-            raise RunnerCompatibilityError(
-                "rex returned an incompatible v0.1.0 start plan"
-            ) from exc
-        if runner_version != REX_VERSION or runner_revision not in (None, REX_REVISION):
-            raise RunnerCompatibilityError(
-                "rex start plan did not report the pinned v0.1.0 release"
-            )
+            raise RunnerCompatibilityError("rex returned an incompatible start plan") from exc
+        _validate_runner(runner_metadata)
         if (
             not pinned
             or not target_matches
@@ -247,19 +341,7 @@ def run_experiment(
             or any(recorded.get(key) != value for key, value in provenance.items())
         ):
             raise RunnerError("rex did not retain the selected target, commit, and provenance")
-        if (
-            not isinstance(project, dict)
-            or _known_repository(project.get("repository")) != identity
-        ):
-            raise InvalidArgumentError(
-                f"execution config repository differs from Git remote {remote!r}"
-            )
-        valid_refs = (None, commit, experiment.branch, f"refs/heads/{experiment.branch}")
-        if project.get("ref") not in valid_refs:
-            raise InvalidArgumentError(
-                "execution config project.ref differs from the selected experiment and revision; "
-                "omit it or set the exact commit SHA"
-            )
+        _validate_project(project, identity, remote, commit, experiment.branch)
         # The rex plan contains the effective config, source pin, target, and runner metadata.
         encoded = json.dumps([profile, plan], sort_keys=True, separators=(",", ":"))
         plan_sha256 = hashlib.sha256(encoded.encode()).hexdigest()
@@ -290,7 +372,7 @@ def run_experiment(
 def run_candidates(entries: Any, identity: str) -> dict[str, dict[str, Any]]:
     """Deduplicate the local registry and exclude other origins before contacting workers."""
     if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
-        raise RunnerError("rex returned an incompatible run listing; use rex v0.1.0")
+        raise RunnerError("rex returned an incompatible run listing; check docs/rex.md")
     candidates = {}
     for entry in entries:
         if _known_repository(entry.get("repository")) != identity:

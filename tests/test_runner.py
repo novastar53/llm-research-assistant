@@ -328,7 +328,7 @@ def test_incompatible_runner_rejected_before_action(research, monkeypatch, capsy
 
     def invoke(_binary, *args, timeout):
         calls.append(args)
-        return b"rex 0.2.0\n"
+        return b"rex 0.3.0\n"
 
     monkeypatch.setattr(runner.shutil, "which", lambda _: "/test/rex")
     monkeypatch.setattr(runner, "_invoke", invoke)
@@ -399,3 +399,109 @@ def test_local_replacement_ref_does_not_substitute_committed_config(research, re
     )
     assert json.loads(capsys.readouterr().out)[REVISION] == pin
     assert rex_plan[0][1]["run"]["command"][-1] == "old.py"
+
+
+@pytest.fixture
+def resource_rex(monkeypatch):
+    """Record the exact config bytes and emulate the two read-only CLI operations."""
+    import tomllib
+
+    calls = []
+    original = subprocess.run
+
+    def fake(command, *rest, **kwargs):
+        if command[0] != "/test/rex":
+            return original(command, *rest, **kwargs)
+        action = command[1]
+        if action == "--version":
+            return subprocess.CompletedProcess(command, 0, b"rex 0.2.0\n", b"")
+        assert action in {"requirements", "match"}
+        assert "--run-id" not in command
+        source = Path(command[command.index("--config") + 1]).read_bytes()
+        config = tomllib.loads(source.decode())
+        calls.append((action, command, source))
+        host = command[command.index("--host") + 1] if "--host" in command else None
+        result = {
+            "action": action,
+            "project": config["project"],
+            "host": host,
+            "profile": command[command.index("--profile") + 1] if "--profile" in command else None,
+            "resources": config["resources"],
+            "runner": {"version": "0.2.0", "source_revision": runner.REX_REVISIONS["0.2.0"]},
+        }
+        code = 0
+        if action == "match":
+            code = 2 if host == "small" else 0
+            result["hardware"] = {"passed": not code, "errors": ["low VRAM"] if code else []}
+        return subprocess.CompletedProcess(command, code, json.dumps(result).encode(), b"")
+
+    monkeypatch.setattr(runner.shutil, "which", lambda _: "/test/rex")
+    monkeypatch.setattr(runner.subprocess, "run", fake)
+    return calls
+
+
+def test_requirements_use_pinned_config(research, resource_rex, capsys):
+    repo, _, _ = research
+    text = config_text() + '[resources]\ngpu_models=["H100"]\nmin_cpu_cores=8\n'
+    pin = advance_branch(repo, "experiments/child", "remote.toml", text)
+    advance_branch(repo, "experiments/child", "remote.toml", text.replace("H100", "A100"))
+    (repo / "remote.toml").write_text("dirty")
+    assert execute(repo, "run", "child", "--revision", pin, "--requirements") == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["config_source"] == f"{pin}:remote.toml"
+    assert result["source_commit"] == pin
+    assert result["rex"]["resources"]["gpu_models"] == ["H100"]
+    assert len(resource_rex) == 1
+    assert "--host" not in resource_rex[0][1]
+
+
+@pytest.mark.parametrize(("host", "code"), [("small", 2), ("large", 0)])
+def test_match_snapshot_and_machine_result(research, resource_rex, capsys, tmp_path, host, code):
+    repo, _, _ = research
+    external = tmp_path / "external.toml"
+    external.write_text(config_text() + "[resources]\nmin_ram_gib=64\n")
+    assert (
+        execute(
+            repo,
+            "run",
+            "child",
+            "--match",
+            "--host",
+            host,
+            "--config",
+            str(external),
+            "--profile",
+            "cpu",
+        )
+        == code
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert result["rex"]["hardware"]["passed"] == (code == 0)
+    assert result["profile"] == result["rex"]["profile"] == "cpu"
+    assert [item[0] for item in resource_rex] == ["requirements", "match"]
+    assert resource_rex[0][2] == resource_rex[1][2] == external.read_bytes()
+
+
+def test_wrong_project_rejected_before_match(research, resource_rex, capsys):
+    repo, _, _ = research
+    text = config_text(url="https://example.org/other.git") + "[resources]\ngpu_count=1\n"
+    advance_branch(repo, "experiments/child", "remote.toml", text)
+    assert execute(repo, "run", "child", "--host", "gpu-server", "--match") == 1
+    assert "repository differs" in capsys.readouterr().err
+    assert [item[0] for item in resource_rex] == ["requirements"]
+
+
+def test_resource_queries_reject_legacy_and_launch_flags(research, rex_plan, capsys):
+    repo, _, _ = research
+    assert execute(repo, "run", "child", "--requirements") == 1
+    assert "v0.2.0" in capsys.readouterr().err
+    for args in (
+        ("--match",),
+        ("--requirements", "--run-id", "run"),
+        ("--match", "--host", "local", "--expect-plan", "a" * 64),
+        ("--host", "local"),
+        ("--run-id", "run"),
+    ):
+        assert execute(repo, "run", "child", *args) == 1
+        assert "invalid_argument" in capsys.readouterr().err
+    assert not rex_plan

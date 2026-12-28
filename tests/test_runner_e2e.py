@@ -13,8 +13,8 @@ from conftest import advance_branch, run_git
 from fastapi.testclient import TestClient
 
 from scientist.api import create_app
+from scientist.runner import REX_REVISIONS
 
-REX_COMMIT = "91c7bbd23e6d62a22911398701ed000177127829"
 WORKLOAD = Path(__file__).parents[1] / "examples" / "rex-cpu" / "estimate.py"
 FINAL = {"completed", "failed", "interrupted"}
 
@@ -33,7 +33,7 @@ def wait_for_status(rex, run_id, states):
 def test_pinned_cpu_workflow(repo, tmp_path, monkeypatch):
     executable = os.environ.get("SCIENTIST_TEST_REX")
     if not executable:
-        pytest.skip("set SCIENTIST_TEST_REX to the rex v0.1.0 executable")
+        pytest.skip("set SCIENTIST_TEST_REX to the pinned rex executable")
     host = os.environ.get("SCIENTIST_TEST_REX_HOST", "local")
     published = Path(os.environ.get("SCIENTIST_TEST_PUBLISHED", tmp_path))
     if host != "local" and "SCIENTIST_TEST_PUBLISHED" not in os.environ:
@@ -132,7 +132,17 @@ command = ["python3", "lifecycle.py", "slow"]
     plan = start("demo", "cpu", "--dry-run")
     request = plan["rex"]["request"]
     assert request["commit"] == pinned
-    assert request["runner"]["source_revision"] == REX_COMMIT
+    version = request["runner"]["version"]
+    assert request["runner"]["source_revision"] == REX_REVISIONS[version]
+    if version == "0.2.0":
+        query = ["run", "eight-terms", "--revision", pinned, "--profile", "cpu", "--host", host]
+        requirements = scientist(*query, "--requirements")["rex"]
+        match = scientist(*query, "--match")["rex"]
+        assert match["hardware"]["passed"]
+        assert match["resources"] == requirements["resources"]
+        assert match["resources"] == {
+            key: value for key, value in request["config"]["resources"].items() if key != "checks"
+        }
     assert request["config"]["run"]["command"][-1] == "8"
     assert not (tmp_path / "registry").exists()
     assert run_git(repo, "show-ref") == refs_before
@@ -178,7 +188,7 @@ command = ["python3", "lifecycle.py", "slow"]
     inspected = rex("inspect", "demo", "--json")["manifest"]
     assert inspected["resolved_commit"] == pinned
     assert inspected["provenance"]["scientist"]["source_commit"] == pinned
-    assert inspected["runner"]["source_revision"] == REX_COMMIT
+    assert inspected["runner"]["source_revision"] == REX_REVISIONS[version]
     failed = rex("inspect", "failure", "--json")["manifest"]
     assert failed["provenance"]["scientist"] == {"workload_note": "kept"}
     assert failed["configuration"]["provenance"]["scientist"]["source_commit"] == pinned

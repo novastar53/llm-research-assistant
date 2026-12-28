@@ -221,13 +221,16 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
         command.add_argument("--tag", action="append", default=[], help="repeat for each tag")
 
     p_run = sub.add_parser("run", help="start a Git-pinned experiment with rex")
-    p_run.add_argument("--host", required=True, help="SSH alias or local")
-    p_run.add_argument("--run-id", required=True, help="unique rex run ID")
+    p_run.add_argument("--host", help="SSH alias or local (optional for --requirements)")
+    p_run.add_argument("--run-id", help="unique rex run ID for launch or preview")
     p_run.add_argument(
         "--config", type=Path, help="external rex TOML; default: committed remote.toml"
     )
     p_run.add_argument("--profile", help="rex configuration profile")
-    p_run.add_argument("--dry-run", action="store_true", help="print the resolved rex plan")
+    mode = p_run.add_mutually_exclusive_group()
+    mode.add_argument("--requirements", action="store_true", help="resolve hardware needs offline")
+    mode.add_argument("--match", action="store_true", help="check the worker without deploying")
+    mode.add_argument("--dry-run", action="store_true", help="print the resolved rex plan")
     p_run.add_argument("--expect-plan", help="require the plan_sha256 from a previous dry run")
     p_runs = sub.add_parser("runs", help="list rex runs verified for an experiment")
     for execution in (p_run, p_runs):
@@ -558,8 +561,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 executable=args.rex,
                 dry_run=args.dry_run,
                 expect_plan=args.expect_plan,
+                requirements=args.requirements,
+                match=args.match,
             )
             print(json.dumps(result, indent=2))
+            if args.match and not result["rex"]["hardware"]["passed"]:
+                return 2
         elif args.command == "runs":
             from . import runner
 
