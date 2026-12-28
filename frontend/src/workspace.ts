@@ -23,8 +23,9 @@ export function scoped(url: string, alias = route.alias) {
   return alias ? url + (url.includes('?') ? '&' : '?') + 'repo=' + encodeURIComponent(alias) : url
 }
 
-export function experimentLink(id: string, commit: string) {
-  return root + '/experiments/' + encodeURIComponent(id) + '?commit=' + encodeURIComponent(commit)
+export function experimentLink(id: string, commit: string, alias = route.alias) {
+  const prefix = alias ? '/repos/' + encodeURIComponent(alias) : ''
+  return prefix + '/experiments/' + encodeURIComponent(id) + '?commit=' + encodeURIComponent(commit)
 }
 
 export function resolvePin(prefix: string, commits: ExperimentCommit[]) {

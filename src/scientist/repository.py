@@ -304,7 +304,14 @@ class ResearchRepository:
         """
         self._check_id(experiment_id)
         experiment = self.get_experiment(experiment_id)
-        if commit is None or commit == experiment.commit:
+        if commit is None:
+            return experiment.commit
+        return self.verify_pin(experiment, commit)
+
+    def verify_pin(self, experiment: Experiment, commit: str) -> str:
+        """Verify against a node from this repository's captured graph, without re-reading refs."""
+        experiment_id = experiment.manifest.id
+        if commit == experiment.commit:
             return experiment.commit
         if not HEX_PATTERN.fullmatch(commit) or len(commit) != self._oid_length:
             raise InvalidArgumentError(

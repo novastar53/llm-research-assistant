@@ -134,6 +134,9 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
     from .audit import DEFAULT_INACTIVE_DAYS
     from .models import ExperimentStatus
 
+    canvas = sub.add_parser("canvas", help="read selected graphs and external links as JSON")
+    canvas.add_argument("aliases", nargs="+", help="configured repository aliases")
+
     link = sub.add_parser("link", help="print a commit-pinned Explorer URL")
     link.add_argument("id")
     link.add_argument("--revision", help="full commit ID (default: experiment HEAD)")
@@ -208,6 +211,12 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
     )
 
     for command in (p_create, p_extend, p_merge):
+        command.add_argument(
+            "--external-reference",
+            action="append",
+            default=[],
+            help="one external reference JSON object (repeatable)",
+        )
         command.add_argument("--status", choices=list(ExperimentStatus))
         command.add_argument("--tag", action="append", default=[], help="repeat for each tag")
 
@@ -424,6 +433,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         from .models import NewExperiment
         from .repository import ResearchRepository
 
+        if args.command == "canvas":
+            from .canvas import canvas, check_aliases
+
+            if args.repo is not None:
+                raise InvalidArgumentError("canvas takes configured aliases, omit --repo")
+            paths = _configured_paths(args.repos)
+            check_aliases(args.aliases, paths)
+            selected = {key: ResearchRepository(paths[key]) for key in args.aliases}
+            print(json.dumps(canvas(selected, args.aliases), indent=2, ensure_ascii=False))
+            return 0
+
+        if args.command in {"create", "extend", "merge"}:
+            from pydantic import TypeAdapter
+
+            from .models import ExternalReferences
+
+            try:
+                references = TypeAdapter(ExternalReferences).validate_python(
+                    [json.loads(item) for item in args.external_reference]
+                )
+            except ValueError as exc:
+                raise InvalidArgumentError(f"invalid external reference: {exc}") from exc
+
         path, alias = _target(args)
         # Replacement refs are local overlays; a worker fetches the original object.
         repo = ResearchRepository(path, use_replace_refs=args.command not in {"run", "runs"})
@@ -473,6 +505,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     description=args.description,
                     status=args.status,
                     tags=args.tag,
+                    external_references=references,
                 ),
                 base=args.base,
             )
@@ -486,6 +519,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     description=args.description,
                     status=args.status,
                     tags=args.tag,
+                    external_references=references,
                 ),
                 parent_commit=args.parent_commit,
             )
@@ -504,6 +538,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     description=args.description,
                     status=args.status,
                     tags=args.tag,
+                    external_references=references,
                 ),
                 base_parent_id=args.base_parent,
             )

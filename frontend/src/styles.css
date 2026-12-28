@@ -889,3 +889,5 @@ img[role=button]:hover, img[role=button][aria-pressed=true], .reader-canvas[aria
 @media (max-width: 900px) {
   .graph-pane:has(.paper-controls) { min-height: 470px; }
 }
+
+.external-references { overflow-wrap: anywhere; font-size: 0.86rem; }

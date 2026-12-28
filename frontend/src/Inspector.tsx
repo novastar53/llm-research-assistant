@@ -121,6 +121,13 @@ export function Inspector({
         </p>
       )}
 
+      {!!manifest?.external_references?.length && <details className="external-references">
+        <summary>External references ({manifest.external_references.length})</summary>
+        {manifest.external_references.map((ref, i) => <p key={i}>
+          {ref.relationship.replaceAll('_', ' ')} · {ref.repository} / {ref.experiment}
+          <br /><code>{ref.commit}</code>
+        </p>)}
+      </details>}
       <p className="inspector__description">{manifest?.description || '(no description)'}</p>
 
       {graph.monitor_runs && (
