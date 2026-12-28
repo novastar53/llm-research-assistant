@@ -76,7 +76,8 @@ def motion(page, zoom: bool) -> list[float]:
     page.mouse.move(x, y)
     page.evaluate("probe.begin()")
     if zoom:
-        for delta in (24, -24):
+        # Zoom in first because large overviews can start at minimum zoom.
+        for delta in (-24, 24):
             for _ in range(15):
                 page.mouse.wheel(0, delta)
                 page.wait_for_timeout(18)
@@ -153,14 +154,16 @@ def run(browser, url: str, pair: tuple[str, str], args) -> dict:
     print(f"Graph ready in {startup:.0f} ms. Measuring idle work…", flush=True)
     idle_sample = idle(page, system, 6 if args.smoke else 30, requests)
 
-    print("Searching, selecting siblings and moving the viewport…", flush=True)
+    print(f"Panning and zooming the overview with {overview} mounted cards…", flush=True)
+    pan = motion(page, False)
+    zoom = motion(page, True)
+    page.wait_for_timeout(350)
+
+    print("Searching for siblings and switching between them…", flush=True)
     page.get_by_role("searchbox").fill("type:experiment Paired trial")
     page.locator('[data-result="experiment"]', has_text=pair[0]).click()
     page.locator(".inspector h2").wait_for()
     page.wait_for_timeout(450)  # Let the 220 ms fit and sidebar resize settle.
-    pan = motion(page, False)
-    zoom = motion(page, True)
-    page.wait_for_timeout(350)
     selections = []
     for _ in range(2 if args.smoke else 6):
         for name in reversed(pair):
@@ -293,10 +296,16 @@ def main() -> None:
             # Smoke-test the offline report and its controls in the same browser.
             page = browser.new_page()
             page.goto(report.as_uri())
-            page.locator('button[data-series="heap"]').click()
-            page.locator("#plot svg").wait_for()
-            page.locator('button[data-series="selection"]').click()
-            page.locator('#detail:has-text("Selection")').wait_for()
+            for series in ("Pan", "Zoom", "Heap", "Selection"):
+                page.get_by_role("button", name=series, exact=True).click()
+                page.locator("#detail", has_text=series).wait_for()
+                page.locator("#plot svg #point").wait_for()
+            page.locator("#cursor").press("Home")
+            page.locator("#sample", has_text="Sample 1 ·").wait_for()
+            with page.expect_download() as download:
+                page.locator("#save").click()
+            if json.loads(download.value.path().read_text(encoding="utf-8")) != data:
+                raise RuntimeError("Report export did not match the recorded samples")
         finally:
             browser.close()
     if not args.headless:

@@ -53,7 +53,7 @@ li{margin-top:8px}
 <ul>
 <li>Startup includes navigation, production assets, the local Git graph request and two stable viewport frames. Fixture creation, building and launching Chrome are excluded.</li>
 <li>Selection runs from a graph click to the next animation frame showing the expected selected card and inspector. The headline is the median.</li>
-<li>Pan and zoom show the average frame rate during scripted drag and wheel gestures. The chart plots frame intervals in milliseconds. A 60 Hz display has about 16.7 ms per frame. These timings do not measure GPU paint directly.</li>
+<li>Pan and zoom show the average animation frame rate during drag and wheel gestures on the graph overview, before search. The chart plots frame intervals in milliseconds. A 60 Hz display has about 16.7 ms per frame. These timings do not measure GPU paint directly.</li>
 <li>Idle CPU is the change in CPU time for Chromium processes present at both samples, as a percentage of one logical core. It excludes the server and short-lived processes.</li>
 <li>Heap is V8 used memory after forced collection with the reader closed. The first reading follows a warmup. The 5 MiB growth reference applies only after a 30-minute session.</li>
 <li>Targets are reference points for 500 experiments. Hardware, browser version and headless mode affect timings. CI checks correct behavior only.</li>

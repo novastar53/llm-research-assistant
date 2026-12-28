@@ -1211,7 +1211,7 @@ uv run --with playwright python -m benchmarks.explorer.browser
 This opens a temporary browser profile and drives a production build of the
 Explorer against a disposable Git repository on loopback. Keep the window
 visible and let it run unattended. It checks 500 experiments, spends 30 seconds
-idle, searches for siblings, pans, zooms, changes selection and opens their
+idle, pans and zooms the overview, searches for siblings, switches between them and opens their
 committed Markdown journals. No real repositories, credentials, models or
 remote workers are needed. Playwright is only used by this command.
 
@@ -1224,7 +1224,7 @@ Use `--output PATH` to keep separate runs.
 | --- | --- |
 | `--nodes 100`, `500`, `1000` or `5000` | Change fixture size. Large Git fixtures take longer to prepare. |
 | `--minutes 30` | Repeat the reader and selection cycle for 30 minutes after warmup to check retained heap growth. |
-| `--smoke --headless` | Short CI run with 100 experiments, six idle seconds and two reader cycles. |
+| `--smoke --headless` | Short run with 100 experiments by default, six idle seconds and two reader cycles. CI sets `--nodes 500` to exercise viewport culling. |
 | `--chrome PATH` | Specify a Chrome or Chromium executable if automatic discovery fails. |
 
 Startup includes browser navigation through a stable rendered graph. Selection
