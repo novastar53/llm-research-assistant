@@ -1,11 +1,13 @@
 """Simulated paid path. No Runpod account, job, or network access required."""
 
 import base64
+import fcntl
 import hashlib
 import io
 import json
 import os
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -13,7 +15,7 @@ from urllib.error import HTTPError
 import pytest
 from conftest import add_experiment, advance_branch, run_git
 
-from scientist import runner, runpod, runpod_ssh
+from scientist import monitor, runner, runpod, runpod_ssh
 from scientist.cli import main
 from scientist.runpod_api import Client, RunpodError
 
@@ -38,6 +40,11 @@ class Provider:
 
     def request(self, path, *, method="GET", body=None, key=None, missing_ok=False):
         self.calls.append((method, path, key))
+        if path == "/pods?limit=50":
+            return {
+                "pods": [self.pod] if self.pod else [],
+                "pagination": {"hasNextPage": False, "nextCursor": None},
+            }
         if path == "/account":
             return {"id": self.owner}
         if path.startswith("/catalog/gpus?"):
@@ -82,7 +89,7 @@ class Provider:
                 self.pod = dict(
                     body,
                     id="pod1",
-                    createdAt="now",
+                    createdAt=(datetime.now(UTC) - timedelta(minutes=2)).isoformat(),
                     status="RUNNING",
                     dataCenterId="US-KS-2",
                     ssh={"direct": {"port": 2222, "host": "8.8.8.8", "username": "root"}},
@@ -503,3 +510,200 @@ def test_incomplete_finish_inventory_cannot_authorize_release(lab, problem):
     lab.collect(error="artifact inventory")
     lab.release(error="final snapshot")
     assert lab.api.pod and all(m != "DELETE" for m, *_ in lab.api.calls)
+
+
+@pytest.fixture
+def audit(lab, tmp_path, capsys, monkeypatch):
+    calls = []
+
+    def query(deadline, binary, command, *args):
+        assert command == "inspect" or (command == "pull" and "--dry-run" in args)
+        calls.append(command)
+        return lab.rex(binary, command, *args)
+
+    monkeypatch.setattr(monitor, "_query", query)
+    root = tmp_path / ".local/state/scientist/runpod"
+
+    def scan(*options, code=0):
+        before = len(lab.api.calls)
+        rc = main(["runpod", "orphans", *options])
+        output = capsys.readouterr()
+        assert rc == code, output
+        assert all(method == "GET" for method, *_ in lab.api.calls[before:])
+        assert TOKEN not in output.out + output.err and os.environ["RUNPOD_API_KEY"] == TOKEN
+        if code == 1:
+            assert not output.out
+            return output.err
+        return json.loads(output.out)
+
+    return SimpleNamespace(scan=scan, calls=calls, root=root, path=root / "demo.json")
+
+
+@pytest.mark.parametrize("stage", ["completed", "failed", "interrupted"])
+def test_orphans_only_verified_finished_runs_are_candidates(lab, audit, stage):
+    lab.start(lab.plan())
+    lab.rex.state = stage
+    lab.api.pod["env"] = {"SECRET": TOKEN}
+    original = audit.path.read_bytes()
+    report = audit.scan("--check", code=2)
+    assert report["scope"] == "account"
+    assert report["candidate_count"] == report["attention_count"] == 1
+    (row,) = report["pods"]
+    assert row["status"] == "candidate" and row["run_state"] == stage
+    assert row["compute_hourly_usd"] == 0.8 and row["next_step"] == "collect"
+    assert not row["final_recorded"] and audit.calls == ["pull", "inspect"]
+    assert audit.path.read_bytes() == original and "policy.toml" not in json.dumps(report)
+    lab.collect()
+    assert audit.scan()["pods"][0]["next_step"] == "review_release"
+    lab.release()
+    assert not audit.scan("--check")["pods"]
+
+
+def test_orphans_active_and_changed_stop(lab, audit):
+    lab.start(lab.plan())
+    lab.rex.state = "running"
+    assert audit.scan("--check")["pods"][0]["status"] == "active"
+    for stop, reason in [
+        (None, "missing_stop"),
+        ((datetime.now(UTC) + timedelta(hours=2)).isoformat(), "changed_stop"),
+        ((datetime.now(UTC) - timedelta(minutes=1)).isoformat(), "overdue_stop"),
+    ]:
+        lab.api.pod["stopAt"] = stop
+        (row,) = audit.scan("--check", code=2)["pods"]
+        assert row["status"] == "review" and row["reason"] == reason
+    lab.api.pod["status"] = "EXITED"
+    (row,) = audit.scan()["pods"]
+    assert row["reason"] == "stopped_with_storage" and "compute_hourly_usd" not in row
+
+
+def test_orphans_prepared_pod_grace_and_pending_release(lab, audit):
+    d = lab.plan()
+    lab.call("start", "demo", "--approve", d["plan_sha256"], "--prepare-only")
+    assert audit.scan("--check")["pods"][0]["status"] == "pending"
+    assert audit.scan("--grace-minutes", "1")["pods"][0]["reason"] == "no_launch"
+    lab.api.pod["status"] = "STARTING"
+    assert audit.scan("--grace-minutes", "0")["pods"][0]["reason"] == "slow_startup"
+    receipt = json.loads(audit.path.read_text())
+    audit.path.write_text(json.dumps(dict(receipt, phase="releasing")))
+    assert audit.scan()["pods"][0]["reason"] == "release_unconfirmed"
+    assert not audit.calls
+
+
+def test_orphans_do_not_assume_disconnected_or_unverified_runs_finished(lab, audit, monkeypatch):
+    lab.start(lab.plan())
+    assert audit.scan("--no-ssh")["pods"][0]["reason"] == "inspection_skipped"
+    assert not audit.calls
+    lab.rex.target["host"] = "someone-else"
+    assert audit.scan()["pods"][0]["status"] == "unknown"
+    assert audit.calls == ["pull"]
+    lab.rex.target["host"] = lab.api.pod["name"]
+    lab.rex.config["provenance"]["scientist"]["source_commit"] = "0" * 40
+    assert audit.scan()["pods"][0]["reason"] == "unverified_run"
+
+    def timeout(*args):
+        raise runner.RunnerError(TOKEN)
+
+    monkeypatch.setattr(monitor, "_query", timeout)
+    report = audit.scan("--check", code=2)
+    assert not report["candidate_count"] and report["pods"][0]["status"] == "unknown"
+
+
+def test_orphans_isolate_accounts_repositories_and_ownership(lab, audit, repo):
+    lab.start(lab.plan())
+    lab.api.owner = "another-account"
+    assert not lab.call("orphans")["pods"]
+    assert audit.scan()["pods"][0]["reason"] == "unmatched_name"
+    lab.api.owner = "account1"
+    run_git(repo, "remote", "set-url", "origin", "https://github.com/example/other.git")
+    assert not lab.call("orphans")["pods"]
+    run_git(repo, "remote", "set-url", "origin", URL)
+    lab.api.pod["createdAt"] = "wrong"
+    assert lab.call("orphans")["pods"][0]["reason"] == "unverified_pod"
+    lab.api.pod = None
+    assert audit.scan()["pods"][0]["reason"] == "pod_not_listed"
+    assert not audit.calls
+
+
+def test_orphans_unknown_create_never_adopts_by_name(lab, audit):
+    lab.api.timeout = True
+    lab.start(lab.plan(), error="Creation uncertain")
+    original = audit.path.read_bytes()
+    (row,) = audit.scan()["pods"]
+    assert row["reason"] == "creation_uncertain" and row["pod_id"] == "pod1"
+    assert row["status"] == "unknown" and not audit.calls
+    assert audit.path.read_bytes() == original
+    lab.release(error="exact")
+
+
+def test_orphans_account_scan_without_repo_or_local_state(lab, audit, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    lab.api.pod = {"id": "ordinary", "name": "scientist-manual", "status": "RUNNING"}
+    assert audit.scan("--check")["pods"] == []
+    lab.api.pod["name"] = "scientist-" + "a" * 20
+    assert audit.scan()["pods"][0]["reason"] == "unmatched_name"
+    assert not audit.root.exists() and not audit.calls
+
+
+def test_orphans_busy_and_unreadable_receipts(lab, audit):
+    lab.start(lab.plan())
+    (audit.root / "bad.json").write_text("invalid" + TOKEN)
+    with audit.path.with_suffix(".lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        report = audit.scan("--check", code=2)
+    assert {row["reason"] for row in report["pods"]} == {"operation_in_progress", "invalid_receipt"}
+    assert not audit.calls
+    assert audit.scan()["candidate_count"] == 1
+
+
+def test_orphans_pagination_and_partial_inventory(lab, audit, monkeypatch):
+    lab.start(lab.plan())
+    original = lab.api.request
+    pages = []
+
+    def request(path, **kw):
+        if path.startswith("/pods?"):
+            pages.append(path)
+            if path == "/pods?limit=50" or len(pages) > 2:
+                return {"pods": [], "pagination": {"hasNextPage": True, "nextCursor": "opaque+/="}}
+            assert path == "/pods?limit=50&cursor=opaque%2B%2F%3D"
+            return original("/pods?limit=50", **kw)
+        return original(path, **kw)
+
+    monkeypatch.setattr(lab.api, "request", request)
+    assert audit.scan()["candidate_count"] == 1 and len(pages) == 2
+    assert "pagination" in audit.scan(code=1)
+    assert "nonnegative" in audit.scan("--grace-minutes", "-1", code=1)
+
+
+def test_orphans_ignore_existing_workers(lab, audit):
+    lab.rex.existing = True
+    lab.start(lab.plan())
+    assert not audit.scan()["pods"] and not audit.calls
+
+
+def test_orphans_use_operator_binary_and_only_project_safe_fields(lab, audit, monkeypatch):
+    lab.start(lab.plan())
+    state = json.loads(audit.path.read_text())
+    state["plan"]["rex_binary"] = TOKEN
+    audit.path.write_text(json.dumps(state))
+
+    def executable(name, *, resources):
+        assert resources and name == "/opt/rex"
+        return name
+
+    monkeypatch.setattr(runner, "_executable", executable)
+    report = audit.scan("--rex", "/opt/rex")
+    assert report["pods"][0]["repository_name"] == "study"
+    assert "github.com" not in json.dumps(report)
+    lab.api.pod["status"] = {"env": TOKEN}
+    (row,) = audit.scan()["pods"]
+    assert row["status"] == "unknown" and row["pod_status"] == "UNKNOWN"
+
+
+def test_orphans_do_not_choose_between_conflicting_receipts(lab, audit):
+    lab.start(lab.plan())
+    duplicate = json.loads(audit.path.read_text())
+    duplicate["plan"]["run_id"] = "other"
+    (audit.root / "other.json").write_text(json.dumps(duplicate))
+    assert audit.scan()["pods"][0]["reason"] == "conflicting_receipts"
+    assert not audit.calls

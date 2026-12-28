@@ -164,6 +164,58 @@ an unused allocation can also be released explicitly. There is no automatic
 delete on failure. After termination, live rex monitoring may show unknown.
 The local receipt and snapshots remain available.
 
+## Check for unreleased Pods
+
+After losing a session or before leaving a worker unattended, run a scan
+from the controller that launched the experiment.
+
+```bash
+scientist runpod orphans
+scientist --repo ./research runpod orphans --grace-minutes 30
+scientist runpod orphans --check
+```
+
+The first command works outside a Git checkout. It checks the signed-in
+Runpod account across repositories. The second limits results to receipts
+matching a repository's Git remote (default `origin`, override with
+`--remote`). An invalid receipt that cannot be scoped still generates a
+warning. The scan uses `RUNPOD_API_KEY` with `account:read` and `pods:read`.
+It makes GET requests only and follows the [Pod inventory](https://docs.runpod.io/api-reference-v2/pods/list-pods)
+through up to 100 pages of 50 Pods. Unrelated Pods and existing workers
+are excluded. Missing local receipts can prevent attribution. An exact
+Scientist-style Pod name alone appears as `unknown` in the account scan.
+
+For a running rental, Scientist checks the account, Pod ID, creation time
+and configuration against the private receipt before contacting rex. It
+checks the registered target locally with `rex pull --dry-run`, then uses
+`rex inspect` to verify the manifest, commit and job state. The inspection
+budget is 30 seconds across the scan. Use `--rex` for a trusted executable
+outside PATH or `--no-ssh` to skip worker inspection. In the latter case
+launched jobs have unknown status. No artifacts are transferred, receipts
+updated, or Pods stopped or deleted.
+
+The JSON report sorts rows requiring attention first. Each row includes
+a reason and a suggested next step. `compute_hourly_usd` is a rate for a
+running Pod. It excludes storage and does not measure total spend.
+
+| Status | Meaning |
+| --- | --- |
+| `candidate` | A verified job completed, failed or was interrupted, and the Pod is still running. |
+| `review` | Check retained storage, a changed or missed stop, a provider error, unconfirmed release or delayed launch. |
+| `unknown` | Evidence is missing, ambiguous or inaccessible. Check the console and controller before acting. |
+| `pending` | Startup or an unused allocation is within the grace period (15 minutes from Pod creation by default). |
+| `active` | rex reports a job in progress. Losing an agent session alone does not establish abandonment. |
+
+Use the run ID to check `scientist runpod status RUN_ID` in the matching
+repository. Collect any outstanding results. `final_recorded` only reports
+a prior final download. The separate release command rechecks the files
+and requires the exact Pod ID. Never connect a scan directly to deletion.
+
+This is a one-time scan. No background service is installed. With `--check`,
+exit status 2 means at least one candidate, review or unknown row. A
+successful scan otherwise exits 0. Provider or inventory failures exit 1
+without returning a misleading partial report.
+
 ## Recovery and checks
 
 - Receipts live under `~/.local/state/scientist/runpod/`. Keep this directory

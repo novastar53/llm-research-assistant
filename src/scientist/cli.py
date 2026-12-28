@@ -241,6 +241,14 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
 
     pods = sub.add_parser("runpod", help="plan, approve and collect a rex run")
     actions = pods.add_subparsers(dest="action", required=True)
+    orphans = actions.add_parser(
+        "orphans", help="check for unreleased Scientist Pods across the account or --repo"
+    )
+    orphans.add_argument("--grace-minutes", type=int, default=15, help="startup grace (default 15)")
+    orphans.add_argument("--check", action="store_true", help="exit 2 if attention is needed")
+    orphans.add_argument("--no-ssh", action="store_true", help="skip live rex inspection")
+    orphans.add_argument("--rex", help="trusted rex executable path")
+    orphans.add_argument("--remote", default="origin", help="Git remote for --repo filtering")
     plan = actions.add_parser("plan", help="check workers before quoting paid capacity")
     plan.add_argument("id", help="experiment ID")
     plan.add_argument("--revision", help="full experiment commit SHA")
@@ -491,7 +499,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "runpod":
             from .runpod import execute
 
-            print(json.dumps(execute(path, args), indent=2))
+            report = execute(path, args)
+            print(json.dumps(report, indent=2))
+            if args.action == "orphans" and args.check and report["attention_count"]:
+                return 2
             return 0
         # Replacement refs are local overlays; a worker fetches the original object.
         repo = ResearchRepository(path, use_replace_refs=args.command not in {"run", "runs"})

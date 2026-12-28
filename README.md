@@ -821,6 +821,12 @@ Planning never rents hardware. Review the quote, stop time and exact rex
 dry run before approving a start. Collect the verified final snapshot
 and explicitly release the Pod. Stopped volumes can still incur charges.
 
+After a session ends unexpectedly, run `scientist runpod orphans` on the
+controller to [check for unreleased Pods](docs/runpod.md#check-for-unreleased-pods).
+It flags running Pods with finished jobs, missed stops and retained storage.
+Use `--check` to signal findings with exit code 2. The command never stops
+or deletes a Pod.
+
 ### Monitor runs in the Explorer
 
 Start the Explorer on the rex controller with `scientist serve --monitor-runs`
