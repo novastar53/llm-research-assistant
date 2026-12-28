@@ -1,4 +1,4 @@
-"""Single, bounded evidence selectors. Resolve their contents against Git at read time."""
+"""Bounded evidence selectors. Resolve their contents against Git at read time."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .chat_tools import is_secret_path
-from .errors import InvalidArgumentError
+from .errors import InvalidArgumentError, ScientistError
 from .models import HEX_PATTERN, ID_PATTERN
 from .repository import MAX_RESULT_BYTES, ResearchRepository
 
@@ -38,9 +38,7 @@ class FileTarget(SelectedExperiment):
     model_config = ConfigDict(extra="forbid", strict=True)
     path: str = Field(min_length=1, max_length=4096)
 
-    def validate_target(self, experiments: list[SelectedExperiment]) -> None:
-        if not any(e.id == self.id and e.commit == self.commit for e in experiments):
-            raise InvalidArgumentError("excerpt must match a selected experiment and commit")
+    def validate_target(self) -> None:
         if is_secret_path(self.path) or any(ord(c) < 32 for c in self.path):
             raise InvalidArgumentError("this file cannot be shared as agent context")
 
@@ -54,8 +52,8 @@ class TextExcerpt(FileTarget):
     start: int = Field(ge=0, lt=MAX_RESULT_BYTES)
     end: int = Field(gt=0, le=MAX_RESULT_BYTES)
 
-    def validate_target(self, experiments: list[SelectedExperiment]) -> None:
-        super().validate_target(experiments)
+    def validate_target(self) -> None:
+        super().validate_target()
         if not 0 < self.end - self.start <= 16_384:
             raise InvalidArgumentError("select between 1 and 16384 UTF-16 units")
 
@@ -237,7 +235,51 @@ class PlotExcerpt(FileTarget):
         return {**self.model_dump(), **_image_info(data, self.mime)}
 
 
+Excerpt = TextExcerpt | RowExcerpt | JsonExcerpt | ImageExcerpt | PlotExcerpt
+
+
 class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     experiments: list[SelectedExperiment] = Field(max_length=10000)
-    excerpt: TextExcerpt | RowExcerpt | JsonExcerpt | ImageExcerpt | PlotExcerpt | None = None
+    excerpt: Excerpt | None = None
+    pinned_excerpts: list[Excerpt] = Field(default_factory=list, max_length=8)
+
+    def validate_targets(self) -> None:
+        selected = {item.id: item.commit for item in self.experiments}
+        if len(selected) != len(self.experiments):
+            raise InvalidArgumentError("duplicate experiment")
+        if self.excerpt:
+            if selected.get(self.excerpt.id) != self.excerpt.commit:
+                raise InvalidArgumentError("excerpt must match a selected experiment and commit")
+            self.excerpt.validate_target()
+        # Pins outlive graph selections and can point to different commits of one ID.
+        for i, pin in enumerate(self.pinned_excerpts):
+            pin.validate_target()
+            if pin in self.pinned_excerpts[:i]:
+                raise InvalidArgumentError("duplicate pinned excerpt")
+
+    def resolve(self, repo: ResearchRepository) -> dict[str, Any]:
+        """Read the complete comparison or fail with the pin that needs attention."""
+        result: dict[str, Any] = {"experiments": [item.model_dump() for item in self.experiments]}
+        verified = set()
+        pins = []
+        for index, pin in enumerate(self.pinned_excerpts, 1):
+            try:
+                resolved = pin.resolve(repo)
+            except ScientistError as exc:
+                raise InvalidArgumentError(
+                    f"Cannot read pin {index} ({pin.id} @ {pin.commit[:12]}): {exc.message}"
+                ) from exc
+            verified.add((pin.id, pin.commit))
+            pins.append(resolved)
+            if pin == self.excerpt:
+                result["excerpt"] = resolved
+        if pins:
+            result["pinned_excerpts"] = pins
+        if self.excerpt and "excerpt" not in result:
+            result["excerpt"] = self.excerpt.resolve(repo)
+            verified.add((self.excerpt.id, self.excerpt.commit))
+        for item in self.experiments:
+            if (item.id, item.commit) not in verified:
+                repo.resolve_revision(item.id, commit=item.commit)
+        return result

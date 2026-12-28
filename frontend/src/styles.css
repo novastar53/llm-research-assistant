@@ -845,7 +845,7 @@ button:hover {
 }
 .agent-evidence strong { color: var(--accent); white-space: nowrap; }
 .agent-evidence span[title] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-evidence button { margin-left: auto; }
+.agent-evidence button:first-of-type { margin-left: auto; }
 
 .graph-pane { display: flex; flex-direction: column; }
 .graph-canvas { flex: 1; min-height: 0; }
@@ -975,3 +975,38 @@ img[role=button]:hover, img[role=button][aria-pressed=true], .reader-canvas[aria
   outline-offset: -2px;
 }
 .agent-evidence span:not([title]) { overflow-wrap: anywhere; max-height: 3em; overflow: auto; }
+
+.agent-evidence .pin-evidence { color: var(--accent); white-space: nowrap; }
+.agent-evidence .pin-evidence:disabled { color: var(--muted); cursor: default; }
+.comparison {
+  flex: none;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  padding: 4px 12px;
+  color: var(--muted);
+}
+.comparison-tools, .comparison li { display: flex; align-items: center; gap: 8px; }
+.comparison-tools { justify-content: space-between; flex-wrap: wrap; }
+.comparison ol { padding: 0; margin: 0; max-height: min(22vh, 190px); overflow: auto; }
+.comparison li { border-top: 1px solid var(--border); }
+.comparison button { border: none; background: transparent; color: inherit; font-size: inherit; }
+.comparison .comparison-tools button:first-child { color: var(--accent); font-weight: 600; }
+.comparison .pin-open {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr) 12ch minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  text-align: left;
+}
+.comparison .pin-open > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.comparison .pin-open strong, .comparison .pin-open span:nth-child(4) { color: var(--text); }
+.comparison button:hover { background: var(--accent-soft); color: var(--accent); }
+@media (max-width: 640px) {
+  .agent-evidence { flex-wrap: wrap; gap: 4px 8px; padding: 5px 8px; }
+  .agent-evidence span[title] { max-width: 60vw; }
+  .comparison .pin-open { grid-template-columns: 2ch minmax(0, 1fr) minmax(0, 1fr); gap: 2px 8px; }
+  .comparison .pin-open span:nth-child(4) { grid-column: 2; }
+}

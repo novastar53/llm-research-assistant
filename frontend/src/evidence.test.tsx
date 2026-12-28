@@ -271,3 +271,72 @@ it('does not treat a pointer drag on the image canvas as a selection', async () 
   await act(async () => canvas.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })))
   selection('curve.png', { type: 'image' })
 })
+
+it('pins mixed evidence across files and commits and reopens the original source line', async () => {
+  await click('[aria-label="Quick preview train.py"]')
+  const text = host.querySelector('.file-preview')!.firstChild!
+  const start = code.indexOf('return')
+  await highlight(range(text, start, text, start + 6))
+  const first = { ...target, path: 'train.py', start, end: start + 6 }
+  await click('.pin-evidence')
+  expect(api.share).toHaveBeenLastCalledWith([target], first, [first])
+  expect(host.querySelector<HTMLButtonElement>('.pin-evidence')!.disabled).toBe(true)
+  await click('[aria-label="Clear text selection"]')
+  expect(api.share).toHaveBeenLastCalledWith([target], undefined, [first])
+
+  await act(async () => {
+    const select = host.querySelector<HTMLSelectElement>('.commit-picker select')!
+    select.value = ''
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await open('sample.csv')
+  await click('tbody td')
+  await click('.pin-evidence')
+  const second = { id, commit: head, path: 'sample.csv', type: 'row', header: true, record: 2 }
+  expect(api.share).toHaveBeenLastCalledWith([{ id, commit: head }], second, [first, second])
+  expect(host.querySelectorAll('dialog .comparison li')).toHaveLength(2)
+  await click('.reader-back')
+  expect(api.share).toHaveBeenLastCalledWith([{ id, commit: head }], undefined, [first, second])
+  await click('.pin-open')
+  expect(host.querySelector('.reader-crumbs code')?.getAttribute('title')).toBe(commit)
+  expect(host.querySelector('.reader-code mark')?.textContent).toContain('return')
+  await click('[aria-label="Remove pin 1"]')
+  expect(api.share).toHaveBeenLastCalledWith([target], undefined, [second])
+  await click('.comparison-tools button:last-child')
+  expect(api.share).toHaveBeenLastCalledWith([target])
+  expect(host.querySelector('.comparison')).toBeNull()
+})
+
+it('keeps pins when the server rejects a different selection and refuses to pin it', async () => {
+  await open('curve.png')
+  await click('.reader-canvas img')
+  await click('.pin-evidence')
+  const image = { ...target, path: 'curve.png', type: 'image' }
+  await click('.reader-tree [title="sample.csv"]')
+  vi.mocked(api.share).mockRejectedValueOnce(new ApiClientError(400, { code: 'invalid_argument', message: 'blocked' }))
+  await click('tbody td')
+  expect(api.share).toHaveBeenLastCalledWith([target], undefined, [image])
+  expect(host.querySelector<HTMLButtonElement>('.pin-evidence')!.disabled).toBe(true)
+  expect(host.querySelector('.agent-evidence')?.textContent).toContain('Result not shared')
+  await click('.reader-back')
+  vi.mocked(api.files).mockRejectedValueOnce(new Error('disappeared'))
+  await click('.pin-open')
+  expect(host.querySelector('.comparison [role=alert]')?.textContent).toContain('Cannot open')
+  expect(host.querySelector('dialog.reader')).toBeNull()
+  expect(host.querySelectorAll('.comparison li')).toHaveLength(1)
+})
+
+it('caps the comparison at eight and permits another pin after removing one', async () => {
+  await open('record.tsv')
+  for (let i = 1; i <= 8; i++) {
+    await click('tbody tr:nth-child(' + i + ') td')
+    await click('.pin-evidence')
+  }
+  await click('tbody tr:nth-child(9) td')
+  expect(host.querySelector<HTMLButtonElement>('.pin-evidence')!.disabled).toBe(true)
+  expect(host.querySelectorAll('.comparison li')).toHaveLength(8)
+  await click('[aria-label="Remove pin 3"]')
+  await click('.pin-evidence')
+  const pins = vi.mocked(api.share).mock.calls.at(-1)![2]!
+  expect(pins.map(p => 'record' in p ? p.record : null)).toEqual([2, 3, 5, 6, 7, 8, 9, 10])
+})

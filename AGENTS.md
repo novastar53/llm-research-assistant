@@ -57,6 +57,15 @@ the external coding agent for research, code changes, and experiment runs.
 
 ## Interpret selected evidence
 
+For a comparison of pinned items, use the ordered `pinned_excerpts` from
+one `scientist selection` snapshot. Check each item's ID and full commit
+against the repository independently of the current `experiments` list,
+which may be empty. One experiment can appear at multiple revisions.
+Do not count a matching active `excerpt` twice. Cite each item's path,
+revision and coordinates. Check that metrics, units, datasets and splits
+are comparable before drawing conclusions. If a pin fails to resolve,
+report which one and ask for it to be replaced or removed.
+
 - For `text`, use `content` and the inclusive one-based source lines.
 - For `row`, read the ordered `values` alongside `columns` (null without
   a header). Preserve duplicate column names. The one-based `record` counts
@@ -87,7 +96,8 @@ scientist --repo @compression explorer open ID --revision FULL_SHA --file PATH -
 
 Use verified IDs, pins and paths. Use `explorer graph` to return to the
 graph, `explorer fit` to frame the selection and `explorer clear` to clear
-it. Use `explorer switch ALIAS` for a requested repository change. Wait for
+it. This preserves comparison pins. Use `explorer switch ALIAS` for a
+requested repository change, which resets the tab's pins. Wait for
 each command to succeed before continuing. If the tab is unavailable or
 the agent is remote, share a pinned link. Navigation changes the shared
 selection and grants no permission to run experiments or modify files.

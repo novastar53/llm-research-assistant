@@ -391,12 +391,9 @@ def create_app(
         nonlocal selection
         if configured and "repo" not in request.query_params:
             raise InvalidArgumentError("select a repository alias")
-        if len({item.id for item in body.experiments}) != len(body.experiments):
-            raise InvalidArgumentError("duplicate experiment")
-        if body.excerpt:
-            if not _loopback(request):
-                raise InvalidArgumentError("sharing evidence requires a local Explorer")
-            body.excerpt.validate_target(body.experiments)
+        if (body.excerpt or body.pinned_excerpts) and not _loopback(request):
+            raise InvalidArgumentError("sharing evidence requires a local Explorer")
+        body.validate_targets()
         if selection is None or request.state.order > selection[0]:
             updated = datetime.now(UTC).isoformat()
             selection = (request.state.order, request.state.alias, body, updated)
@@ -412,19 +409,13 @@ def create_app(
             raise InvalidArgumentError("selection belongs to another repository")
         repo = repositories[alias]
         # Recheck against Git at read time. Never silently substitute a newer tip.
-        result = body.model_dump(exclude_none=True)
-        if body.excerpt:
-            if not _loopback(request):
-                raise InvalidArgumentError("sharing evidence requires a local Explorer")
-            result["excerpt"] = body.excerpt.resolve(repo)
-        for item in body.experiments:
-            if not body.excerpt or item.id != body.excerpt.id:
-                repo.resolve_revision(item.id, commit=item.commit)
+        if (body.excerpt or body.pinned_excerpts) and not _loopback(request):
+            raise InvalidArgumentError("sharing evidence requires a local Explorer")
         return {
             "repository": alias if configured else repo.path.resolve().name,
             "alias": alias if configured else None,
             "updated_at": updated,
-            **result,
+            **body.resolve(repo),
         }
 
     def perform_search(

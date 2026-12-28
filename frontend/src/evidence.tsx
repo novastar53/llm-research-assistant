@@ -16,6 +16,7 @@ export type Excerpt = {
 export interface Evidence {
   excerpt?: Excerpt
   label: string
+  line?: number
 }
 export type ReportEvidence = (value: Evidence | null) => void
 const limit = 16_384
@@ -115,6 +116,7 @@ export function capture(root: HTMLElement, range: Range, source: string,
   }
   return {
     excerpt: { ...file, ...span },
+    line: first,
     label: first === last ? 'Line ' + first : 'Lines ' + first + '–' + last,
   }
 }
@@ -154,8 +156,8 @@ export function useEvidenceSource(report: ReportEvidence | undefined, id: string
   return setRoot
 }
 
-export function EvidenceBar({ evidence, error, clear }: {
-  evidence: Evidence | null; error: string; clear: () => void
+export function EvidenceBar({ evidence, error, clear, children }: {
+  evidence: Evidence | null; error: string; clear: () => void; children?: React.ReactNode
 }) {
   if (!evidence) return null
   const target = evidence.excerpt
@@ -163,6 +165,7 @@ export function EvidenceBar({ evidence, error, clear }: {
     <strong>Agent context</strong>
     {target && <span title={target.commit}>{target.id} · {target.path}</span>}
     <span>{error || evidence.label}</span>
+    {children}
     <button aria-label={target && 'type' in target ? 'Clear result selection' : 'Clear text selection'} onClick={() => {
       document.getSelection()?.removeAllRanges()
       clear()
