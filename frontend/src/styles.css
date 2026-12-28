@@ -152,9 +152,10 @@ body {
 }
 .exp-node--match { border-color: #f5b942; background: color-mix(in srgb, var(--panel) 82%, #f5b942); box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.32), 0 0 18px rgba(245, 185, 66, 0.22); }
 .exp-node--selected.exp-node--match { border-color: #f5b942; box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.32), 0 0 0 5px var(--accent-soft); }
-.exp-node--dimmed { opacity: 0.28; }
+.graph-canvas[data-highlight] .exp-node:not(.exp-node--selected):not(.exp-node--match) { opacity: 0.28; }
+.exp-node--compact .exp-node__title { font-size: 1.6rem; overflow-wrap: anywhere; }
 .search-edge--match path { stroke: #f5b942; stroke-width: 2.5; }
-.search-edge--dimmed { opacity: 0.18; }
+.graph-canvas[data-highlight] .react-flow__edge-smoothstep:not(.selection-edge):not(.search-edge--match) { opacity: 0.18; }
 .react-flow__node.react-flow-node--search-match { z-index: 10 !important; }
 .react-flow__node.react-flow-node--search-match .exp-node:not(.exp-node--selected) { border-color: #f5b942 !important; background: rgba(245, 185, 66, 0.16) !important; box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.32), 0 0 18px rgba(245, 185, 66, 0.22) !important; }
 .react-flow__node.react-flow-node--search-dimmed { opacity: 0.28; }

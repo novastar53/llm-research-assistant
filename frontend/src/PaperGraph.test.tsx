@@ -3,6 +3,9 @@ import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { fixture, id } from '../benchmarks/fixture'
+import { GraphPane } from './GraphPane'
+import * as workspace from './workspace'
 import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api } from './api'
@@ -100,10 +103,10 @@ beforeEach(() => {
   })
   // jsdom supplies no layout. Supply dimensions to React Flow's real node renderer.
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
-    return parseInt(this.style.width) || 900
+    return this.style.width.endsWith('px') ? parseInt(this.style.width) : 900
   })
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
-    return parseInt(this.style.height) || 600
+    return this.style.height.endsWith('px') ? parseInt(this.style.height) : 600
   })
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     return new DOMRect(0, 0, this.offsetWidth, this.offsetHeight)
@@ -220,3 +223,47 @@ it('still opens artifacts at the captured commit when an existing branch advance
   await click('▸ Journal, blog and results')
   expect(api.files).toHaveBeenCalledWith('trial', pin, expect.any(AbortSignal))
 })
+
+function experimentProps(size: number) {
+  const noop = () => {}
+  return {
+    graph: fixture(size), theme: 'dark', selectedId: id(0), included: new Set([id(0)]),
+    searchMatches: new Set<string>(), hasSearch: false, onSelect: noop, onTraverse: noop,
+    papers: { mode: 'experiments', scan: { report: undefined, error: '', rescan: noop },
+      open: noop, change: noop, clearFocus: noop },
+  } as const
+}
+
+async function waitForCard(selector: string) {
+  // Allow React Flow's queued fit and animation frames to commit inside act.
+  for (let i = 0; i < 60 && !host.querySelector(selector); i++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)) })
+  }
+  expect(host.querySelector(selector)).toBeTruthy()
+}
+
+it('keeps offscreen experiments on the minimap and fits an unmounted agent target', async () => {
+  vi.spyOn(workspace, 'restoreViewport').mockReturnValue({ x: -2000, y: 0, zoom: 1 })
+  const props = experimentProps(500)
+  await act(async () => root.render(<GraphPane {...props} />))
+  const mounted = host.querySelectorAll('.exp-node').length
+  expect(mounted).toBeGreaterThan(0)
+  expect(mounted).toBeLessThan(props.graph.nodes.length)
+  expect(host.querySelectorAll('.react-flow__minimap-node')).toHaveLength(props.graph.nodes.length)
+  expect(host.querySelector('.react-flow__edge-smoothstep')).toBeTruthy()
+  expect(host.querySelector('.exp-node--selected')).toBeNull()
+
+  const navigation = { request: 'follow', fit: true, ids: [id(0)] }
+  await act(async () => root.render(<GraphPane {...props} navigation={navigation} />))
+  await waitForCard('.exp-node--selected')
+  expect(host.querySelector('.exp-node--selected .exp-node__id')?.textContent).toBe(id(0))
+}, 10000)
+
+it('fits an empty initial viewport and keeps selected and matched cards detailed', async () => {
+  const props = experimentProps(250)
+  await act(async () => root.render(<GraphPane {...props} />))
+  await waitForCard('.exp-node--compact')
+  expect(host.querySelector('.exp-node--selected .exp-node__id')?.textContent).toBe(id(0))
+  await act(async () => root.render(<GraphPane {...props} searchMatches={new Set([id(1)])} hasSearch />))
+  expect(host.querySelector('.exp-node--match .exp-node__id')?.textContent).toBe(id(1))
+}, 10000)

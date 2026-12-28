@@ -136,3 +136,11 @@ describe('layoutGraph', () => {
     expect(laidOut.map((p) => p.id).sort()).toEqual(['a', 'b', 'c', 'd'])
   })
 })
+
+it('places a 5,000-experiment chain without recursive calls', () => {
+  const graph = makeGraph(Array.from({ length: 4999 }, (_, i) => [String(5000 - i), String(4999 - i)]))
+  const pos = positions(graph)
+  expect(pos.size).toBe(5000)
+  expect(pos.get('1')).toEqual({ id: '1', depth: 4999, x: 4999 * H_GAP, y: 0 })
+  expect(pos.get('5000')?.x).toBe(0)
+})

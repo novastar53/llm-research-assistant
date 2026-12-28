@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Explorer graph benchmark</title>
+  <style>
+    main { padding: 1rem }
+    #stage { display: flex; width: 1100px; height: 720px; border: 1px solid var(--border) }
+  </style>
+</head>
+<body>
+  <main>
+    <label>Experiments <select id="size"></select></label>
+    <button id="run">Run benchmark</button>
+    <pre id="report" aria-live="polite">Keep this tab visible and leave the graph untouched during measurement.</pre>
+    <div id="stage"></div>
+  </main>
+  <script type="module" src="./graph.tsx"></script>
+</body>
+</html>
