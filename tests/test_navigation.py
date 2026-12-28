@@ -1,11 +1,15 @@
 """Exercise real Git, the loopback CLI and the same event stream used by the browser."""
 
 import json
+import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from pathlib import Path
 
 import httpx
 import pytest
@@ -55,6 +59,51 @@ def event(lines):
 
 def receipt(data, ok=True):
     return {"request_id": data["request_id"], "ok": ok}
+
+
+def test_lightweight_client_with_real_alias_and_no_site_packages(repo):
+    """Neither client command needs the server's Python dependencies at startup."""
+    commit = add_experiment(repo, "base")
+    with serve({"lab": repo, "other": repo}) as (client, port), ThreadPoolExecutor(1) as pool:
+
+        def cli(*args):
+            return subprocess.run(
+                [sys.executable, "-S", "-m", "scientist.cli", *args, "--port", port],
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+        with client.stream("GET", EVENTS + "?repo=lab", headers=SSE) as stream:
+            lines = stream.iter_lines()
+            assert next(lines) == ": connected"
+            wrong = cli("--repo", "@other", "explorer", "show", "base")
+            assert wrong.returncode == 1 and "different repository" in wrong.stderr
+            future = pool.submit(cli, "--repo", "@lab", "explorer", "show", "base")
+            command = event(lines)
+            assert command["commit"] == commit
+            assert not future.done()
+            selection = [{"id": "base", "commit": commit}]
+            client.post(
+                "/api/selection?repo=lab", json={"experiments": selection}
+            ).raise_for_status()
+            client.post(ACK + "?repo=lab", json=receipt(command)).raise_for_status()
+            result = future.result(timeout=5)
+            assert result.returncode == 0, result.stderr
+            assert json.loads(result.stdout)["commit"] == commit
+            read = cli("selection")
+            assert read.returncode == 0, read.stderr
+            assert json.loads(read.stdout)["experiments"] == selection
+
+
+def test_package_exports_still_resolve():
+    import scientist
+
+    assert set(scientist.__all__) <= set(dir(scientist))
+    for name in scientist.__all__:
+        assert getattr(scientist, name).__name__ == name
+    assert scientist.ResearchRepository is ResearchRepository
 
 
 def test_roundtrip_cli_sse_and_pinned_files(repo, capsys):

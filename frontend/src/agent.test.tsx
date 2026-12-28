@@ -60,6 +60,7 @@ beforeEach(async () => {
   HTMLDialogElement.prototype.close = function () { this.open = false }
   vi.spyOn(api, 'repositories').mockResolvedValue([])
   vi.spyOn(api, 'graph').mockResolvedValue(graph)
+  vi.spyOn(api, 'heads').mockResolvedValue({ base: current, trial: current, other: current })
   vi.spyOn(api, 'share').mockResolvedValue({})
   vi.spyOn(api, 'commits').mockResolvedValue([current, old].map(commit => ({
     commit, subject: 'test', committed_at: '2026-01-01T00:00:00Z',
@@ -132,12 +133,12 @@ it('rejects missing targets and ignores requests still loading after opt-out', a
   await send({ action: 'open', id: 'trial', commit: current, path: 'missing' })
   expect(selected()).toEqual(['base'])
   expect(JSON.parse(ack.mock.calls.at(-1)![1].body).ok).toBe(false)
-  let resolve!: (graph: Graph) => void
-  vi.mocked(api.graph).mockReturnValueOnce(new Promise(done => { resolve = done }))
+  let resolve!: (heads: Record<string, string>) => void
+  vi.mocked(api.heads).mockReturnValueOnce(new Promise(done => { resolve = done }))
   let pending: Promise<void>
   act(() => { pending = stream.send({ action: 'show', id: 'trial', commit: old }) })
   await act(async () => toggle().click())
-  await act(async () => { resolve(graph); await pending })
+  await act(async () => { resolve({}); await pending })
   expect(selected()).toEqual(['base'])
   expect(ack).toHaveBeenCalledTimes(2)
 })
@@ -174,4 +175,71 @@ it('preserves pins across experiments, including agent navigation while the tab 
   await send({ action: 'clear' })
   expect(api.share).toHaveBeenLastCalledWith([], undefined, pins)
   expect(host.querySelectorAll('.comparison li')).toHaveLength(2)
+})
+
+it('checks tips without rebuilding an unchanged graph even when live updates are off', async () => {
+  await act(async () => host.querySelector<HTMLInputElement>('[title^="Check local"] input')!.click())
+  vi.mocked(api.graph).mockClear()
+  await send({ action: 'show', id: 'trial', commit: old })
+  await send({ action: 'highlight', ids: ['trial'], direction: 'ancestors', fit: true })
+  await send({ action: 'fit', ids: [] })
+  await send({ action: 'open', id: 'trial', commit: old, path: 'blog.md', line: 2 })
+  expect(host.querySelector('.reader-crumbs code')?.getAttribute('title')).toBe(old)
+  await send({ action: 'graph' })
+  await send({ action: 'clear' })
+  expect(api.heads).toHaveBeenCalledTimes(4)
+  expect(api.graph).not.toHaveBeenCalled()
+  expect(ack).toHaveBeenCalledTimes(6)
+})
+
+it('refreshes after advances, additions and deletions and rejects a vanished target', async () => {
+  const revised = graph.nodes.map(node => node.manifest.id === 'other' ? { ...node, commit: old } : node)
+  const fresh = { branch: 'experiments/new', commit: current, manifest: manifest('new') }
+  vi.mocked(api.graph).mockClear()
+    .mockResolvedValueOnce({ ...graph, nodes: revised })
+    .mockResolvedValueOnce({ ...graph, nodes: [...revised, fresh] })
+    .mockResolvedValueOnce({ ...graph, nodes: revised })
+  const heads = { base: current, trial: current, other: old }
+  vi.mocked(api.heads).mockResolvedValue(heads)
+  await send({ action: 'highlight', ids: ['other'] })
+  expect(api.share).toHaveBeenLastCalledWith([{ id: 'other', commit: old }])
+  await send({ action: 'show', id: 'other', commit: current })
+  expect(api.graph).toHaveBeenCalledTimes(1)
+  expect(api.share).toHaveBeenLastCalledWith([{ id: 'other', commit: current }])
+  vi.mocked(api.heads).mockResolvedValueOnce({ ...heads, new: current })
+  await send({ action: 'show', id: 'new', commit: current })
+  expect(selected()).toEqual(['new'])
+  await send({ action: 'highlight', ids: ['new'] })
+  expect(api.graph).toHaveBeenCalledTimes(3)
+  expect(JSON.parse(ack.mock.calls.at(-1)![1].body).ok).toBe(false)
+})
+
+it('requires a successful reload after a failed tip check or stale graph', async () => {
+  const refresh = [...host.querySelectorAll('button')].find(b => b.textContent === 'Refresh')!
+  vi.mocked(api.graph).mockClear().mockRejectedValueOnce(new Error('offline'))
+  await act(async () => refresh.click())
+  expect(host.querySelector('.badge--stale')).toBeTruthy()
+  await send({ action: 'show', id: 'base', commit: current })
+  expect(api.heads).not.toHaveBeenCalled()
+  expect(host.querySelector('.badge--stale')).toBeNull()
+  vi.mocked(api.heads).mockRejectedValue(new Error('heads unavailable'))
+  await send({ action: 'show', id: 'other', commit: current })
+  expect(selected()).toEqual(['other'])
+  vi.mocked(api.graph).mockRejectedValueOnce(new Error('offline'))
+  await send({ action: 'show', id: 'base', commit: current })
+  expect(api.graph).toHaveBeenCalledTimes(4)
+  expect(selected()).toEqual(['other'])
+  expect(JSON.parse(ack.mock.calls.at(-1)![1].body).ok).toBe(false)
+})
+
+it('does not apply a late full graph response after opt-out', async () => {
+  vi.mocked(api.heads).mockResolvedValueOnce({})
+  let resolve!: (graph: Graph) => void
+  vi.mocked(api.graph).mockReturnValueOnce(new Promise(done => { resolve = done }))
+  let pending: Promise<void>
+  await act(async () => { pending = stream.send({ action: 'show', id: 'trial', commit: old }) })
+  await act(async () => toggle().click())
+  await act(async () => { resolve(graph); await pending })
+  expect(selected()).toEqual([])
+  expect(ack).not.toHaveBeenCalled()
 })
