@@ -460,9 +460,14 @@ def test_start_waits_through_container_startup(lab, monkeypatch):
         return result
 
     monkeypatch.setattr(lab.api, "request", transition)
-    monkeypatch.setattr(runpod.time, "sleep", sleeps.append)
+    # Patch only the controller clock. subprocess can also sleep while waiting for Git.
+    clock = SimpleNamespace(
+        monotonic=runpod.time.monotonic, time=runpod.time.time, sleep=sleeps.append
+    )
+    monkeypatch.setattr(runpod, "time", clock)
     assert lab.start(lab.plan())["phase"] == "launched"
-    assert len(sleeps) == 2 and lab.api.count == lab.rex.launched == 1
+    assert sleeps == [5, 5]
+    assert lab.api.count == lab.rex.launched == 1
 
 
 @pytest.mark.parametrize("problem", ["missing", "changed", "skipped"])
