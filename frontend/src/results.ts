@@ -1,8 +1,4 @@
 /** Local, bounded previews of committed result files. The original source stays intact. */
-export function resultFormat(path: string) {
-  return /\.(csv|tsv|json|ipynb)$/i.exec(path)?.[1].toLowerCase()
-}
-
 export type Grid = { columns: string[]; rows: string[][] }
 const MAX_COLUMNS = 256
 const MAX_CELLS = 500_000

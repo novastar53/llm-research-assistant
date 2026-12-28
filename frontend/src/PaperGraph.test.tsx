@@ -3,6 +3,7 @@ import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api } from './api'
 import { matchPapers, PAGE_SIZE, paperLayout } from './literatureGraph'
@@ -74,12 +75,18 @@ function view(mode: string) {
     input.dispatchEvent(new Event('change', { bubbles: true }))
   })
 }
-function click(text: string) {
-  return act(async () => {
+async function openPaper() {
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Open paper Shared study"]')!.click())
+  await settleFeatures(host)
+}
+
+async function click(text: string) {
+  await act(async () => {
     const button = [...host.querySelectorAll('button')].find(b => b.textContent === text)
     expect(button, text).toBeDefined()
     button!.click()
   })
+  await settleFeatures(host)
 }
 
 beforeEach(() => {
@@ -131,7 +138,7 @@ it('shares a lazy scan, isolates paper clicks, and shows lineage only in Combine
   expect(host.querySelector('.citation-path[data-status="explicit"]')?.textContent).toContain('extension')
   expect(host.querySelector('.citation-path[data-status="unspecified"]')).toBeTruthy()
   expect(host.querySelector('.citation-path[data-status="review"]')).toBeTruthy()
-  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Open paper Shared study"]')!.click())
+  await openPaper()
   expect(host.querySelector('.lit-detail h3')?.textContent).toBe(shared.title)
   expect(api.files).not.toHaveBeenCalled()
   expect(host.querySelector('.app__side')).toBeNull()
@@ -190,7 +197,7 @@ it('does not add a deleted experiment from a cached paper or audit finding to sh
   await view('literature')
   vi.mocked(api.graph).mockResolvedValueOnce({ ...graph, nodes: graph.nodes.slice(1), edges: [] })
   await click('Refresh')
-  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Open paper Shared study"]')!.click())
+  await openPaper()
   await click('base aaaaaaaa')
   expect(host.querySelector('.context-bar')?.textContent).not.toContain('Copy research context')
   expect(host.querySelector('.lit-detail')?.textContent).toContain('Experiment unavailable')
@@ -207,7 +214,7 @@ it('still opens artifacts at the captured commit when an existing branch advance
   const advanced = { ...graph.nodes[1], commit: 'b'.repeat(40) }
   vi.mocked(api.graph).mockResolvedValueOnce({ ...graph, nodes: [graph.nodes[0], advanced, graph.nodes[2]] })
   await click('Refresh')
-  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Open paper Shared study"]')!.click())
+  await openPaper()
   expect(host.querySelector('.lit-detail')?.textContent).toContain('Snapshot differs from current tip')
   expect(host.querySelector<HTMLButtonElement>('.lit-pin')?.disabled).toBe(false)
   await click('▸ Journal, blog and results')

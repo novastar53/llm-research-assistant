@@ -2,6 +2,7 @@
 import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api } from './api'
 import type { Graph } from './types'
@@ -48,7 +49,10 @@ let root: ReturnType<typeof createRoot>
 const toggle = () => host.querySelector<HTMLInputElement>('[title^="Let a local"] input')!
 const selected = () => [...host.querySelectorAll('[data-selected=true]')].map(node => node.textContent)
 const ack = vi.fn()
-const send = (command: object) => act(async () => { await stream.send(command) })
+async function send(command: object) {
+  await act(async () => { await stream.send(command) })
+  await settleFeatures(host)
+}
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -93,6 +97,8 @@ afterEach(async () => {
 it('reveals hidden branches, fits and traverses with the original pins, then clears', async () => {
   expect(host.querySelector('.graph-canvas')?.textContent).not.toContain('trial')
   await send({ action: 'show', id: 'trial', commit: old })
+  expect(api.commits).not.toHaveBeenCalled()
+  expect(api.files).not.toHaveBeenCalled()
   expect(selected()).toEqual(['trial'])
   expect(api.share).toHaveBeenLastCalledWith([{ id: 'trial', commit: old }])
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })

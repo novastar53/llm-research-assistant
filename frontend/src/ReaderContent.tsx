@@ -1,12 +1,13 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { api, isImagePath, toApiError } from './api'
 import { useEvidenceSource, type ReportEvidence } from './evidence'
-import { ResultScope, useInlineFigures } from './resultEvidence'
+import { ResultScope } from './resultEvidence'
 import { ImageCanvas } from './ImageCanvas'
-import { ResultViewer } from './ResultViewer'
-import { parseResult, resultFormat } from './results'
-import { isMarkdownPath, renderMarkdown } from './markdown'
+import { deferred, MarkdownView } from './deferred'
+import { isMarkdownPath, resultFormat } from './fileFormats'
 import type { FileListing } from './types'
+
+const ResultViewer = deferred('results', () => import('./ResultViewer').then(m => m.ResultViewer))
 
 interface DocumentProps {
   experimentId: string
@@ -60,6 +61,36 @@ function highlight(source: string, path: string) {
   return [...parts, source.slice(start)]
 }
 
+const SourceDocument = memo(function SourceDocument({ path, source, line, sourceRef }: {
+  path: string
+  source: string
+  line?: number
+  sourceRef: React.RefCallback<HTMLElement>
+}) {
+  const target = useRef<HTMLElement>(null)
+  useEffect(() => {
+    target.current?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+  }, [source, line])
+  // Count lines without allocating an array of every line in a large file.
+  let count = 1
+  let start = line === 1 ? 0 : -1
+  for (let at = source.indexOf('\n'); at !== -1; at = source.indexOf('\n', at + 1)) {
+    count++
+    if (count === line) start = at + 1
+  }
+  const lines = count <= 100_000 ? Array.from({ length: count }, (_, i) => i + 1).join('\n') : ''
+  if (line !== undefined) {
+    if (start < 0 || start >= source.length) return <p role="alert">Line {line} is outside this file.</p>
+    const end = source.indexOf('\n', start)
+    const row = source.slice(start, end < 0 ? source.length : end)
+    return <pre className="reader-code"><span aria-hidden="true">{lines}</span>
+      <code ref={sourceRef}>{highlight(source.slice(0, start), path)}<mark ref={target}>{row}</mark>{highlight(
+        source.slice(start + row.length), path)}</code></pre>
+  }
+  return <pre className="reader-code"><span aria-hidden="true">{lines}</span>
+    <code ref={sourceRef}>{highlight(source, path)}</code></pre>
+})
+
 function TextDocument(props: DocumentProps) {
   const { experimentId, listing, path } = props
   const [source, setSource] = useState<string>()
@@ -67,10 +98,6 @@ function TextDocument(props: DocumentProps) {
   const { line } = props
   const format = resultFormat(path)
   const [raw, setRaw] = useState(line !== undefined)
-  const target = useRef<HTMLElement>(null)
-  useEffect(() => {
-    target.current?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
-  }, [source, line, raw])
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -85,47 +112,19 @@ function TextDocument(props: DocumentProps) {
   }, [experimentId, listing, path, format])
 
   const markdown = isMarkdownPath(path)
-  const figures = useInlineFigures()
   const sourceRef = useEvidenceSource(props.onEvidence, experimentId, listing.commit, path, source, markdown && !raw)
-  const result = useMemo(() => format && source ? parseResult(source, format) : undefined, [format, source])
   const resolveImage = useMemo(() => figureResolver({ experimentId, listing, path }), [experimentId, listing, path])
-  const content = useMemo(() => {
-    if (source === undefined) return null
-    if (markdown && !raw) return null
-    if (result && result.kind !== 'error' && !raw) return null
-    // Count lines without allocating an array of every line in a large file.
-    let count = 1
-    let start = line === 1 ? 0 : -1
-    for (let at = source.indexOf('\n'); at !== -1; at = source.indexOf('\n', at + 1)) {
-      count++
-      if (count === line) start = at + 1
-    }
-    const lines = count <= 100_000 ? Array.from({ length: count }, (_, i) => i + 1).join('\n') : ''
-    if (line !== undefined) {
-      if (start < 0 || start >= source.length) return <p role="alert">Line {line} is outside this file.</p>
-      const end = source.indexOf('\n', start)
-      const row = source.slice(start, end < 0 ? source.length : end)
-      return <pre className="reader-code"><span aria-hidden="true">{lines}</span>
-        <code ref={sourceRef}>{highlight(source.slice(0, start), path)}<mark ref={target}>{row}</mark>{highlight(
-          source.slice(start + row.length), path)}</code></pre>
-    }
-    return <pre className="reader-code"><span aria-hidden="true">{lines}</span>
-      <code ref={sourceRef}>{highlight(source, path)}</code></pre>
-  }, [source, raw, markdown, resolveImage, path, line, result, sourceRef])
-
-  const prose = useMemo(() => markdown && !raw && source
-    ? { __html: renderMarkdown(source, resolveImage, true) } : null, [markdown, raw, source, resolveImage])
   if (error) return <p className="reader-message error" role="alert">{error}</p>
   if (source === undefined) return <p className="reader-message" role="status">Loading file…</p>
   if (!source && !line) return <p className="reader-message">This file is empty.</p>
-  if (format && result) return <ResultViewer format={format} result={result} raw={raw} setRaw={setRaw}
+  const content = <SourceDocument source={source} path={path} line={line} sourceRef={sourceRef} />
+  if (format && source) return <ResultViewer format={format} source={source} raw={raw} setRaw={setRaw}
     resolveImage={resolveImage} sourceView={content} />
   return <>
     {markdown && <div className="reader-mode">
       <button onClick={() => setRaw(!raw)}>{raw ? 'Rendered' : 'Source'}</button>
     </div>}
-    {prose ? <article ref={sourceRef} {...figures} className="markdown-preview reader-prose"
-      dangerouslySetInnerHTML={prose} /> : content}
+    {markdown && !raw ? <MarkdownView source={source} resolve={resolveImage} sourceRef={sourceRef} /> : content}
   </>
 }
 

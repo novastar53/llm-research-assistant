@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { api, isAbortError, toApiError } from './api'
 import { buildChatHistory } from './chatHistory'
-import { renderMarkdown } from './markdown'
+import { MarkdownView } from './deferred'
 import type { Revision } from './state'
 import type { ApiError, ChatResponse, ChatSource, ChatStatus, Graph } from './types'
 
@@ -267,10 +267,7 @@ export function ChatPanel({ graph, selectedId, revision, onOpenSource, onClose }
               <span className="muted">· {msg.contextLabel}</span>
             </div>
             {msg.role === 'assistant' ? (
-              <div
-                className="markdown-preview chat-message__body"
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }}
-              />
+              <MarkdownView source={msg.content} chat />
             ) : (
               <p className="chat-message__body">{msg.content}</p>
             )}

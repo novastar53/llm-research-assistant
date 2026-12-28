@@ -14,7 +14,7 @@ import { matchPapers, paperLayout } from './literatureGraph'
 import type { GraphMode } from './literatureGraph'
 import { citationEdges, CitationPath, PaperCard, PaperControls } from './PaperGraph'
 import type { PaperNode, PaperView } from './PaperGraph'
-import type { RunIndicator } from './RunDashboard'
+import type { RunIndicator } from './runIndicators'
 import type { Graph } from './types'
 
 export type ExperimentFlowNode = Node<

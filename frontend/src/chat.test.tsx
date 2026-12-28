@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { settleFeatures } from './settleFeatures'
 import { ChatPanel, describeContext } from './ChatPanel'
 import { buildChatHistory, MAX_HISTORY_CHARS, MAX_HISTORY_MESSAGES } from './chatHistory'
 import { FilePanel } from './FilePanel'
@@ -214,6 +215,7 @@ describe('ChatPanel', () => {
       commit: COMMIT_A,
       profile: null,
     })
+    await settleFeatures(container!)
     expect(container?.querySelector('.chat-message--assistant strong')?.textContent).toBe('0.50')
     expect(container?.textContent).toContain('120 prompt + 25 completion (145 total) tokens')
 
@@ -361,6 +363,7 @@ describe('ChatPanel', () => {
       container!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
+    await settleFeatures(container!)
     expect(container?.querySelector('script')).toBeNull()
     expect(container?.querySelector('img')).toBeNull()
     expect(container?.querySelector('.chat-message--user b')).toBeNull()
@@ -428,6 +431,7 @@ describe('FilePanel source preview', () => {
         requestedFile={{ path: 'experiment.md', commit: COMMIT_A, nonce: 1 }}
       />,
     )
+    await settleFeatures(container!)
     expect(calls.some((u) => u.includes('/file?') && u.includes(`commit=${COMMIT_A}`) && u.includes('path=experiment.md'))).toBe(true)
     expect(container?.textContent).toContain('historical journal')
   })

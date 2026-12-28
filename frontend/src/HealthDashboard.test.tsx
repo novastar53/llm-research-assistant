@@ -3,6 +3,7 @@ import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api } from './api'
 import type { HealthReport } from './types'
@@ -40,6 +41,7 @@ async function click(name: string) {
     expect(button, name).toBeDefined()
     button!.click()
   })
+  await settleFeatures(host)
 }
 async function change(index: number, value: string) {
   await act(async () => {
@@ -84,7 +86,7 @@ it('scans on demand, orders by severity and opens the exact source and experimen
   expect(host.querySelector('.health a')?.getAttribute('href')).toBe(url)
   await click('Inspect')
   expect(host.querySelector('.health')).toBeNull()
-  expect(api.files).toHaveBeenCalledWith('base', pin, expect.any(AbortSignal))
+  expect(api.file).toHaveBeenCalledWith('base', 'experiment.json', pin, expect.any(AbortSignal))
 })
 
 it('filters locally and rescans only by request', async () => {
@@ -179,7 +181,7 @@ it('checks rex only on explicit request and shows incomplete run coverage and so
   await change(1, 'unlinked_run')
   expect(api.audit).toHaveBeenCalledTimes(2)
   await click('Run source ' + pin.slice(0, 10))
-  expect(api.files).toHaveBeenCalledWith('trial', pin, expect.any(AbortSignal))
+  expect(api.file).toHaveBeenCalledWith('trial', 'experiment.json', pin, expect.any(AbortSignal))
 })
 
 it('opens both parent revisions with the parent ID and the document at the scanned tip', async () => {
@@ -194,11 +196,11 @@ it('opens both parent revisions with the parent ID and the document at the scann
   expect(host.querySelector('.health-evidence a')?.textContent?.trim()).toBe('Open blog.md')
   expect(host.querySelector('.health-evidence a')?.getAttribute('href')).toContain('commit=' + head)
   await click('Pinned parent ' + pin.slice(0, 10))
-  expect(api.files).toHaveBeenCalledWith('base', pin, expect.any(AbortSignal))
+  expect(api.file).toHaveBeenCalledWith('base', 'experiment.json', pin, expect.any(AbortSignal))
   await click('Health')
   await click('Newer parent ' + head.slice(0, 10))
-  expect(api.files).toHaveBeenCalledWith('base', head, expect.any(AbortSignal))
+  expect(api.file).toHaveBeenCalledWith('base', 'experiment.json', head, expect.any(AbortSignal))
   await click('Health')
   await click('Results commit ' + pin.slice(0, 10))
-  expect(api.files).toHaveBeenCalledWith('trial', pin, expect.any(AbortSignal))
+  expect(api.file).toHaveBeenCalledWith('trial', 'experiment.json', pin, expect.any(AbortSignal))
 })

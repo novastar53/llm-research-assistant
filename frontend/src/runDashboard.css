@@ -66,18 +66,6 @@
 .run-dashboard tr:last-child td { border-bottom: 0; }
 .run-dashboard tbody tr:hover { background: var(--accent-soft); }
 .run-dashboard .mono { color: var(--accent); }
-.run-indicator {
-  position: absolute;
-  right: 6px;
-  bottom: 31px;
-  display: flex;
-  gap: 4px;
-  background: var(--bg);
-  border-radius: 4px;
-  padding: 2px 4px;
-  font: 600 10px monospace;
-  color: var(--accent);
-}
 @media (max-width: 720px) {
   .run-dashboard { width: 100vw; height: 100dvh; border-radius: 0; padding: 12px; }
   .run-dashboard__filters { gap: 8px; }
@@ -91,12 +79,3 @@
   min-width: 0;
   width: min(100%, 280px);
 }
-.runs-pages, .runs-discovery {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  font-size: 0.85rem;
-}
-.runs-pages { justify-content: center; }
-.runs-discovery { color: var(--warn-text); }

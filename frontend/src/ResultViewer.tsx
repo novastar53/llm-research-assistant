@@ -1,22 +1,25 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 
 import { useResultEvidence } from './resultEvidence'
 import { JsonTree } from './JsonTree'
-import { Notebook } from './Notebook'
+import { deferred } from './deferred'
 import { ResultTable } from './ResultTable'
-import type { parseResult } from './results'
+import { parseResult } from './results'
 import './results.css'
+
+const Notebook = deferred('notebook', () => import('./Notebook').then(m => m.Notebook))
 
 interface Props {
   format: string
-  result: ReturnType<typeof parseResult>
+  source: string
   raw: boolean
   setRaw: (raw: boolean) => void
   sourceView: ReactNode
   resolveImage: (path: string) => string | undefined
 }
 
-export function ResultViewer({ format, result, raw, setRaw, sourceView, resolveImage }: Props) {
+export function ResultViewer({ format, source, raw, setRaw, sourceView, resolveImage }: Props) {
+  const result = useMemo(() => parseResult(source, format), [source, format])
   const { clear } = useResultEvidence()
   const [tree, setTree] = useState(false)
   const failed = result.kind === 'error'

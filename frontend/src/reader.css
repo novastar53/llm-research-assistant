@@ -1,8 +1,3 @@
-.file-row { display: flex; align-items: center; }
-.file-row .file-tree__file { flex: 1; min-width: 0; }
-.file-row .quick-look { display: grid; place-items: center; border: none; color: var(--muted); background: transparent; margin-right: 4px; padding: 5px 8px; }
-.file-row .quick-look:hover { background: var(--accent-soft); color: var(--accent); }
-.file-row button:disabled { cursor: default; color: var(--muted); }
 .reader {
   position: fixed;
   inset: 0;

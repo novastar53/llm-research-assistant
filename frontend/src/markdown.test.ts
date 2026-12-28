@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { isMarkdownPath } from './fileFormats'
 import { describe, expect, it } from 'vitest'
 
-import { isMarkdownPath, renderMarkdown } from './markdown'
+import { renderMarkdown } from './markdown'
 
 describe('renderMarkdown (untrusted repository content)', () => {
   it('renders basic markdown structure', () => {

@@ -72,7 +72,9 @@ Turn off **Live updates** to use **Refresh** manually.
 
 ## Read experiment files
 
-Select an experiment and click a filename to open the reader. The eye
+Select an experiment and expand **Commit history** to see dated revisions.
+Choose a revision to inspect its pinned manifest. **Return to HEAD** follows
+the branch again. Expand **Files** and click a filename to open the reader. The eye
 button previews a file in the sidebar instead. Use **Open reader** to
 expand a preview, including a file opened from a copilot citation.
 
@@ -1135,6 +1137,34 @@ pins. Updated graphs still undergo full structural validation. Shallow
 repositories, Git replacements and grafts bypass reuse. The standalone
 CLI and ordinary library calls keep their original uncached behavior.
 
+### Explorer startup
+
+Selecting a graph node uses its existing metadata. Expanding **Commit history**
+or **Files** loads just that list. Collapsing either section cancels pending
+requests and releases its contents. Reopening requests a fresh list.
+Full experiment links validate the pinned manifest directly. Short commit
+prefixes still require history to check uniqueness. File links, search hits,
+agent file navigation and Copilot citations open the requested file directly.
+
+The browser loads the reader, dashboards and Copilot on first use.
+Plain source needs no Markdown renderer. Structured results load their
+parsers separately, and only a notebook opens the notebook viewer.
+Loaded modules stay available in that tab. After a server upgrade, reload
+an older tab if a requested module is no longer available.
+
+Measure the initial JavaScript and CSS from the repository root with:
+
+```sh
+(cd frontend && npm run build -- --manifest)
+node benchmarks/explorer/entry.mjs
+```
+
+The script follows static imports in the Vite manifest and counts each asset
+once. Pass a second build's dist directory as its argument for comparison.
+It reports raw bytes and per-file gzip estimates. These exclude dynamic
+imports, fonts, HTML and API responses. Use the browser network panel to
+check the actual transfers. Bundle sizes do not measure elapsed time or RAM.
+
 ### Manual browser smoke test
 
 1. Create a demo repository, run `scientist create baseline`, two `extend`s
@@ -1144,8 +1174,8 @@ CLI and ordinary library calls keep their original uncached behavior.
    diamond renders as four selectable nodes with four directed labeled
    edges; selecting `joint-study` shows two `combines` parents; clicking a
    parent opens it at the pinned commit with an orange "historical
-   revision" banner; **Return to HEAD** restores the current view; the file
-   list matches `git ls-tree -r` of that commit; text files preview
+   revision" banner; **Return to HEAD** restores the current view. Expand
+   **Files** and check that the list matches `git ls-tree -r` of that commit; text files preview
    verbatim; clicking **Refresh** after `scientist extend ... newcomer`
    shows the new node without a server restart; a repository with no
    experiments shows the empty state; a malformed `experiments/*` branch

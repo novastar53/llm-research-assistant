@@ -3,6 +3,7 @@ import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api } from './api'
 import type { TimelinePage } from './types'
@@ -38,6 +39,7 @@ async function click(name: string) {
     expect(button, name).toBeDefined()
     button!.click()
   })
+  await settleFeatures(host)
 }
 async function change(index: number, value: string) {
   await act(async () => {
@@ -86,7 +88,7 @@ it('loads only on demand and opens exact file and inspector revisions', async ()
   expect(host.querySelector('.timeline-files a[download]')?.getAttribute('href')).toContain('commit=' + pin)
   await click(pin.slice(0, 10))
   expect(host.querySelector('.timeline')).toBeNull()
-  expect(api.files).toHaveBeenCalledWith('base', pin, expect.any(AbortSignal))
+  expect(api.file).toHaveBeenCalledWith('base', 'experiment.json', pin, expect.any(AbortSignal))
 })
 
 it('filters selected experiments, branches, activity and inclusive dates without changing selection', async () => {

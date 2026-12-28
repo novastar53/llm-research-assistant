@@ -3,6 +3,8 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { deferred } from './deferred'
+import { settleFeatures } from './settleFeatures'
 import { api } from './api'
 import { FilePanel } from './FilePanel'
 import { Reader } from './Reader'
@@ -51,6 +53,8 @@ it('opens the exact listing by default and keeps quick preview separate', async 
   const onRead = vi.fn()
   await act(async () => root.render(<FilePanel experimentId="baseline"
     revision={{ kind: 'pinned', commit }} onRead={onRead} />))
+  expect(api.files).not.toHaveBeenCalled()
+  await click('.files-toggle')
   await click('[title="run.py"]')
   expect(onRead).toHaveBeenCalledWith(listing, 'run.py')
   expect(api.file).not.toHaveBeenCalled()
@@ -63,6 +67,7 @@ it('opens the exact listing by default and keeps quick preview separate', async 
 it('keeps tabs pinned, de-duplicates files and supports shortcuts', async () => {
   const close = vi.fn()
   await act(async () => root.render(<Reader session={session} onClose={close} />))
+  await settleFeatures(div)
   expect(div.querySelector('.reader-prose .katex')).toBeTruthy()
   await click('.reader-tree [title="run.py"]')
   await click('.reader-tree [title="run.py"]')
@@ -114,4 +119,32 @@ it('keeps shortcuts working when fullscreen removes the focused tab', async () =
   expect(div.querySelector('.reader-tabs')).toBeNull()
   await toggle()
   expect(div.querySelector('.reader-tabs')).not.toBeNull()
+})
+
+it('aborts a collapsed listing and ignores a late response after reopening', async () => {
+  let finish!: (value: typeof listing) => void
+  vi.mocked(api.files).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await act(async () => root.render(<FilePanel experimentId="baseline" revision={{ kind: 'pinned', commit }} />))
+  await click('.files-toggle')
+  const signal = vi.mocked(api.files).mock.calls[0][2]!
+  expect(div.textContent).toContain('Loading files')
+  await click('.files-toggle')
+  expect(signal.aborted).toBe(true)
+  expect(div.querySelector('.file-tree')).toBeNull()
+  await click('.files-toggle')
+  await act(async () => finish({ ...listing, files: [] }))
+  expect(api.files).toHaveBeenCalledTimes(2)
+  expect(button('[title="run.py"]')).toBeTruthy()
+})
+
+it('keeps the graph accessible and lets users dismiss a failed module download', async () => {
+  const load = vi.fn().mockRejectedValue(new Error('missing asset'))
+  const Panel = deferred<{ onClose: () => void }>('panel', load)
+  const close = vi.fn()
+  expect(load).not.toHaveBeenCalled()
+  await act(async () => root.render(<><main>Graph</main><Panel onClose={close} /></>))
+  expect(div.querySelector('main')?.textContent).toBe('Graph')
+  expect(div.querySelector('[role=alert]')?.textContent).toContain('Could not load panel')
+  await click('[role=alert] button')
+  expect(close).toHaveBeenCalledOnce()
 })

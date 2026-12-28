@@ -57,8 +57,3 @@ export function renderMarkdown(source: string, resolveImage?: ImageResolver, map
     FORBID_ATTR: ['style'],
   })
 }
-
-/** Whether a committed path is treated as markdown in the preview panel. */
-export function isMarkdownPath(path: string): boolean {
-  return /\.(md|markdown)$/i.test(path)
-}

@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
+import { resultFormat } from './fileFormats'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { settleFeatures } from './settleFeatures'
 import { api } from './api'
 import { Reader } from './Reader'
-import { parseResult, resultFormat } from './results'
+import { parseResult } from './results'
 
 const commit = 'c'.repeat(40)
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
@@ -33,6 +35,7 @@ async function read(path: string, content: string, line?: number) {
   const files = [path, 'plot.png'].map(name => ({ path: name, kind: 'file' as const, size: 100 }))
   const session = { path, experimentId: 'trial', repository: 'lab', listing: { commit, files }, line }
   await act(async () => root.render(<Reader session={session} onClose={vi.fn()} />))
+  await settleFeatures(div)
   expect(api.file).toHaveBeenCalledWith('trial', path, commit, expect.anything(), true)
 }
 
