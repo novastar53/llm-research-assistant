@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { act, StrictMode } from 'react'
+import { act, StrictMode, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { canvasLayout } from './canvasLayout'
+import { canvasLayout, type Card } from './canvasLayout'
 import { api, ApiClientError } from './api'
 import App from './App'
 import { route } from './workspace'
@@ -11,12 +11,15 @@ import type { CanvasLink, CanvasSnapshot } from './types'
 
 vi.mock('@xyflow/react', async original => ({
   ...await original<typeof import('@xyflow/react')>(),
-  ReactFlow: ({ nodes, edges, onNodeClick }: {
-    nodes: { id: string; type: string }[]
+  ReactFlow: ({ nodes, edges, onNodeClick, nodeTypes }: {
+    nodes: Card[]
+    nodeTypes: { region: ComponentType<{ data: Card['data'] }> }
     edges: { id: string }[]
     onNodeClick: (event: unknown, node: unknown) => void
   }) => <div className="flow">
-    {nodes.map(node => <button key={node.id} onClick={event => onNodeClick(event, node)}>{node.id}</button>)}
+    {nodes.map(node => node.type === 'region'
+      ? <nodeTypes.region key={node.id} data={node.data} />
+      : <button key={node.id} onClick={event => onNodeClick(event, node)}>{node.id}</button>)}
     {edges.map(edge => <span key={edge.id}>{edge.id}</span>)}
   </div>,
 }))
@@ -118,7 +121,7 @@ it('renders both graphs on one main canvas and opens verified revision links', a
   expect(api.canvas).toHaveBeenCalledWith(['lab', 'methods'], expect.any(AbortSignal))
   expect(host.querySelectorAll('.flow')).toHaveLength(1)
   expect(host.querySelector('dialog')).toBeNull()
-  expect(cards()).toEqual(['root', 'trial', 'region/lab', 'region/methods', 'methods:root', 'methods:trial'])
+  expect(cards()).toEqual(['root', 'trial', 'methods:root', 'methods:trial'])
   expect(host.textContent).toContain('historical revision')
   expect(host.textContent).toContain('Experiment missing')
   expect([...host.querySelectorAll('.canvas-ref a')].map(a => a.getAttribute('href'))).toEqual([
@@ -137,6 +140,31 @@ it('renders both graphs on one main canvas and opens verified revision links', a
   await toggle()
   await settle()
   expect(cards()).toContain('methods:trial')
+})
+
+it('links the entire inactive box to the picker destination and retains the visible group', async () => {
+  await mount()
+  await toggle()
+  const box = host.querySelector<HTMLAnchorElement>('a.canvas-region')!
+  expect(box.getAttribute('aria-label')).toBe('Activate repository methods')
+  expect(box.draggable).toBe(false)
+  expect(box.pathname).toBe('/repos/methods')
+  expect(box.href).toBe(menu().querySelector('a')!.href)
+  expect(box.querySelector('strong')?.textContent).toBe('methods')
+  expect(host.querySelector('div.canvas-region strong')?.textContent).toBe('lab')
+  expect(host.querySelector('div.canvas-region span')?.textContent).toBe('Active')
+
+  // A same-tab repository link starts a new app instance with the target alias.
+  await act(async () => root.unmount())
+  route.alias = 'methods'
+  vi.mocked(api.canvas).mockResolvedValue({ repositories: [...snapshot.repositories].reverse(), links: [] })
+  root = createRoot(host)
+  await mount()
+  expect(api.canvas).toHaveBeenLastCalledWith(['methods', 'lab'], expect.any(AbortSignal))
+  expect(choices()[0].checked).toBe(true)
+  expect(choices()[1].disabled).toBe(true)
+  expect(host.querySelector('div.canvas-region strong')?.textContent).toBe('methods')
+  expect(host.querySelector('a.canvas-region')?.getAttribute('href')).toBe('/repos/lab')
 })
 
 it('preserves active graph when loading fails and retries with Refresh', async () => {

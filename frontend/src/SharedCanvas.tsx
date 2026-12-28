@@ -2,15 +2,24 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { api, ApiClientError } from './api'
 import { keyOf, regionId, type Card } from './canvasLayout'
-import { experimentLink } from './workspace'
+import { experimentLink, route } from './workspace'
 import { graphIndex } from './graphIndex'
 import type { CanvasLink, CanvasSnapshot, Graph } from './types'
 import './sharedCanvas.css'
 
+const repositoryLink = (alias: string) => '/repos/' + encodeURIComponent(alias)
+
 function Region({ data }: NodeProps<Card>) {
-  return <div className="canvas-region" style={{ borderColor: data.color }}>
-    <strong>{data.alias}</strong>
-  </div>
+  const { alias, color } = data
+  const active = alias === route.alias
+  const label = <><strong>{alias}</strong><span>{active ? 'Active' : 'Activate'}</span></>
+  // Use the same route as the picker so search, polling and agent actions switch together.
+  if (active) return <div className="canvas-region" style={{ borderColor: color }}>{label}</div>
+  return <a className="canvas-region" style={{ borderColor: color }} draggable={false}
+    href={repositoryLink(alias)} aria-label={'Activate repository ' + alias}
+    title={'Use ' + alias + ' for search, live updates and agent commands'}>
+    {label}
+  </a>
 }
 
 function Trial({ data }: NodeProps<Card>) {
@@ -175,7 +184,7 @@ export function RepositoryPicker({ canvas }: { canvas: CanvasState }) {
         <label><input type="checkbox" checked={visible.includes(alias)} disabled={alias === current}
           onChange={() => toggle(alias)} /> {alias}</label>
         {alias === current ? <span>Active</span> :
-          <a href={'/repos/' + encodeURIComponent(alias)} aria-label={'Activate ' + alias}
+          <a href={repositoryLink(alias)} aria-label={'Activate ' + alias}
             title="Switch the active repository for search, inspection and agent commands">Activate</a>}
       </div>)}
     </div>

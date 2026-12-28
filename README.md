@@ -460,9 +460,11 @@ open while you choose. Click outside it or press **Esc** to close it.
 Your selection survives reloads in the same tab when session storage is
 available. A single visible repository needs no shared canvas request.
 
-The active repository is always checked. Use **Activate** beside another
-repository to switch focus. Switching to a checked repository keeps the
-current group. Activating an unchecked repository starts a new group with
+Click a repository's name or the empty space inside its box to make it
+**Active**. Drag to pan the canvas. You can also tab to a repository box
+and press **Enter**, or use **Activate** in the dropdown. Switching between
+visible repositories keeps the current group. The active repository is
+always checked. Activating an unchecked repository starts a new group with
 that repository alone.
 
 Search, selection, traversal, collapse controls, dashboards, literature and
