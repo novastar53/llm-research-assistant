@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 
+import { flushSync } from 'react-dom'
+import { useAgent, type GraphNavigation } from './agent'
+import { traversalOptions } from './traversal'
 import { api, isAbortError, toApiError } from './api'
 import { ChatPanel } from './ChatPanel'
 import { defaults, Progress } from './Filters'
@@ -17,7 +20,7 @@ import { Literature } from './Literature'
 import type { GraphMode } from './literatureGraph'
 import { useLiterature } from './useLiterature'
 import type { Paper } from './types'
-import { useLive } from './live'
+import { snapshot, useLive } from './live'
 import { useExplorerSearch } from './search'
 import { reducer } from './state'
 import { experimentLink, parseFileTarget, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
@@ -56,6 +59,9 @@ export default function App() {
   const [copyError, setCopyError] = useState('')
   const [copied, setCopied] = useState('')
   const opened = useRef(false)
+  const graphLoad = useRef(0)
+  const [navigation, setNavigation] = useState<GraphNavigation>()
+  const [initialized, setInitialized] = useState(false)
   const [refreshing, setRefreshing] = useState(true)
   const [sideWidth, setSideWidth] = useState(DEFAULT_SIDE_WIDTH)
   const [chatOpen, setChatOpen] = useState(false)
@@ -102,9 +108,10 @@ export default function App() {
   }, [])
 
   const loadGraph = useCallback(async (signal?: AbortSignal) => {
+    const version = ++graphLoad.current
     try {
       const graph = await api.graph(signal)
-      if (signal?.aborted) return
+      if (signal?.aborted || version !== graphLoad.current) return
       dispatch({ type: 'graph_loaded', graph })
       if (!opened.current && route.experiment) {
         const id = route.experiment
@@ -130,7 +137,7 @@ export default function App() {
         opened.current = true
       }
     } catch (error: unknown) {
-      if (!isAbortError(error)) dispatch({ type: 'graph_failed', error: toApiError(error) })
+      if (version === graphLoad.current && !isAbortError(error)) dispatch({ type: 'graph_failed', error: toApiError(error) })
     }
   }, [])
 
@@ -145,7 +152,10 @@ export default function App() {
       setRepositories(names)
     }).catch(() => { /* A single-repository server can still serve the graph. */ })
     void loadGraph(controller.signal).finally(() => {
-      if (!controller.signal.aborted) setRefreshing(false)
+      if (!controller.signal.aborted) {
+        setRefreshing(false)
+        setInitialized(true)
+      }
     })
     return () => controller.abort()
   }, [loadGraph])
@@ -161,6 +171,62 @@ export default function App() {
   const selected = state.graph?.nodes.find((node) => node.manifest.id === state.selectedId)
   const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
   const [filters, setFilters] = useState(saved.filters)
+  const latestState = useRef(state)
+  useLayoutEffect(() => { latestState.current = state }, [state])
+  const agent = useAgent(initialized && !!state.graph, async (command, signal) => {
+    if (command.action === 'switch') return
+    const targeted = 'id' in command || 'ids' in command
+    const graph = targeted ? await api.graph(signal) : state.graph!
+    const available = new Set(graph.nodes.map(n => n.manifest.id))
+    let ids = 'id' in command ? [command.id] : 'ids' in command ? command.ids : []
+    if (ids.some(id => !available.has(id))) throw new Error('Experiment disappeared')
+    if (command.action === 'highlight' && command.direction) {
+      const options = traversalOptions(graph, ids[0], included).local!
+      ids = [...options[command.direction]]
+    }
+    if (command.action === 'fit' && !ids.length) ids = [...included].filter(id => available.has(id))
+    const file = command.action === 'open' ? await loadTarget({
+      experiment_id: command.id, path: command.path, commit: command.commit, line: command.line,
+    }, signal) : null
+    if (signal.aborted) return
+    // Apply the complete target before acknowledging. A failed load leaves the old view intact.
+    const actions: Parameters<typeof reducer>[1][] = []
+    if (targeted) {
+      graphLoad.current++
+      actions.push({ type: 'graph_loaded', graph })
+    }
+    if ('id' in command) {
+      actions.push({ type: 'clear' }, { type: 'select_pinned', id: command.id, commit: command.commit })
+    } else if (command.action === 'highlight') {
+      actions.push({ type: 'traverse', ids: new Set(ids), focus: ids[0] })
+    } else if (command.action === 'clear') actions.push({ type: 'clear' })
+    flushSync(() => {
+      setLibrary(false)
+      setHealth(false)
+      setTimeline(false)
+      setShowRuns(false)
+      setMode('experiments')
+      setFocus(undefined)
+      setLinkError('')
+      if (command.action !== 'graph') {
+        setPaper(null)
+        setSearch('')
+        setFilters(defaults)
+      }
+      actions.forEach(dispatch)
+      setReader(previous => file ? {
+        ...file, requestId: (previous?.requestId ?? 0) + 1,
+        repository: route.alias || graph.repository || 'Repository',
+      } : null)
+      setNavigation({ request: command.request_id, ids, fit: command.action === 'fit' ||
+        command.action === 'show' || command.action === 'open' ||
+        (command.action === 'highlight' && command.fit) })
+    })
+    // The user may have focus in a terminal. Publish explicit selection changes there too.
+    if ('id' in command || command.action === 'highlight' || command.action === 'clear') {
+      await api.share(snapshot(latestState.current))
+    }
+  })
   const pin = state.revision.kind === 'pinned' ? state.revision.commit : selected?.commit
   const link = selected && pin ? experimentLink(selected.manifest.id, pin) : ''
   useEffect(() => {
@@ -205,7 +271,7 @@ export default function App() {
           )}
         </h1>
         <div className="app__header-actions">
-          <ExplorerSearch reading={reader !== null}
+          <ExplorerSearch key={navigation?.request} reading={reader !== null}
             query={search} change={value => { setPaper(null); setSearch(value) }} results={results}
             onGraph={() => setReader(null)}
             onExperiment={id => { setReader(null); dispatch({ type: 'select', id }) }}
@@ -222,6 +288,11 @@ export default function App() {
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
           </label>
+          {state.graph && <label title="Let a local coding agent navigate this tab. No desktop access.">
+            <input type="checkbox" checked={agent.enabled} disabled={!initialized}
+              onChange={event => agent.follow(event.target.checked)} />
+            Follow agent{agent.enabled && !agent.connected ? ' (connecting…)' : ''}
+          </label>}
           {state.graph && <button onClick={() => setTimeline(true)} aria-haspopup="dialog">Timeline</button>}
           {state.graph && <button onClick={() => setHealth(true)} aria-haspopup="dialog">Health</button>}
           {state.graph && <button onClick={() => {
@@ -247,6 +318,7 @@ export default function App() {
           </button>
         </div>
       </header>
+      {agent.message && <div role="status" className="error">{agent.message}</div>}
       {live && offline && <div role="status">Live updates unavailable. Retrying…</div>}
       {syncError && <div role="status">Agent selection out of sync. Retrying…</div>}
       {linkError && <div role="alert" className="error">
@@ -299,6 +371,7 @@ export default function App() {
       {state.graph && state.graph.nodes.length > 0 && (
         <main className="app__main">
           <GraphPane
+            navigation={navigation}
             papers={{
               mode, scan, focus, open: openPaper,
               clearFocus: () => setFocus(undefined),
@@ -435,6 +508,7 @@ export default function App() {
           setShowRuns(false)
         }} />}
       {reader && <Reader key={reader.requestId}
+        stopFollowing={agent.enabled ? () => agent.follow(false) : undefined}
         session={reader} onClose={() => setReader(null)} />}
     </div>
   )

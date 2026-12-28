@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+import { act, StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import App from './App'
+import { api } from './api'
+import type { Graph } from './types'
+
+const fitView = vi.hoisted(() => vi.fn())
+vi.mock('@xyflow/react', async importOriginal => {
+  const original = await importOriginal<typeof import('@xyflow/react')>()
+  const { useLayoutEffect } = await import('react')
+  return {
+    ...original,
+    ReactFlow: ({ nodes, onInit }: {
+      nodes: { id: string; selected?: boolean }[]
+      onInit: (value: object) => void
+    }) => {
+      useLayoutEffect(() => { onInit({ fitView }) }, [onInit])
+      return nodes.map(node => <span key={node.id} data-selected={node.selected}>{node.id}</span>)
+    },
+  }
+})
+
+const current = 'a'.repeat(40)
+const old = 'b'.repeat(40)
+const manifest = (id: string) => ({ id, title: id, description: '', parents: [] })
+const graph: Graph = {
+  nodes: ['base', 'trial', 'other'].map(id => ({
+    branch: 'experiments/' + id, commit: current, manifest: manifest(id),
+  })),
+  edges: [{ source: 'base', target: 'trial', source_commit: old, relationship: 'extends' }],
+}
+let stream: Stream
+let count = 0
+class Stream {
+  onmessage?: (event: { data: string }) => Promise<void>
+  onerror?: () => void
+  onopen?: () => void
+  close = vi.fn()
+  constructor(public url: string) { stream = this }
+  send(command: object) {
+    return this.onmessage!({ data: JSON.stringify({ request_id: String(++count), ...command }) })
+  }
+}
+let host: HTMLDivElement
+let root: ReturnType<typeof createRoot>
+const toggle = () => host.querySelector<HTMLInputElement>('[title^="Let a local"] input')!
+const selected = () => [...host.querySelectorAll('[data-selected=true]')].map(node => node.textContent)
+const ack = vi.fn()
+const send = (command: object) => act(async () => { await stream.send(command) })
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('EventSource', Stream)
+  vi.stubGlobal('fetch', ack.mockResolvedValue({ ok: true }))
+  vi.stubGlobal('requestAnimationFrame', (fn: () => void) => window.setTimeout(fn, 0))
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id))
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  HTMLDialogElement.prototype.close = function () { this.open = false }
+  vi.spyOn(api, 'repositories').mockResolvedValue([])
+  vi.spyOn(api, 'graph').mockResolvedValue(graph)
+  vi.spyOn(api, 'share').mockResolvedValue({})
+  vi.spyOn(api, 'commits').mockResolvedValue([current, old].map(commit => ({
+    commit, subject: 'test', committed_at: '2026-01-01T00:00:00Z',
+  })))
+  vi.spyOn(api, 'files').mockImplementation(async (_, commit) => ({
+    commit: commit!, files: [{ kind: 'file', size: 8, path: 'blog.md' }],
+  }))
+  vi.spyOn(api, 'file').mockImplementation(async (id, path, commit) => ({
+    commit: commit!, path, content: path === 'blog.md' ? 'one\ntwo\n' : JSON.stringify(manifest(id)),
+  }))
+  localStorage.setItem('explorer:branches:local', JSON.stringify(['base']))
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+  await act(async () => root.render(<StrictMode><App /></StrictMode>))
+  expect(toggle().checked).toBe(false)
+  await act(async () => toggle().click())
+  expect(stream.url).toBe('/api/explorer/events')
+  await act(async () => stream.onopen!())
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+  localStorage.clear()
+  sessionStorage.clear()
+})
+
+it('reveals hidden branches, fits and traverses with the original pins, then clears', async () => {
+  expect(host.querySelector('.graph-canvas')?.textContent).not.toContain('trial')
+  await send({ action: 'show', id: 'trial', commit: old })
+  expect(selected()).toEqual(['trial'])
+  expect(api.share).toHaveBeenLastCalledWith([{ id: 'trial', commit: old }])
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+  expect(fitView).toHaveBeenLastCalledWith(expect.objectContaining({ nodes: [{ id: 'trial' }] }))
+  await send({ action: 'highlight', ids: ['trial'], direction: 'ancestors', fit: true })
+  expect(selected().sort()).toEqual(['base', 'trial'])
+  expect(api.share).toHaveBeenLastCalledWith([{ id: 'trial', commit: old }, { id: 'base', commit: current }])
+  await send({ action: 'fit', ids: ['other'] })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+  expect(fitView).toHaveBeenLastCalledWith(expect.objectContaining({ nodes: [{ id: 'other' }] }))
+  expect(selected().sort()).toEqual(['base', 'trial'])
+  await send({ action: 'clear' })
+  expect(selected()).toEqual([])
+  expect(api.share).toHaveBeenLastCalledWith([])
+  expect(ack).toHaveBeenLastCalledWith('/api/explorer/ack', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ request_id: String(count), ok: true }),
+  }))
+})
+
+it('opens the requested historical source line, returns to graph and stops inside the reader', async () => {
+  const open = { action: 'open', id: 'trial', commit: old, path: 'blog.md', line: 2 }
+  await send(open)
+  expect(host.querySelector('dialog.reader mark')?.textContent?.trim()).toBe('two')
+  expect(host.querySelector('.reader-crumbs code')?.getAttribute('title')).toBe(old)
+  await send({ action: 'graph' })
+  expect(host.querySelector('dialog.reader')).toBeNull()
+  expect(selected()).toEqual(['trial'])
+  await send(open)
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === 'Stop following')!.click())
+  expect(stream.close).toHaveBeenCalledOnce()
+  expect(toggle().checked).toBe(false)
+  await send({ action: 'clear' })
+  expect(host.querySelector('dialog.reader')).toBeTruthy()
+})
+
+it('rejects missing targets and ignores requests still loading after opt-out', async () => {
+  await send({ action: 'show', id: 'base', commit: current })
+  await send({ action: 'open', id: 'trial', commit: current, path: 'missing' })
+  expect(selected()).toEqual(['base'])
+  expect(JSON.parse(ack.mock.calls.at(-1)![1].body).ok).toBe(false)
+  let resolve!: (graph: Graph) => void
+  vi.mocked(api.graph).mockReturnValueOnce(new Promise(done => { resolve = done }))
+  let pending: Promise<void>
+  act(() => { pending = stream.send({ action: 'show', id: 'trial', commit: old }) })
+  await act(async () => toggle().click())
+  await act(async () => { resolve(graph); await pending })
+  expect(selected()).toEqual(['base'])
+  expect(ack).toHaveBeenCalledTimes(2)
+})
+
+it('fails closed on connection loss', async () => {
+  await act(async () => stream.onerror!())
+  expect(toggle().checked).toBe(false)
+  expect(host.textContent).toContain('Agent disconnected')
+  await send({ action: 'show', id: 'base', commit: old })
+  expect(selected()).toEqual([])
+  expect(ack).not.toHaveBeenCalled()
+})

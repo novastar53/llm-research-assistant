@@ -2,8 +2,9 @@ import { Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow 
 import type { Edge as FlowEdge, Node, NodeProps, ReactFlowInstance } from '@xyflow/react'
 import { TraversalMenu } from './TraversalMenu'
 import type { MenuPosition } from './TraversalMenu'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import type { GraphNavigation } from './agent'
 import { restoreViewport, route, sessionKey } from './workspace'
 import { branchIndex, loadBranches } from './branches'
 import { StatusLabel } from './Filters'
@@ -70,6 +71,7 @@ const nodeTypes = { experiment: ExperimentNode, paper: PaperCard }
 const edgeTypes = { citation: CitationPath }
 
 interface GraphPaneProps {
+  navigation?: GraphNavigation
   papers: PaperView
   runIndicators?: ReadonlyMap<string, RunIndicator>
   graph: Graph
@@ -82,7 +84,7 @@ interface GraphPaneProps {
   onSelect: (id: string, toggle: boolean) => void
 }
 
-export function GraphPane({ papers, runIndicators, graph, selectedId, included, theme, searchMatches, hasSearch, onSelect, onTraverse }: GraphPaneProps) {
+export function GraphPane({ navigation, papers, runIndicators, graph, selectedId, included, theme, searchMatches, hasSearch, onSelect, onTraverse }: GraphPaneProps) {
   const [menu, setMenu] = useState<MenuPosition | null>(null)
   const [viewport] = useState(restoreViewport)
   const experimentView = useRef(viewport)
@@ -101,7 +103,10 @@ export function GraphPane({ papers, runIndicators, graph, selectedId, included, 
   const layout = useMemo(() => mode !== 'experiments'
     ? paperLayout(visible, matches?.sources ?? [], mode, focus, page) : undefined,
   [visible, matches, mode, focus, page])
-  const flow = useRef<ReactFlowInstance<FlowNode> | null>(null)
+  const [flow, setFlow] = useState<{ mode: GraphMode; instance: ReactFlowInstance<FlowNode> } | null>(null)
+  const handleInit = useCallback((instance: ReactFlowInstance<FlowNode>) => {
+    setFlow({ mode, instance })
+  }, [mode])
   const [fit, setFit] = useState<string[] | null>(null)
   useEffect(() => setPage(0), [focus, report])
   useEffect(() => {
@@ -121,6 +126,15 @@ export function GraphPane({ papers, runIndicators, graph, selectedId, included, 
     if (searchMatches.size || wasSearching.current) setFit([...searchMatches])
     wasSearching.current = searchMatches.size > 0
   }, [searchMatches])
+  const handled = useRef<string>()
+  useEffect(() => {
+    if (!navigation || handled.current === navigation.request) return
+    handled.current = navigation.request
+    setMenu(null)
+    const targets = new Set(navigation.ids)
+    setCollapsed(previous => index.reveal(previous, targets))
+    if (navigation.fit) setFit(navigation.ids)
+  }, [navigation, index])
   useEffect(() => {
     try {
       localStorage.setItem(storageKey, JSON.stringify([...collapsed].filter(id => index.children.has(id))))
@@ -128,16 +142,17 @@ export function GraphPane({ papers, runIndicators, graph, selectedId, included, 
   }, [storageKey, collapsed, index])
 
   useEffect(() => {
-    if (!fit) return
+    // Switching out of a literature view mounts a new ReactFlow instance.
+    if (!fit || !flow || flow.mode !== mode) return
     const frame = requestAnimationFrame(() => {
-      void flow.current?.fitView({
+      void flow.instance.fitView({
         nodes: fit.length ? fit.map(id => ({ id })) : undefined,
         padding: 0.22, maxZoom: 1.3, duration: 220,
       })
       setFit(null)
     })
     return () => cancelAnimationFrame(frame)
-  }, [fit, view, layout])
+  }, [fit, view, layout, flow, mode])
 
   function changeBranches(next: ReadonlySet<string>, targets: string[] = []) {
     setCollapsed(next)
@@ -258,7 +273,7 @@ export function GraphPane({ papers, runIndicators, graph, selectedId, included, 
       <div className="graph-canvas">
         <ReactFlow<FlowNode> key={mode}
           edgeTypes={edgeTypes}
-          onInit={instance => { flow.current = instance }}
+          onInit={handleInit}
           nodes={displayed}
           edges={displayedEdges}
           nodeTypes={nodeTypes}
@@ -290,7 +305,7 @@ export function GraphPane({ papers, runIndicators, graph, selectedId, included, 
           <Controls showInteractive={false} />
           <MiniMap<FlowNode> pannable zoomable ariaLabel="Experiment minimap"
             onClick={(_, point) => {
-              const instance = flow.current
+              const instance = flow?.instance
               if (instance) void instance.setCenter(point.x, point.y, { zoom: instance.getZoom(), duration: 180 })
             }}
             nodeColor={node => node.type === 'paper' ? 'var(--paper)' : node.selected ? 'var(--accent)' : node.data.match ? '#f5b942' : 'var(--muted)'}

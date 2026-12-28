@@ -27,7 +27,9 @@ function parents(path: string) {
   return path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))
 }
 
-export function Reader({ session, onClose }: { session: ReaderSession; onClose: () => void }) {
+export function Reader({ session, onClose, stopFollowing }: {
+  session: ReaderSession; onClose: () => void; stopFollowing?: () => void
+}) {
   const { repository, experimentId, listing } = session
   const dialog = useRef<HTMLDialogElement>(null)
   const currentTab = useRef<HTMLButtonElement>(null)
@@ -113,6 +115,7 @@ export function Reader({ session, onClose }: { session: ReaderSession; onClose: 
     }}>
     <header className="reader-bar">
       <button className="reader-back" title="Return to graph (Esc)" onClick={onClose}>← Graph</button>
+      {stopFollowing && <button onClick={stopFollowing}>Stop following</button>}
       {!full && <button aria-expanded={showTree} onClick={() => setShowTree(!showTree)}>Files</button>}
       <div className="reader-crumbs">
         <span>{repository}</span><span>{experimentId}</span>
