@@ -49,12 +49,14 @@ cd frontend && npm install && npm run build && cd ..   # browser UI (optional)
 
 ### Install the standalone app
 
-1. Open a successful [macOS Explorer workflow run](https://github.com/novastar53/llm-research-assistant/actions/workflows/macos.yml).
-   Download **Research-Explorer-arm64** for Apple Silicon or
-   **Research-Explorer-x86_64** for Intel under **Artifacts**. These test
-   builds are retained for 14 days. Use **Run workflow** on `main` to rebuild.
-2. Unzip the artifact, open its **.dmg**, and drag **Research Explorer**
-   into **Applications**. Eject the disk image and open the app from Finder.
+1. Download the disk image for your Mac from the
+   [latest release](https://github.com/novastar53/llm-research-assistant/releases/latest).
+   Choose [Apple Silicon (arm64)](https://github.com/novastar53/llm-research-assistant/releases/latest/download/Research-Explorer-arm64.dmg)
+   or [Intel (x86_64)](https://github.com/novastar53/llm-research-assistant/releases/latest/download/Research-Explorer-x86_64.dmg).
+   Each image comes with a separate SHA-256 file on the release page.
+   These links become available after the first release.
+2. Open the **.dmg** and drag **Research Explorer** into **Applications**.
+   Eject the disk image and open the app from Finder.
    Only open builds from a trusted commit. The app is ad-hoc signed and
    has no Apple notarization. macOS may block first launch.
 3. Choose your local repository or use the existing repository list.
@@ -66,10 +68,38 @@ For a local coding agent, open **Preferences… → Agent Integration**.
 Run monitoring and experiment execution use an optional, separate `rex`
 installation. Browsing repositories works without it.
 
-To update, quit the app and replace it in the same location. Preferences and
+Before the first release, or to test a PR, download the matching artifact
+from a successful [macOS Explorer workflow run](https://github.com/novastar53/llm-research-assistant/actions/workflows/macos.yml).
+These builds are ZIP files retained for 14 days. Unzip the artifact to get
+the disk image. Use **Run workflow** on `main` to rebuild without publishing.
+
+### Check for updates
+
+Open **Research Explorer → About Research Explorer** for the installed version
+and build number. **Check for Updates…** checks GitHub for a newer stable
+release. **Check for Updates at Launch** is off by default. Enable it for a
+check at launch at most once per day. An in-app alert shows release notes
+once per newer version while the app is active. Manual checks are always
+available. Checks send no research data or credentials to GitHub.
+
+Choose **Download DMG** to open the matching image in your browser or
+**Release Notes** to read the full announcement. Nothing is installed
+automatically. Quit the app and replace it in the same location to keep
+your installed Scientist CLI and agent links working. Preferences and
 research repositories live outside the app. Before moving or uninstalling,
 remove any agent links in Preferences, then move the app. You can reinstall
 the links after a move.
+
+#### Publishing a macOS release
+
+The first app version is `0.1.0` (build 1). For each subsequent release,
+update `CFBundleShortVersionString` in [Info.plist](macos/Info.plist) to a
+stable `X.Y.Z` version and increment `CFBundleVersion`. Merge the change
+into `main`. When ready to publish, push the matching tag (initially
+`v0.1.0`) at the reviewed commit on `main`. The workflow runs the native
+tests, verifies both DMGs and checksums, then creates a GitHub Release
+with generated notes and four downloadable assets. PRs and manual runs
+only build and verify. They cannot publish a release.
 
 ### Connect a local coding agent
 
