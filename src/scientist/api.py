@@ -282,7 +282,7 @@ def create_app(
     @app.get("/api/selection")
     async def read_selection(request: Request) -> dict[str, Any]:
         if "session" in request.query_params:
-            return await sessions.get(request).context(selection_only=True)
+            return await asyncio.to_thread(sessions.context, request, selection_only=True)
         return await asyncio.to_thread(legacy_selection, request)
 
     def legacy_selection(request: Request) -> dict[str, Any]:

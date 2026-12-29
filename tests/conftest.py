@@ -131,3 +131,8 @@ def diamond_repo(repo: Path) -> Path:
     )
     run_git(repo, "checkout", "--quiet", "main")
     return repo
+
+
+@pytest.fixture(autouse=True)
+def isolate_session_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))

@@ -50,7 +50,7 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
 
     sub.add_parser("repos", help="print configured repository aliases and paths as JSON")
     selection = sub.add_parser("selection", help="read the local Explorer selection as JSON")
-    selection.add_argument("--port", type=int, default=8000)
+    selection.add_argument("--port", type=int)
     selection.add_argument("--session")
     session_cli.add_commands(sub)
     if client_only:
@@ -361,6 +361,11 @@ def _link(args: argparse.Namespace, repo: ResearchRepository, alias: str | None)
 def _selection(args: argparse.Namespace) -> None:
     if args.repo is not None or args.repos is not None:
         raise InvalidArgumentError("run scientist selection without repository flags")
+    if session_cli.session_id(args) is not None:
+        print(json.dumps(session_cli.named_read(args, selection_only=True), indent=2))
+        return
+    if args.port is None:
+        args.port = 8000
     if not 1 <= args.port <= 65535:
         raise InvalidArgumentError("invalid Explorer port")
     client = HTTPConnection("127.0.0.1", args.port, timeout=10)

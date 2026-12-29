@@ -30,7 +30,7 @@ def scoped(url: str, args: argparse.Namespace) -> str:
 def add_commands(sub: argparse._SubParsersAction) -> None:
     context = sub.add_parser("context", help="read session research or independent Git context")
     context.add_argument("--session")
-    context.add_argument("--port", type=int, default=8000)
+    context.add_argument("--port", type=int)
     session = sub.add_parser("session", help="manage local Explorer research sessions")
     session.add_argument("--port", type=int, default=8000)
     actions = session.add_subparsers(dest="action", required=True)
@@ -72,6 +72,25 @@ def request(port: int, url: str, payload: dict | None = None) -> Any:
         ) from exc
     finally:
         client.close()
+
+
+def named_read(args: argparse.Namespace, *, selection_only=False) -> dict:
+    key = session_id(args)
+    if key is None:
+        raise InvalidArgumentError("a named research session is required")
+    if args.port is not None:
+        endpoint = "/api/selection" if selection_only else "/api/explorer/context"
+        try:
+            return request(args.port, scoped(endpoint, args))
+        except InvalidArgumentError as exc:
+            if not isinstance(exc.__cause__, ConnectionRefusedError):
+                raise
+    from .session_store import local_context
+
+    result = local_context(key, selection_only)
+    if len(json.dumps(result, ensure_ascii=False).encode()) > 4 * 1024 * 1024:
+        raise InvalidArgumentError("context exceeds 4 MiB; select fewer experiments")
+    return result
 
 
 def independent(args: argparse.Namespace) -> dict:
@@ -121,7 +140,7 @@ def run(args: argparse.Namespace) -> None:
             raise InvalidArgumentError(
                 "use the session selection or resolve an independent context"
             )
-        result = request(args.port, scoped(url + "context", args))
+        result = named_read(args)
     elif args.action == "list":
         result = request(args.port, url + "sessions")
     elif args.action == "attach":
