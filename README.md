@@ -130,8 +130,8 @@ both images. Only release tags trigger publication from this workflow.
    `codex` or `claude` works in Terminal.
 2. Activate a repository on the canvas. Select an experiment, several
    experiments or leave the graph clear for a repository-wide question.
-   Pick the commit you want to inspect. Choose **Open in Agent…** in the
-   title bar or **File → Open in Agent…** (⇧⌘A).
+   Pick the commit you want to inspect. Choose **Agent → Open in Agent…**
+   (⇧⌘A) in the macOS menu bar.
 3. Confirm the folder and choose **Codex** or **Claude Code**. Each launch
    creates a separate [research session](#research-sessions) and starts
    Terminal in that folder with the bundled `scientist` first on PATH and
@@ -886,7 +886,11 @@ worktree.
 
 - Open **Sessions** in the header to see the repository, revision, experiment
   count, pinned evidence count and agent status. Choose **Refresh status**
-  to check again. The menu refreshes on open without background polling.
+  to check again. The panel refreshes on open without background polling.
+  On macOS, **Agent → Manage Sessions…** opens the same panel.
+  **Agent → Attach to Session…** opens it with **Detached only** checked.
+  Clear that filter to see all sessions. Press Escape or click × to dismiss
+  the panel without changing your selection.
 - Click the session name to inspect its saved experiments, commits and evidence.
   Explorer switches repositories when needed. Changes while browsing stay
   local to the tab.
@@ -954,8 +958,8 @@ scientist selection --session SESSION_ID
 #### Attach an agent to a saved session
 
 **Open in Agent** creates a new session and claims it for the launched CLI.
-To reuse an existing session in the Mac app, exit its current agent, open
-**Sessions**, and choose **Attach agent…** on the detached session. Check the
+To reuse an existing session in the Mac app, exit its current agent, choose
+**Agent → Attach to Session…**, then **Attach agent…** beside the session. Check the
 saved title, revision and checkout in the confirmation sheet, then choose
 **Codex** or **Claude Code**. This opens a fresh conversation with the saved
 evidence. Choose **Update session** first if you want to include unsaved edits.

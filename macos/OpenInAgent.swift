@@ -103,7 +103,7 @@ extension AppDelegate {
                 presentAgentChooser(repo, saved: session)
             } catch {
                 if window.attachedSheet == nil {
-                    agentMessage("This session is unavailable or already attached. Refresh the Sessions menu.")
+                    agentMessage("This session is unavailable or already attached. Refresh the Sessions panel.")
                 }
             }
         }
@@ -114,16 +114,27 @@ extension AppDelegate {
         return AgentRepository(url: page.view.url, repositories: server.repositories)
     }
 
-    func installAgentButton() {
-        let accessory = NSTitlebarAccessoryViewController()
-        let button = NSButton(title: "Open in Agent…", target: self, action: #selector(openInAgent))
-        button.controlSize = .small
-        button.bezelStyle = .rounded
-        button.toolTip = "Start Codex or Claude Code in the active research repository"
-        button.sizeToFit()
-        accessory.view = button
-        accessory.layoutAttribute = .right
-        window.addTitlebarAccessoryViewController(accessory)
+    @objc func attachToSession() { showSessions(detachedOnly: true) }
+    @objc func manageSessions() { showSessions(detachedOnly: false) }
+
+    private func showSessions(detachedOnly: Bool) {
+        showWindow()
+        guard window.attachedSheet == nil else { return }
+        let source = page
+        guard server.phase == .ready, !source.view.isLoading,
+              let url = source.view.url, ExplorerPage.isLocal(url) else {
+            return agentMessage("Wait for Explorer to finish loading.", title: "Sessions")
+        }
+        // The menu only opens the dashboard. Launching still requires a local
+        // link click, a fresh ownership check and the native confirmation sheet.
+        source.view.callAsyncJavaScript(
+            "return window.showResearchSessions?.(detachedOnly) === true",
+            arguments: ["detachedOnly": detachedOnly], in: nil, in: .page
+        ) { [weak self] result in
+            guard let self, source === self.page, self.window.attachedSheet == nil else { return }
+            if case .success(let opened) = result, opened as? Bool == true { return }
+            self.agentMessage("Close any open panel and wait for the graph to load, then try again.", title: "Sessions")
+        }
     }
 
     @objc func openInAgent() {
@@ -238,9 +249,9 @@ extension AppDelegate {
         }
     }
 
-    private func agentMessage(_ message: String) {
+    private func agentMessage(_ message: String, title: String = "Open in Agent") {
         let alert = NSAlert()
-        alert.messageText = "Open in Agent"
+        alert.messageText = title
         alert.informativeText = message
         alert.beginSheetModal(for: window, completionHandler: nil)
     }

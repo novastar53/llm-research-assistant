@@ -88,11 +88,7 @@ const target = {
 
 async function chooseSession() {
   vi.spyOn(sessionApi, 'list').mockResolvedValue([session])
-  const picker = host.querySelector<HTMLDetailsElement>('.agent-sessions')!
-  await act(async () => {
-    picker.open = true
-    picker.dispatchEvent(new Event('toggle'))
-  })
+  const picker = await openSessions()
   await act(async () => picker.querySelector<HTMLButtonElement>('[aria-pressed]')!.click())
   await settleFeatures(host)
 }
@@ -115,7 +111,7 @@ it('captures two distinct launches without binding either one to later graph cli
     ['Claude Code', expect.objectContaining({ focus: 'other', experiments: [{ id: 'other', commit: current }] })],
   ])
   expect(update).not.toHaveBeenCalled()
-  expect(host.querySelector('.agent-sessions summary')?.textContent).toBe('Sessions')
+  expect(host.querySelector('.sessions-button')?.textContent).toBe('Sessions')
 })
 
 it('restores historical research only on manual choice and hands it to an independent agent', async () => {
@@ -134,7 +130,7 @@ it('restores historical research only on manual choice and hands it to an indepe
   expect(create).toHaveBeenCalledWith('Claude Code', expect.objectContaining(target))
   expect(events).not.toHaveBeenCalled()
   expect(update).not.toHaveBeenCalled()
-  expect(host.querySelector('.agent-sessions summary')?.textContent).toBe('Sessions')
+  expect(host.querySelector('.sessions-button')?.textContent).toBe('Sessions')
   expect(selected()).toEqual([])
 })
 
@@ -154,11 +150,13 @@ it('saves only explicit drafts and keeps edits during a pending save local', asy
   expect(host.querySelector('.pin-open')).toBeNull()
   expect(update).toHaveBeenCalledTimes(1)
   expect(update).toHaveBeenCalledWith(session.id, 1, { ...target, pinned_excerpts: [] })
+  await openSessions()
   expect(button('Independent exploration').disabled).toBe(true)
   await expect(window.startResearchSession!('Codex', '')).rejects.toThrow()
   await act(async () => finish({revision: 2}))
   expect(update).toHaveBeenCalledTimes(1)
   expect(button('Independent exploration').disabled).toBe(false)
+  await dismissSessions()
   await click('Update session')
   expect(button('Update session').disabled).toBe(true)
   expect(update).toHaveBeenLastCalledWith(session.id, 2, expect.objectContaining({
@@ -216,6 +214,7 @@ it('restores independent HEAD tracking after a branch advances during a pinned s
   await click('Refresh')
   const side = () => host.querySelector('.app__side')?.textContent
   expect(side()).toContain('experiments/other @ ' + current.slice(0, 12))
+  await openSessions()
   await click('Independent exploration')
   expect(selected()).toEqual(['other'])
   expect(side()).toContain('experiments/other @ ' + tip.slice(0, 12))
@@ -256,6 +255,7 @@ it('keeps an independent historical pin through a session visit and a failed lau
   await act(async () => { await expect(window.startResearchSession!('Codex', '')).rejects.toThrow('unreachable pin') })
   expect(selected().sort()).toEqual(['base', 'other'])
   expect(button('Update session').disabled).toBe(true)
+  await openSessions()
   await click('Independent exploration')
   expect(selected()).toEqual(['other'])
   expect(host.querySelector('.app__side')?.textContent).toContain('experiments/other @ ' + old.slice(0, 12))
@@ -280,7 +280,7 @@ it('reconciles the previous selection with the latest graph after a slow launch'
   })
   expect(create).toHaveBeenCalledWith('Codex', expect.objectContaining({ experiments: [{ id: 'base', commit: old }] }))
   expect(selected()).toEqual([])
-  expect(host.querySelector('.agent-sessions summary')?.textContent).toBe('Sessions')
+  expect(host.querySelector('.sessions-button')?.textContent).toBe('Sessions')
 })
 
 it('can explicitly submit a new excerpt inside the full-screen reader', async () => {
@@ -309,20 +309,14 @@ it('can explicitly submit a new excerpt inside the full-screen reader', async ()
 })
 
 
-it('refreshes managed agent ownership when the session menu reopens', async () => {
+it('refreshes managed agent ownership when the sessions dashboard reopens', async () => {
   const list = vi.spyOn(sessionApi, 'list')
     .mockResolvedValue([{ ...session, ownership: { state: 'attached', agent: 'claude' } }])
-  const menu = host.querySelector<HTMLDetailsElement>('.agent-sessions')!
-  const show = () => act(async () => {
-    menu.open = true
-    menu.dispatchEvent(new Event('toggle'))
-  })
-  await show()
-  expect(menu.textContent).toContain('Claude attached')
-  await act(async () => { menu.open = false })
+  expect(list).not.toHaveBeenCalled()
+  expect((await openSessions()).textContent).toContain('Claude attached')
+  await dismissSessions()
   list.mockResolvedValue([{ ...session, ownership: { state: 'detached' } }])
-  await show()
-  expect(list).toHaveBeenCalled()
+  const menu = await openSessions()
   expect(menu.textContent).toContain('Detached')
   expect(menu.textContent).not.toContain('Claude attached')
 })
@@ -332,14 +326,36 @@ const detachedSession = {
   experiment_count: 2, pin_count: 1,
 }
 
-async function openMenu() {
-  const menu = host.querySelector<HTMLDetailsElement>('.agent-sessions')!
-  await act(async () => {
-    menu.open = true
-    menu.dispatchEvent(new Event('toggle'))
-  })
-  return menu
+async function openSessions() {
+  await act(async () => host.querySelector<HTMLButtonElement>('.sessions-button')!.click())
+  await settleFeatures(host)
+  return host.querySelector<HTMLDialogElement>('dialog.sessions[open]')!
 }
+
+async function dismissSessions() {
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Dismiss sessions"]')!.click())
+  expect(host.querySelector('dialog.sessions')).toBeNull()
+}
+
+it('opens the detached list or full dashboard from the Mac menu without selecting a session', async () => {
+  vi.stubGlobal('explorerNativeAttach', true)
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession, {
+    ...session, id: 'b'.repeat(32), name: 'Busy', ownership: { state: 'attached', agent: 'claude' },
+  }])
+  const read = vi.spyOn(sessionApi, 'read')
+  await act(async () => { expect(window.showResearchSessions!(true)).toBe(true) })
+  await settleFeatures(host)
+  const dialog = host.querySelector<HTMLDialogElement>('dialog.sessions[open]')!
+  expect(dialog.querySelectorAll('section')).toHaveLength(1)
+  expect(dialog.querySelector('a')?.getAttribute('href')).toBe('/attach-session/' + session.id)
+  expect(window.showResearchSessions!(false)).toBe(false)
+  await act(async () => { dialog.dispatchEvent(new Event('cancel', { cancelable: true })) })
+  await act(async () => { expect(window.showResearchSessions!(false)).toBe(true) })
+  await settleFeatures(host)
+  expect(host.querySelectorAll('dialog.sessions section')).toHaveLength(2)
+  await dismissSessions()
+  expect(read).not.toHaveBeenCalled()
+})
 
 it('renames an inspected session without changing research, then confirms closure and restores browsing', async () => {
   await select('base')
@@ -351,17 +367,17 @@ it('renames an inspected session without changing research, then confirms closur
   const update = vi.spyOn(sessionApi, 'update')
   await chooseSession()
   vi.mocked(sessionApi.list).mockResolvedValue([detachedSession])
-  const menu = await openMenu()
+  const menu = await openSessions()
   expect(menu.textContent).toContain('2 experiments')
   await click('Rename')
-  const input = menu.querySelector('input')!
+  const input = menu.querySelector<HTMLInputElement>('input[aria-label="Session name"]')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, ' Check controls ')
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await click('Save')
   expect(rename).toHaveBeenCalledWith(detachedSession, 'Check controls')
-  expect(menu.querySelector('summary')?.textContent).toContain('Check controls')
+  expect(host.querySelector('.sessions-button')?.textContent).toContain('Check controls')
   expect(update).not.toHaveBeenCalled()
   await click('Close')
   await click('Cancel')
@@ -369,7 +385,7 @@ it('renames an inspected session without changing research, then confirms closur
   await click('Close')
   await click('Confirm close')
   expect(close).toHaveBeenCalledWith(expect.objectContaining({ updated_at: 'later' }))
-  expect(menu.querySelector('summary')?.textContent).toBe('Sessions')
+  expect(host.querySelector('.sessions-button')?.textContent).toBe('Sessions')
   expect(selected()).toEqual(['base'])
 })
 
@@ -377,7 +393,7 @@ it('only offers native attachment for a detached session and blocks unsafe actio
   vi.stubGlobal('explorerNativeAttach', true)
   const list = vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession])
   const create = vi.spyOn(sessionApi, 'create')
-  const menu = await openMenu()
+  const menu = await openSessions()
   expect(menu.querySelector('a')?.getAttribute('href')).toBe('/attach-session/' + session.id)
   for (const state of ['attached', 'unknown'] as const) {
     list.mockResolvedValue([{ ...detachedSession, ownership: { state } }])
@@ -393,10 +409,10 @@ it('only offers native attachment for a detached session and blocks unsafe actio
 it('shows a terminal fallback in browsers and preserves a session when a close loses a race', async () => {
   vi.spyOn(sessionApi, 'list').mockResolvedValue([{ ...detachedSession, alias: 'lab', revision: 7 }])
   vi.spyOn(sessionApi, 'close').mockRejectedValue(new Error('An agent is attached.'))
-  const menu = await openMenu()
+  const menu = await openSessions()
   await click('Attach agent…')
   expect(menu.textContent).toContain('scientist session attach ' + session.id + ' --agent codex --expect-revision 7')
-  await act(async () => menu.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
+  await act(async () => menu.querySelector<HTMLInputElement>('.session-item input[type=checkbox]')!.click())
   expect(menu.textContent).toContain('absolute path')
   for (const agent of ['codex', 'claude']) {
     expect(menu.textContent).toContain('scientist --repos "/path/to/repos.toml" session attach ' +

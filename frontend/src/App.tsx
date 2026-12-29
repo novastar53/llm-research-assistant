@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 
-import { clearTransfer, pendingSession, sessionApi, SessionPicker, transfer, type Research, type Session, type SavedSession } from './sessions'
+import { clearTransfer, pendingSession, sessionApi, transfer, type Research, type Session, type SavedSession } from './sessions'
 import { api, ApiClientError, isAbortError, toApiError } from './api'
 import { defaults, Progress } from './Filters'
 import { ExplorerSearch, loadTarget } from './FileSearch'
@@ -27,6 +27,7 @@ import { deferred } from './deferred'
 
 const Reader = deferred('reader', () => import('./Reader').then(m => m.Reader))
 const RunDashboard = deferred('runs', () => import('./RunDashboard').then(m => m.RunDashboard))
+const SessionDashboard = deferred('sessions', () => import('./SessionDashboard').then(m => m.SessionDashboard))
 const HealthDashboard = deferred('health dashboard', () => import('./HealthDashboard').then(m => m.HealthDashboard))
 const Timeline = deferred('timeline', () => import('./Timeline').then(m => m.Timeline))
 const Literature = deferred('literature', () => import('./Literature').then(m => m.Literature))
@@ -75,6 +76,7 @@ export default function App() {
   const selectNode = useCallback((id: string, toggle: boolean) => {
     dispatch({ type: toggle ? 'toggle' : 'select', id })
   }, [])
+  const [sessions, setSessions] = useState<'all' | 'detached'>()
   const [health, setHealth] = useState(false)
   const [timeline, setTimeline] = useState(false)
   const [library, setLibrary] = useState(false)
@@ -390,7 +392,15 @@ export default function App() {
         return created.id
       } finally { setStarting(false) }
     }
-    return () => { delete window.startResearchSession }
+    window.showResearchSessions = detached => {
+      if (document.querySelector('dialog[open]')) return false
+      setSessions(detached ? 'detached' : 'all')
+      return true
+    }
+    return () => {
+      delete window.startResearchSession
+      delete window.showResearchSessions
+    }
   })
   const link = selected && pin ? experimentLink(selected.manifest.id, pin) : ''
   useEffect(() => {
@@ -438,8 +448,9 @@ export default function App() {
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
           </label>
-          {state.graph && <SessionPicker active={session} busy={connecting || saving || starting} change={connect}
-            renamed={item => setSession(prev => prev?.id === item.id ? { ...prev, name: item.name } : prev)} />}
+          {state.graph && <button className="sessions-button" aria-haspopup="dialog"
+            title={session ? session.name + ' · ' + session.id : 'Manage research sessions'}
+            onClick={() => setSessions('all')}>Sessions{session && <span> · {session.name} · {session.id.slice(0, 6)}</span>}</button>}
           {!reader && updateButton}
           {state.graph && <button onClick={() => setTimeline(true)} aria-haspopup="dialog">Timeline</button>}
           {state.graph && <button onClick={() => setHealth(true)} aria-haspopup="dialog">Health</button>}
@@ -589,6 +600,9 @@ export default function App() {
           )}
         </main>
       )}
+      {sessions && state.graph && <SessionDashboard active={session} detachedOnly={sessions === 'detached'}
+        busy={connecting || saving || starting} change={connect} onClose={() => setSessions(undefined)}
+        renamed={item => setSession(prev => prev?.id === item.id ? { ...prev, name: item.name } : prev)} />}
       {timeline && state.graph && <Timeline
         repository={route.alias || state.graph.repository || 'Repository'}
         graph={state.graph} selection={included}
