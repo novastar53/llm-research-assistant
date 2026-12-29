@@ -953,6 +953,11 @@ or `--repo`.
 machine, even with the app closed. These reads use local storage by default.
 An explicit `--port` queries Explorer first and falls back to disk only if the
 connection is refused. The shared selection still requires a running server.
+For offline reads the saved alias must resolve to its original checkout.
+If you started Explorer with a custom configuration, use that same file for
+named reads, for example `scientist --repos lab.toml context --session SESSION_ID`.
+A renamed, removed or reassigned alias requires restoring the original mapping
+or choosing a new session.
 
 Scientist saves one private `context.json` per session under
 `${XDG_STATE_HOME:-~/.local/state}/scientist/sessions/SESSION_ID/`.

@@ -359,7 +359,7 @@ def _link(args: argparse.Namespace, repo: ResearchRepository, alias: str | None)
 
 
 def _selection(args: argparse.Namespace) -> None:
-    if args.repo is not None or args.repos is not None:
+    if args.repo is not None or (args.repos is not None and session_cli.session_id(args) is None):
         raise InvalidArgumentError("run scientist selection without repository flags")
     if session_cli.session_id(args) is not None:
         print(json.dumps(session_cli.named_read(args, selection_only=True), indent=2))

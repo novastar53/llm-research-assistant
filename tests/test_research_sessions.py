@@ -20,6 +20,7 @@ RESEARCH = API + "research?session="
 
 
 def test_independent_cli_and_wrong_worktree(repo, tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
     first = "01-neuron-ablation"
     old = add_experiment(repo, first)
     tip = advance_branch(repo, "experiments/" + first, "blog.md", "updated")
@@ -187,7 +188,11 @@ def test_recheck_revision_and_close_after_git_validation(repo, monkeypatch):
                 assert c.get(CONTEXT + key).json()["research"]["focus"] == "two"
 
 
-def test_restore_and_offline_cli(repo, tmp_path):
+def test_restore_and_offline_cli(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = tmp_path / ".config/scientist/repos.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(f'[repositories]\nlab = "{repo}"\n')
     old = add_experiment(repo, "one")
     current = advance_branch(repo, "experiments/one", "README.md", "changed")
     pin = {"id": "one", "commit": old, "path": "README.md", "start": 0, "end": 1}
@@ -278,3 +283,35 @@ def test_two_servers_and_failed_replace(repo, monkeypatch):
         assert first.get(CONTEXT + key).json() == original
         assert second.post(CREATE + "/close?session=" + key, json={}).is_success
         assert first.get(CONTEXT + key).is_client_error
+
+
+def test_cli_rejects_changed_alias_before_returning_evidence(repo, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    other = init_repo(tmp_path / "other")
+    cfg = tmp_path / ".config/scientist/repos.toml"
+    cfg.parent.mkdir(parents=True)
+    custom = tmp_path / "original.toml"
+    custom.write_text(f'[repositories]\nlab = "{repo}"\n')
+    with serve({"lab": repo}) as (client, port):
+        key = client.post(CREATE + "?repo=lab", json={"name": "Review"}).json()["id"]
+        monkeypatch.setenv("SCIENTIST_SESSION", key)
+        cfg.write_text(f'[repositories]\nlab = "{other}"\n')
+        assert main(["session", "attach", key, "--port", port]) == 1
+        assert not capsys.readouterr().out
+        assert main(["--repos", str(custom), "session", "attach", key, "--port", port]) == 0
+        assert json.loads(capsys.readouterr().out)["id"] == key
+        for command in ("context", "selection"):
+            assert main([command, "--port", port]) == 1
+            assert not capsys.readouterr().out
+    for value in (f'lab = "{other}"', f'renamed = "{repo}"', None):
+        if value is None:
+            cfg.unlink()
+        else:
+            cfg.write_text("[repositories]\n" + value + "\n")
+        for command in ("context", "selection"):
+            for flags in ([], ["--session", key, "--port", port]):
+                assert main([command, *flags]) == 1
+                output = capsys.readouterr()
+                assert not output.out and "no longer matches @lab" in output.err
+            assert main(["--repos", str(custom), command]) == 0
+            assert json.loads(capsys.readouterr().out)["id"] == key

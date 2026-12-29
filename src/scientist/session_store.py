@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import fcntl
 import os
-import re
 import tempfile
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
@@ -17,6 +16,7 @@ from .errors import InvalidArgumentError
 from .evidence import Selection
 from .models import ID_PATTERN
 from .repository import ResearchRepository
+from .session_files import read_record, session_root
 
 ExperimentId = Annotated[str, Field(pattern=ID_PATTERN.pattern)]
 SessionName = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")]
@@ -77,10 +77,7 @@ class Session(BaseModel):
 
 class SessionStore:
     def __init__(self):
-        state = Path(os.environ.get("XDG_STATE_HOME", ""))
-        if not state.is_absolute():
-            state = Path.home() / ".local/state"
-        self.root = state / "scientist/sessions"
+        self.root = session_root()
 
     @contextmanager
     def locked(self):
@@ -94,18 +91,12 @@ class SessionStore:
             raise InvalidArgumentError("cannot update research session storage") from exc
 
     def read(self, key: str) -> Session:
-        folder = self.root / key
-        path = folder / "context.json"
-        if not re.fullmatch("[a-f0-9]{32}", key) or folder.is_symlink() or path.is_symlink():
-            raise InvalidArgumentError("invalid research session")
         try:
-            item = Session.model_validate_json(path.read_bytes())
+            item = Session.model_validate_json(read_record(self.root, key))
             if item.id != key or not Path(item.directory).is_absolute():
                 raise ValueError
             item.research.validate_targets()
             return item
-        except FileNotFoundError as exc:
-            raise InvalidArgumentError("unknown or closed research session") from exc
         except (OSError, ValidationError, ValueError) as exc:
             raise InvalidArgumentError("cannot read saved research session") from exc
 
@@ -141,11 +132,3 @@ class SessionStore:
         (folder / "context.json").unlink()
         with suppress(OSError):  # Leave unexpected files alone.
             folder.rmdir()
-
-
-def local_context(key: str, selection_only: bool) -> dict:
-    item = SessionStore().read(key)
-    path = Path(item.directory)
-    if path.resolve() != path or not path.is_dir():
-        raise InvalidArgumentError("saved research repository is unavailable")
-    return item.context(ResearchRepository(path), selection_only)
