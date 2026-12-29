@@ -73,6 +73,28 @@ from a successful [macOS Explorer workflow run](https://github.com/novastar53/ll
 These builds are ZIP files retained for 14 days. Unzip the artifact to get
 the disk image. Use **Run workflow** on `main` to rebuild without publishing.
 
+### Build an Apple Silicon DMG locally
+
+If a hosted runner is unavailable, quit Research Explorer to free port 8000.
+Use a native Apple Silicon terminal in a logged-in Mac desktop session with
+Xcode Command Line Tools, Node.js with npm, uv and network access. From this
+checkout, build a trusted local revision (defaults to HEAD).
+
+```bash
+bash macos/build-local-arm64.sh HEAD
+```
+
+To build a different commit, fetch it first and replace `HEAD` with its full
+SHA. The command runs `npm ci` in a temporary clone, builds the standalone
+app, then mounts the image and tests a relocated copy. A test window opens
+briefly. The current checkout and its uncommitted edits stay out of the build.
+
+Each successful run prints a new directory under `dist/` with the DMG, its
+SHA-256 file and `source-commit.txt`. The app is ad-hoc signed and lacks
+Apple notarization. This command does not install the app, upload files,
+create a tag or publish a release. Public releases still require verified
+Apple Silicon and Intel images built from the same commit.
+
 ### Check for updates
 
 Open **Research Explorer → About Research Explorer** for the installed version
