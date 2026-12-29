@@ -18,6 +18,10 @@ without that variable works offline. Resolve an explicit experiment with
 `scientist session create --name NAME --experiment ID` or attach only to a
 user-chosen session with `scientist session attach ID`. Pass the full ID as
 `--session ID` on context and selection commands unless exported.
+For managed launches, keep the session set by Open in Agent or
+`scientist session attach ID --agent codex` (or `--agent claude`). Never override
+the session binding or delete a lock file. An attached agent must exit before
+another agent can claim or close the session.
 Never adopt the newest session, an unrelated tab or the checked-out branch
 as an implicit target.
 

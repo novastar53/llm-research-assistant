@@ -1,12 +1,17 @@
 """Exercise the exact Terminal launcher with disposable stand-in CLIs."""
 
 import os
+import shlex
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
 import pytest
+from conftest import init_repo
+
+from scientist.session_store import Research, Session, SessionStore
 
 
 def executable(path, script):
@@ -19,11 +24,27 @@ def executable(path, script):
 def test_open_agent(tmp_path, name, shell):
     root = tmp_path.resolve()
     repo = root / "Lab's $(touch unexpected) & $PATH; 雪"
-    repo.mkdir()
-    (repo / ".git").touch()  # Linked worktrees use a gitfile.
+    init_repo(repo)
+    store = SessionStore()
+    with store.locked():
+        store.save(
+            Session(
+                version=1,
+                id="a" * 32,
+                name="Test",
+                directory=str(repo),
+                alias=None,
+                research=Research(experiments=[]),
+            ),
+            create=True,
+        )
     tools = root / "Research Explorer.app" / "Contents" / "Resources" / "Agent"
     tools.mkdir(parents=True)
-    executable(tools / "scientist", "echo bundled")
+    executable(
+        tools / "scientist",
+        'if [ "$#" = 0 ]; then echo bundled; exit; fi\n'
+        f'exec {shlex.quote(sys.executable)} -m scientist.cli "$@"',
+    )
     skill = tools / "research-explorer/SKILL.md"
     skill.parent.mkdir()
     shutil.copyfile(Path(__file__).parents[1] / "macos/agent-instructions.md", skill)
@@ -50,6 +71,8 @@ def test_open_agent(tmp_path, name, shell):
             [shell, command],
             env={
                 "HOME": str(root),
+                "XDG_STATE_HOME": os.environ["XDG_STATE_HOME"],
+                "PYTHONPATH": os.pathsep.join(sys.path),
                 "PATH": os.pathsep.join([".", "", repo.name, str(root / "alias"), str(cli)]),
             },
             cwd=root,
@@ -75,7 +98,7 @@ def test_open_agent(tmp_path, name, shell):
     assert not launch.exists()
     assert not (root / "unexpected").exists() and not (repo / "unexpected").exists()
 
-    (repo / ".git").unlink()
+    (repo / ".git").rename(root / "moved-git")
     assert run().returncode != 0
     assert not launch.exists()
     repo.rename(root / "moved")

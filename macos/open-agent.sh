@@ -43,14 +43,15 @@ case "$session" in *[!0-9a-f]*|'') fail "Invalid Scientist session." ;; esac
 [ "${#session}" = 32 ] || fail "Invalid Scientist session."
 export SCIENTIST_SESSION="$session"
 export SCIENTIST_SKILL_DIR="$tools/research-explorer"
+set -- session attach "$session" --agent "$exe"
 if [ "$instructions" = 1 ]; then
   # Only the trusted bundled skill is supplied as instructions. Evidence stays
   # in Explorer until explicitly read by the agent, never in the launch argv.
   skill=$(/bin/cat "$SCIENTIST_SKILL_DIR/SKILL.md") || fail "Missing research skill."
   if [ "$agent" = claude ]; then
-    exec "$exe" --append-system-prompt "$skill"
+    exec "$tools/scientist" "$@" --agent-args --append-system-prompt "$skill"
   fi
   # A TOML literal preserves newlines, quotes and backslashes in the fixed skill.
-  exec "$exe" -c "developer_instructions='''$skill'''"
+  exec "$tools/scientist" "$@" --agent-args -c "developer_instructions='''$skill'''"
 fi
-exec "$exe"
+exec "$tools/scientist" "$@"

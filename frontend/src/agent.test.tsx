@@ -307,3 +307,22 @@ it('can explicitly submit a new excerpt inside the full-screen reader', async ()
   await click('Update session')
   expect(update).toHaveBeenCalledWith(session.id, 1, { ...target, excerpt: { ...excerpt, end: 2 } })
 })
+
+
+it('refreshes managed agent ownership when the session menu reopens', async () => {
+  const list = vi.spyOn(sessionApi, 'list')
+    .mockResolvedValue([{ ...session, ownership: { state: 'attached', agent: 'claude' } }])
+  const menu = host.querySelector<HTMLDetailsElement>('.agent-sessions')!
+  const show = () => act(async () => {
+    menu.open = true
+    menu.dispatchEvent(new Event('toggle'))
+  })
+  await show()
+  expect(menu.textContent).toContain('Claude attached')
+  await act(async () => { menu.open = false })
+  list.mockResolvedValue([{ ...session, ownership: { state: 'detached' } }])
+  await show()
+  expect(list).toHaveBeenCalled()
+  expect(menu.textContent).toContain('Detached')
+  expect(menu.textContent).not.toContain('Claude attached')
+})

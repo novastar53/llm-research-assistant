@@ -8,4 +8,4 @@ if [ -x "$resources/Runtime/bin/python3.12" ]; then
     exec "$resources/Runtime/bin/python3.12" -IB -m scientist.desktop_cli "$@"
 fi
 checkout=$(/usr/bin/plutil -extract ScientistCheckout raw "$resources/../Info.plist") || exit 1
-PATH="$checkout/.venv/bin:$PATH" exec "$checkout/.venv/bin/python" -IB -m scientist.cli "$@"
+PATH="$resources/Agent:$checkout/.venv/bin:$PATH" exec "$checkout/.venv/bin/python" -IB -m scientist.cli "$@"

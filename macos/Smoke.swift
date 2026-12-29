@@ -244,15 +244,21 @@ extension Smoke {
         try files.createDirectory(at: tools, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: tools) }
         let resources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")
+        let config = tools.appendingPathComponent(".config/scientist")
+        try files.createDirectory(at: config, withIntermediateDirectories: true)
+        try files.copyItem(at: URL(fileURLWithPath: CommandLine.arguments[1]),
+                           to: config.appendingPathComponent("repos.toml"))
+        let state = ProcessInfo.processInfo.environment["XDG_STATE_HOME"]
+            ?? files.homeDirectoryForCurrentUser.appendingPathComponent(".local/state").path
         for agent in LocalAgent.allCases {
             let stub = tools.appendingPathComponent(agent.rawValue)
-            let script = "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$SCIENTIST_SESSION\" = \"$SESSION\" ] && [ \"$PWD\" = \"$EXPECTED\" ] && [ \"$(command -v scientist)\" = \"$CLI\" ]\n"
+            let script = "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$SCIENTIST_SESSION\" = \"$SESSION\" ] && [ \"$SCIENTIST_OWNER_SESSION\" = \"$SESSION\" ] && [ \"$PWD\" = \"$EXPECTED\" ] && [ \"$(command -v scientist)\" = \"$CLI\" ]\n"
             try Data(script.utf8).write(to: stub)
             try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
             let command = try repo.prepare(agent, resources: resources, session: session, instructions: true)
             let process = Process()
             process.executableURL = command
-            process.environment = ["HOME": tools.path, "SESSION": session, "PATH": tools.path, "EXPECTED": repo.path,
+            process.environment = ["HOME": tools.path, "XDG_STATE_HOME": state, "SESSION": session, "PATH": tools.path, "EXPECTED": repo.path,
                                    "CLI": resources.appendingPathComponent("Agent/scientist").path]
             try process.run()
             process.waitUntilExit()

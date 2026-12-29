@@ -1,4 +1,4 @@
-"""Local session clients. No agent process, Git checkout or shell is controlled here."""
+"""Local session clients and explicit foreground agent launches."""
 
 from __future__ import annotations
 
@@ -20,6 +20,9 @@ def session_id(args: argparse.Namespace) -> str | None:
         value = os.environ.get("SCIENTIST_SESSION")
     if value is not None and not re.fullmatch("[a-f0-9]{32}", value):
         raise InvalidArgumentError("invalid research session ID")
+    owner = os.environ.get("SCIENTIST_OWNER_SESSION")
+    if owner and owner != value:
+        raise InvalidArgumentError("this agent is bound to a different research session")
     return value
 
 
@@ -42,6 +45,11 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
             cmd.add_argument("--name", default="Independent agent")
         if action in ("attach", "close"):
             cmd.add_argument("session")
+        if action == "attach":
+            cmd.add_argument("--agent", metavar="codex|claude", help="launch in this repository")
+            cmd.add_argument(
+                "--agent-args", nargs=argparse.REMAINDER, default=[], help=argparse.SUPPRESS
+            )
         if action == "create":
             cmd.add_argument("--experiment")
             cmd.add_argument("--revision", dest="commit")
@@ -178,6 +186,23 @@ def run(args: argparse.Namespace) -> None:
     elif args.action == "list":
         result = request(args.port, url + "sessions")
     elif args.action == "attach":
+        from .session_owner import launch, require_detached
+        from .session_store import SessionStore
+
+        session_id(args)
+        store = SessionStore()
+        with store.locked():
+            item = store.read(args.session)
+            require_detached(store, item)
+        if args.agent:
+            if item.alias is not None:
+                verify_alias(item.alias, item.directory, args.repos)
+            from .repository import ResearchRepository
+
+            item.research.resolve(ResearchRepository(item.directory))
+            launch(store, item, args.agent, args.agent_args)
+        if args.agent_args:
+            raise InvalidArgumentError("--agent-args requires --agent")
         result = server_context(args, url + "context")
     else:
         result = request(args.port, scoped(url + "sessions/close", args), {})
