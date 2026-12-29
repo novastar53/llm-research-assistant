@@ -3,8 +3,7 @@ import '../src/styles.css'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 
-import { GraphPane } from '../src/GraphPane'
-import type { GraphNavigation } from '../src/agent'
+import { GraphPane, type GraphNavigation } from '../src/GraphPane'
 import { fixture, id, sizes } from './fixture'
 
 const stage = document.querySelector<HTMLElement>('#stage')!

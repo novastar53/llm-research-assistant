@@ -17,23 +17,17 @@ without that variable works offline. Resolve an explicit experiment with
 `scientist context --experiment ID` there. For collaboration create a separate
 `scientist session create --name NAME --experiment ID` or attach only to a
 user-chosen session with `scientist session attach ID`. Pass the full ID as
-`--session ID` on context, selection and explorer commands unless exported.
+`--session ID` on context and selection commands unless exported.
 Never adopt the newest session, an unrelated tab or the checked-out branch
 as an implicit target.
 
 Explicit user targets win. For “this experiment” use `research.focus` or
 the sole selected experiment. Compare all relevant `research.selected` pins.
-No selection means repository scope. Ask when ambiguous. An agent's `view`
-can differ from the research focus. Recheck on changed selections. Stop on
+No selection means repository scope. Ask when ambiguous. Recheck the
+research context when the user changes the selection. Stop on
 a stale session or pin. For status check the manifest, journal, saved results
 and Scientist run records separately. Use Git directly at the resolved SHA.
 Isolate concurrent edits in separate worktrees and branches.
-
-For an Explorer navigation request with a known repository and target, go
-straight to [Show evidence](#show-evidence-in-a-following-explorer-tab).
-Reuse an already verified repository mapping. Capture any selection needed
-for the task before navigating. Run the research checks below when needed
-for analysis, without delaying a known view.
 
 1. From this checkout, run `scientist repos` to discover the Explorer's local
    alias-to-path mapping. For a custom TOML file put `--repos PATH` before
@@ -109,43 +103,19 @@ report which one and ask for it to be replaced or removed.
   `sha256` against the image bytes before visual inspection. If you cannot
   inspect the image, say so. Metadata alone cannot support visual claims.
 
-## Show evidence in a following Explorer tab
+## Share evidence with the researcher
 
-When the user asks to see something in the Explorer, use the local CLI on
-the Explorer host. The user enables **Follow agent** in one tab. For a
-configured server guard the current repository with `--repo @alias`.
-Standalone navigation takes no repository flags. Use `--port N` for a
-custom port. The running server owns the repository mapping.
-
-When asked to show and explain something, navigate as soon as you have a
-verified target. Capture any selection the question depends on first, since
-unscoped navigation changes it. Named navigation preserves research focus. If the experiment and file are already known, open
-the file directly before doing the broader analysis. For a request about
-the latest version, verify the tip with the graph and pass its full commit.
-A named session defaults to the selected revision when available.
-Use that revision for your explanation. Always pass the exact revision for
-historical or selected evidence.
-
-Use one command per requested view. `open` already selects the experiment,
-`show` already frames it, and `highlight` accepts multiple IDs or a traversal
-with `--fit`. Skip redundant graph scans, intermediate views and confirmation
-queries. The command waits for the tab's acknowledgment. Check its result
-before issuing another command or reporting success.
+The researcher operates the dashboard. Use the CLI to read the chosen
+research context, work with Git and inspect run records. To show evidence,
+give the researcher a link they can open themselves. Verify the alias,
+experiment ID, full revision, file and line before sharing.
 
 ```sh
-scientist --repo @compression explorer show ID --revision FULL_SHA
-scientist --repo @compression explorer highlight ID --ancestors --fit
-scientist --repo @compression explorer open ID --revision FULL_SHA --file PATH --line N
+scientist --repo @compression link ID --revision FULL_SHA --file PATH --line N
 ```
 
-Use verified IDs, pins and paths. Use `explorer graph` to return to the
-graph, `explorer fit` to frame the selection and `explorer clear` to clear
-it. This preserves comparison pins. Check `displayed` before claiming the user saw a view. Background
-commands save only the last request. Use a separate session for another
-repository. Outside named sessions use `explorer switch ALIAS` for a
-requested repository change, which resets the tab's pins. If the tab is
-unavailable or the agent is remote, share a pinned link. Navigation changes the shared
-selection and grants no permission to run experiments or modify files.
+Use a repository path for standalone mode. Use independent sessions for
+unrelated tasks. Never take over the browser or change the user's selection.
 
 ## Global and experiment-specific instructions
 

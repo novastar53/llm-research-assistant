@@ -73,5 +73,7 @@ installation, and publication.
 
 When the user asks about selected evidence, run `scientist selection` on
 the Explorer host. Check the repository, experiment IDs and full commits
-before reading the pinned files. Use `scientist explorer open` to show a
-file when requested and **Follow agent** is enabled.
+before reading the pinned files. For a named session, start with
+`scientist context` and confirm the selection and full SHA. To show
+a file, share the URL from `scientist link ID --revision FULL_SHA --file PATH`.
+The researcher decides when to open it.

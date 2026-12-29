@@ -97,7 +97,6 @@ def independent(args: argparse.Namespace) -> dict:
             "selected": selected,
             "mode": "single" if selected else "repository",
         },
-        "view": None,
     }
 
 

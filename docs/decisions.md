@@ -141,8 +141,8 @@ experiment-specific history checks.
 ## 2026-12-28 — Keep model access in the external coding agent
 
 The external coding agent already reads pinned Git revisions and can use
-`scientist selection` to inspect evidence. **Follow agent** lets it show the
-same evidence in the Explorer. This removes the need to configure a second
+`scientist selection` to inspect evidence. Researchers open pinned
+links to inspect agent findings on their own dashboard. This removes the need to configure a second
 model, send repository contents to a provider from the server, or maintain
 a separate conversation in the browser.
 

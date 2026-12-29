@@ -93,7 +93,7 @@ extension AppDelegate {
         let alert = NSAlert()
         alert.messageText = "Open \(repo.alias.isEmpty ? URL(fileURLWithPath: repo.path).lastPathComponent : repo.alias) in Agent"
         let missing = LocalAgent.allCases.filter { !$0.hasSkill(home: FileManager.default.homeDirectoryForCurrentUser) }
-        alert.informativeText = "\(repo.path)\n\nStart a separate session with your research selection and Scientist on PATH. Follow Agent stays off. No question is submitted."
+        alert.informativeText = "\(repo.path)\n\nStart a separate session with your research selection and Scientist on PATH. Only you navigate the dashboard. No question is submitted."
         if !missing.isEmpty {
             alert.informativeText += "\n\nTo also make the skill available outside Explorer for " +
                 missing.map(\.title).joined(separator: " and ") + ", choose Agent Integration."

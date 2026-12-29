@@ -31,7 +31,6 @@ from .evidence import IMAGE_MEDIA_TYPES, Selection
 from .graph_cache import GraphCache
 from .literature import literature
 from .models import Experiment, ExperimentGraph, FileListing, TextFile
-from .navigation import register_navigation
 from .repository import ResearchRepository
 from .search import search
 from .sessions import Sessions, register_sessions
@@ -68,7 +67,7 @@ def _default_static_dir() -> Path:
 _STATUS_BY_CODE: dict[str, int] = {
     "not_found": 404,
     "invalid_argument": 400,
-    "navigation_unavailable": 409,
+    "session_conflict": 409,
     "invalid_graph": 409,
     "invalid_manifest": 409,
     "ref_conflict": 409,
@@ -162,25 +161,18 @@ def create_app(
             "/api/audit",
             "/api/timeline",
         }
-        navigating = request.url.path.startswith("/api/explorer/")
-        if "session" in request.query_params and (sharing or navigating):
+        session_request = request.url.path.startswith("/api/explorer/")
+        if "session" in request.query_params and (sharing or session_request):
             if len(request.query_params.getlist("session")) != 1 or not re.fullmatch(
                 r"[a-f0-9]{32}", request.query_params["session"]
             ):
                 return JSONResponse(
                     _error_body("invalid_argument", "invalid research session"), 400
                 )
-            navigating = True
-        if navigating:
-            if not _loopback(request):
-                return JSONResponse(_error_body("forbidden", "loopback clients only"), 403)
-            if request.url.path.rstrip("/") == "/api/explorer/commands" and (
-                request.headers.get("x-scientist-explorer") != "1"
-                or "origin" in request.headers
-                or "sec-fetch-site" in request.headers
-            ):
-                return JSONResponse(_error_body("forbidden", "use scientist explorer"), 403)
-        if sharing or monitoring or local_scan or navigating:
+            session_request = True
+        if session_request and not _loopback(request):
+            return JSONResponse(_error_body("forbidden", "loopback clients only"), 403)
+        if sharing or monitoring or local_scan or session_request:
             origin = request.headers.get("origin")
             if (
                 request.url.hostname not in hosts
@@ -192,7 +184,7 @@ def create_app(
                 media = request.headers.get("content-type", "").partition(";")[0]
                 if media.strip().lower() != "application/json":
                     return JSONResponse(_error_body("unsupported_content", "expected JSON"), 415)
-            if sharing or navigating:
+            if sharing:
                 order += 1
                 request.state.order = order
         if request.url.path.startswith("/api/"):
@@ -252,7 +244,6 @@ def create_app(
 
     sessions = Sessions(repositories, configured)
     register_sessions(app, sessions)
-    register_navigation(app, repositories, configured, sessions)
 
     @app.get("/api/repositories")
     def list_repositories() -> list[str]:

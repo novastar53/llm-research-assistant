@@ -4,7 +4,6 @@ import { TraversalMenu } from './TraversalMenu'
 import type { MenuPosition } from './TraversalMenu'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import type { GraphNavigation } from './agent'
 import { CanvasControls, canvasTypes, fitRepositoryHash, type CanvasState } from './SharedCanvas'
 import { canvasLayout, regionId, type Card } from './canvasLayout'
 import { experimentLink, restoreViewport, route, sessionKey } from './workspace'
@@ -19,6 +18,12 @@ import { citationEdges, CitationPath, PaperCard, PaperControls } from './PaperGr
 import type { PaperNode, PaperView } from './PaperGraph'
 import type { RunIndicator } from './runIndicators'
 import type { Graph } from './types'
+
+export interface GraphNavigation {
+  ids: string[]
+  fit: boolean
+  request: string
+}
 
 export type ExperimentFlowNode = Node<
   { shared?: boolean; combined?: boolean; runs?: RunIndicator; status: Status; title: string; expId: string; commit: string; match?: boolean; hidden?: number; revealed?: boolean; toggle?: (id: string) => void },
@@ -185,7 +190,7 @@ export function GraphPane({ canvas, navigation, papers, runIndicators, graph, se
     if (mode !== 'experiments' && report) setFit([])
   }, [mode, focus, page, report])
   // Fit when the visible set changes. A refresh must not move a user's viewport
-  // or undo a deep link, search or Follow Agent navigation.
+  // or undo a deep link, search or restored session.
   const fitted = useRef<string>()
   const scope = canvas?.visible.join(',')
   useEffect(() => {

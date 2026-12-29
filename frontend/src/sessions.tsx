@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { getJson, postJson } from './api'
-import type { Navigation } from './agent'
 import type { Excerpt } from './evidence'
 import { route } from './workspace'
 
@@ -16,12 +15,11 @@ export interface Session {
   alias: string | null
   name: string
   repository: string
-  following: boolean
+  revision: number
 }
 
-interface SavedSession extends Session {
+export interface SavedSession extends Session {
   research: Research
-  view: ({ initiated_by: 'agent' } & Navigation) | { initiated_by: 'user' }
 }
 
 declare global {
@@ -35,9 +33,8 @@ export const sessionApi = {
   create: (name: string, research: Research) =>
     postJson<Session>('/api/explorer/sessions', { name, research }),
   read: (id: string) => getJson<SavedSession>('/api/explorer/research?session=' + id),
-  update: (id: string, research: Research) =>
-    postJson('/api/explorer/research?session=' + id, research),
-  reset: (id: string) => postJson('/api/explorer/return?session=' + id, {}),
+  update: (id: string, revision: number, research: Research) =>
+    postJson<{ revision: number }>('/api/explorer/research?session=' + id + '&revision=' + revision, research),
 }
 
 const transferKey = 'explorer:agent-session-transfer'
@@ -92,7 +89,6 @@ export function SessionPicker({ active, change, busy }: {
       {message ? <small>{message}</small> : items.map(item => <button key={item.id}
         aria-pressed={active?.id === item.id} disabled={busy} onClick={() => choose(item)}>
         <strong>{item.name}</strong> · {item.repository} · {item.id.slice(0, 6)}
-        {item.following && ' · Following'}
       </button>)}
     </div>
   </details>

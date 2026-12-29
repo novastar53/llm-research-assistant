@@ -4,7 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 from conftest import add_experiment, advance_branch, init_repo, run_git
-from test_navigation import ACK, COMMAND, EVENTS, HEADERS, SSE, event, receipt, serve
+from test_navigation import serve
 
 from scientist import sessions
 from scientist.cli import main
@@ -43,20 +43,13 @@ def test_independent_cli_and_wrong_worktree(repo, tmp_path, capsys, monkeypatch)
         assert call("session", "attach", c["id"])["research"]["selected"][0]["commit"] == foreign
         assert call("context")["id"] is None
         monkeypatch.setenv("SCIENTIST_SESSION", a["id"])
-        assert call("context")["view"]["commit"] == old
+        assert "view" not in call("context")
         assert call("selection")["experiments"] == [{"id": first, "commit": old}]
         assert call("context")["research"]["selected"] == [
             {"id": first, "branch": "experiments/" + first, "commit": old}
         ]
         assert call("context", "--session", b["id"])["research"]["selected"][0]["commit"] == other
-        assert call("explorer", "show", first)["commit"] == old
-        assert call("explorer", "show", first, "--revision", tip)["commit"] == tip
-        assert call("explorer", "show", "19b")["displayed"] is False
-        assert call("context")["view"]["commit"] == other
-        assert call("context")["research"]["focus"] == first
-        assert call("context", "--session", b["id"])["view"]["initiated_by"] == "user"
         assert client.get(CONTEXT + a["id"] + "&repo=other").is_error
-        assert main(["--repo", "@other", "explorer", "show", first, "--port", port]) == 1
         assert call("session", "close", a["id"]) == {"closed": True}
         assert main(["context", "--port", port]) == 1
         assert main(["selection", "--port", port]) == 1
@@ -65,7 +58,7 @@ def test_independent_cli_and_wrong_worktree(repo, tmp_path, capsys, monkeypatch)
     assert run_git(repo, "status", "--porcelain") == ""
 
 
-def test_concurrent_agent_views_keep_research_and_pins(repo):
+def test_concurrent_session_reads_and_stale_dashboard_edits(repo):
     first = add_experiment(repo, "one")
     second = add_experiment(repo, "two")
     pin = {"id": "one", "commit": first, "path": "README.md", "start": 0, "end": 1}
@@ -80,42 +73,27 @@ def test_concurrent_agent_views_keep_research_and_pins(repo):
         b = client.post(CREATE, json={"name": "B"}).json()["id"]
         assert client.get("/api/selection").is_error
         assert client.get(CONTEXT + b).json()["research"]["mode"] == "repository"
-        with (
-            client.stream("GET", EVENTS + "?session=" + a, headers=SSE) as sa,
-            client.stream("GET", EVENTS + "?session=" + b, headers=SSE) as sb,
-        ):
-            lines = [sa.iter_lines(), sb.iter_lines()]
-            assert all(next(stream) == ": connected" for stream in lines)
-
-            def send(session, target):
-                return client.post(
-                    COMMAND + "?session=" + session,
-                    headers=HEADERS,
-                    json={"action": "open", "id": target, "path": "README.md"},
-                )
-
-            fa, fb = pool.submit(send, a, "two"), pool.submit(send, b, "one")
-            ea, eb = map(event, lines)
-            assert ea["id"] == "two" and eb["id"] == "one"
-            assert client.post(ACK + "?session=" + b, json=receipt(ea)).is_error
-            for key, command in [(a, ea), (b, eb)]:
-                assert client.post(ACK + "?session=" + key, json=receipt(command)).is_success
-            assert fa.result().json()["displayed"] and fb.result().json()["displayed"]
-            context = client.get(CONTEXT + a).json()
-            assert context["revision"] == 1 and context["following"]
-            assert context["research"]["mode"] == "multiple"
-            assert context["research"]["focus"] == "one"
-            assert context["research"]["pinned_excerpts"][0]["content"] == "#"
-            assert context["view"]["id"] == "two" and context["view"]["path"] == "README.md"
-            assert client.post(API + "return?session=" + a, json={}).is_success
-            assert client.get(CONTEXT + a).json()["view"]["id"] == "one"
-            assert client.post(RESEARCH + a, json=research).is_success
-            assert client.get(CONTEXT + a).json()["revision"] == 1
-            assert client.post(RESEARCH + a, json={"experiments": [], "focus": "two"}).is_error
-            assert client.post(RESEARCH + a, json={"experiments": []}).is_success
-            assert client.get(CONTEXT + a).json()["revision"] == 2
-            assert client.get(CONTEXT + b).json()["view"]["initiated_by"] == "agent"
-            assert client.get(CONTEXT + b).json()["revision"] == 1
+        first_read = pool.submit(client.get, CONTEXT + a)
+        second_read = pool.submit(client.get, CONTEXT + b)
+        context = first_read.result().json()
+        assert context["research"]["mode"] == "multiple"
+        assert context["research"]["focus"] == "one"
+        assert context["research"]["pinned_excerpts"][0]["content"] == "#"
+        assert second_read.result().json()["research"]["mode"] == "repository"
+        assert client.post(RESEARCH + a, json=research).is_error
+        url = RESEARCH + a + "&revision=1"
+        assert client.post(url, json={"experiments": [], "focus": "two"}).is_error
+        edited = {**research, "focus": "two", "pinned_excerpts": []}
+        assert client.post(url, json=edited).json() == {"revision": 2}
+        # A lost response can be retried, but a second tab cannot undo the edit.
+        assert client.post(url, json=edited).json() == {"revision": 2}
+        assert client.post(url, json=research).status_code == 409
+        restored = client.get(RESEARCH + a).json()
+        assert restored["research"] == edited
+        assert restored["revision"] == 2
+        assert client.get(CONTEXT + b).json()["revision"] == 1
+        assert client.post(RESEARCH + a + "&revision=2", json={"experiments": []}).is_success
+        assert client.get(CONTEXT + a).json()["research"]["mode"] == "repository"
 
 
 def test_boundaries_expiry_and_deleted_pin(repo, monkeypatch):
