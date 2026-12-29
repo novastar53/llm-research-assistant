@@ -50,11 +50,17 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           version: "0.5.20"
-      - name: Prepare the local Scientist installation
+      - name: Sync Python dependencies
+        run: make backend
+      - name: Test desktop integration
         run: |
-          make app
-          make stop
           uv run --no-sync pytest -q tests/test_desktop.py tests/test_desktop_watch.py tests/test_desktop_preferences.py tests/test_macos_release.py tests/test_open_agent.py
+      - name: Build the frontend
+        run: make frontend
+      - name: Build the native development app
+        run: make app
+      - name: Check stop with no app running
+        run: make stop
       - name: Compile the Apple Silicon app as well as the native Intel build
         run: |
           xcrun swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx13.0 \
