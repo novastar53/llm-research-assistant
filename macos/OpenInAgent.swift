@@ -122,11 +122,26 @@ extension AppDelegate {
 
     func startResearchSession(_ agent: LocalAgent, in repo: AgentRepository) async throws -> String {
         guard repo == activeRepository else { throw CocoaError(.fileReadUnknown) }
-        let result = try await page.view.callAsyncJavaScript(
-            "return await window.startResearchSession(name, alias)",
-            arguments: ["name": agent.title, "alias": repo.alias], in: nil, in: .page)
-        guard let id = result as? String, repo == activeRepository,
-              id.wholeMatch(of: #/[0-9a-f]{32}/#) != nil else { throw CocoaError(.fileReadUnknown) }
+        // The completion-handler overload has a default nil callback. Supply it
+        // explicitly so Swift cannot silently discard the JavaScript result.
+        let id: String = try await withCheckedThrowingContinuation { continuation in
+            page.view.callAsyncJavaScript(
+                "return await window.startResearchSession(name, alias)",
+                arguments: ["name": agent.title, "alias": repo.alias], in: nil, in: .page
+            ) { result in
+                switch result {
+                case .success(let value):
+                    guard let key = value as? String, key.wholeMatch(of: #/[0-9a-f]{32}/#) != nil else {
+                        continuation.resume(throwing: CocoaError(.fileReadUnknown))
+                        return
+                    }
+                    continuation.resume(returning: key)
+                case .failure(let error):
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+        guard repo == activeRepository else { throw CocoaError(.fileReadUnknown) }
         return id
     }
 
