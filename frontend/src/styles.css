@@ -909,8 +909,8 @@ img[role=button]:hover, img[role=button][aria-pressed=true], .reader-canvas[aria
   z-index: 30;
   top: calc(100% + 6px);
   right: 0;
-  width: min(330px, 85vw);
-  max-height: 55vh;
+  width: min(384px, 85vw);
+  max-height: 65vh;
   overflow: auto;
   padding: 8px;
   display: grid;
@@ -920,6 +920,16 @@ img[role=button]:hover, img[role=button][aria-pressed=true], .reader-canvas[aria
   border-radius: 8px;
   box-shadow: 0 8px 24px #0003;
 }
+.session-controls { display: flex; align-items: center; gap: 6px; }
+.session-controls > :first-child { flex: 1; min-width: 0; }
+.session-controls a { padding: 5px 9px; color: var(--accent); }
+.session-item { border-top: 1px solid var(--border); padding: 7px 0 3px; min-width: 0; }
+.session-item p, .session-item code { display: block; margin: 6px; overflow-wrap: anywhere; }
+.session-item code { user-select: all; font-size: 12px; }
+.session-inspect { width: 100%; margin-bottom: 6px; display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; }
+.session-inspect span { font-size: 12px; color: var(--muted); }
+.session-inspect small { grid-column: 1 / -1; }
+.session-menu [role="alert"] { color: var(--danger); }
 .session-menu button { text-align: left; overflow-wrap: anywhere; white-space: normal; }
 .session-menu button small { display: block; padding: 2px 0 0; }
 .session-menu [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }

@@ -884,8 +884,18 @@ branches of the same repository. Give each writer its own Git worktree.
 A session holds research context and does not switch branches or create a
 worktree.
 
-- Choose a session in **Sessions** to inspect its saved experiments, commits
-  and evidence. Changes you make while browsing stay local to the tab.
+- Open **Sessions** in the header to see the repository, revision, experiment
+  count, pinned evidence count and agent status. Choose **Refresh status**
+  to check again. The menu refreshes on open without background polling.
+- Click the session name to inspect its saved experiments, commits and evidence.
+  Explorer switches repositories when needed. Changes while browsing stay
+  local to the tab.
+- **Rename** changes the title even while an agent is attached. It preserves
+  the current evidence and any unsaved selection edits.
+- **Close** asks for confirmation before deleting the saved selection. Closing
+  the session you are viewing returns to independent exploration. Repository
+  files, Git history and running experiments are untouched. Attach and Close
+  are unavailable while an agent owns the session or ownership is unknown.
 - To change that agent’s context, choose **Update session**. This saves the
   selection at the time of the click. The button is also available in the
   fullscreen reader. The agent sees it on its next context read. If a commit
@@ -944,8 +954,22 @@ scientist selection --session SESSION_ID
 #### Attach an agent to a saved session
 
 **Open in Agent** creates a new session and claims it for the launched CLI.
-To reuse a saved session, exit its current agent and run one of these commands
-from the original research checkout root. The launch works with Explorer closed.
+To reuse an existing session in the Mac app, exit its current agent, open
+**Sessions**, and choose **Attach agent…** on the detached session. Check the
+saved title, revision and checkout in the confirmation sheet, then choose
+**Codex** or **Claude Code**. This opens a fresh conversation with the saved
+evidence. Choose **Update session** first if you want to include unsaved edits.
+Use **Refresh status** after Terminal starts.
+
+In a web browser, **Attach agent…** shows the commands to run from the original
+research checkout root. For a custom repository list, select **Use a custom
+--repos file** and replace the placeholder with the absolute path to the same
+TOML file used to start Explorer.
+
+Both the Mac launcher and browser commands include `--expect-revision N`.
+If the saved selection changes before launch, refresh Sessions and confirm
+the new revision. To attach to the latest saved selection from Terminal,
+omit the flag. These commands also work with Explorer closed.
 
 ```sh
 scientist session attach SESSION_ID --agent codex
@@ -1459,7 +1483,8 @@ Unknown or repeated aliases return 404.
 | --- | --- |
 | `GET /api/explorer/sessions` | saved sessions with current managed agent ownership |
 | `POST /api/explorer/sessions` | create a session for one configured repository |
-| `POST /api/explorer/sessions/close?session=ID` | close a session |
+| `POST /api/explorer/sessions/rename?session=ID` | rename with `name` and `expected_update` from the list's `updated_at` value |
+| `POST /api/explorer/sessions/close?session=ID` | close a detached session, optionally checking `expected_update` |
 | `GET /api/explorer/context?session=ID` | research selection with evidence resolved against Git |
 | `GET /api/explorer/research?session=ID` | restore selection coordinates and revision |
 | `POST /api/explorer/research?session=ID&revision=N` | validate and save an explicit update, with HTTP 409 on a stale edit |

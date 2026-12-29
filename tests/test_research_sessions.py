@@ -315,3 +315,45 @@ def test_cli_rejects_changed_alias_before_returning_evidence(repo, tmp_path, mon
                 assert not output.out and "no longer matches @lab" in output.err
             assert main(["--repos", str(custom), command]) == 0
             assert json.loads(capsys.readouterr().out)["id"] == key
+
+
+def test_session_management_scoping_and_stale_edits(repo, tmp_path):
+    other = init_repo(tmp_path / "other-lab")
+    sha = add_experiment(repo, "study")
+    pin = {"id": "study", "commit": sha, "path": "README.md", "start": 0, "end": 1}
+    research = {"experiments": [{"id": "study", "commit": sha}], "pinned_excerpts": [pin]}
+    mapping = {"lab": repo, "other": other}
+    with serve(mapping) as (client, _):
+        item = client.post(
+            CREATE + "?repo=lab", json={"name": "Before", "research": research}
+        ).json()
+        key = item["id"]
+        rename = CREATE + "/rename?session=" + key
+        close = CREATE + "/close?session=" + key
+        stamp = {"expected_update": item["updated_at"]}
+        change = {**stamp, "name": "  After  "}
+        assert client.post(rename + "&repo=other", json=change).is_client_error
+        for name in ("   ", "x" * 81, "bad\nname"):
+            assert client.post(rename, json={**stamp, "name": name}).is_client_error
+        assert (
+            client.post(
+                rename, json=change, headers={"Origin": "https://wrong.example"}
+            ).status_code
+            == 403
+        )
+        renamed = client.post(rename + "&repo=lab", json=change).json()
+        assert renamed["name"] == "After" and renamed["revision"] == item["revision"]
+        assert renamed["pin_count"] == renamed["experiment_count"] == 1
+        assert client.post(rename, json=change).status_code == 409
+        assert client.post(close, json=stamp).status_code == 409
+    with serve(mapping) as (client, _):
+        assert client.get(CREATE).json() == [renamed]
+        assert client.get(RESEARCH + key).json()["research"] == research
+        assert client.post(RESEARCH + key + "&revision=1", json={"experiments": []}).is_success
+        assert (
+            client.post(close, json={"expected_update": renamed["updated_at"]}).status_code == 409
+        )
+        current = client.get(CREATE).json()[0]
+        assert current["name"] == "After"
+        assert client.post(close, json={"expected_update": current["updated_at"]}).is_success
+        assert client.get(CREATE).json() == []

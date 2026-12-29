@@ -6,9 +6,20 @@ import WebKit
 final class ExplorerPage: NSObject, WKNavigationDelegate {
     static let origin = URL(string: "http://127.0.0.1:8000/")!
     let view = WKWebView()
+    var onAttach: ((String) -> Void)?
+
+    static func attachmentID(_ url: URL) -> String? {
+        guard isLocal(url), url.query == nil, url.fragment == nil,
+              let match = url.path(percentEncoded: true).wholeMatch(of: #/^\/attach-session\/([0-9a-f]{32})$/#)
+        else { return nil }
+        return String(match.1)
+    }
 
     override init() {
         super.init()
+        view.configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.explorerNativeAttach = true", injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
         view.navigationDelegate = self
         view.allowsBackForwardNavigationGestures = true
     }
@@ -21,6 +32,15 @@ final class ExplorerPage: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { return decisionHandler(.cancel) }
+        // Only a top-level local link can request a native confirmation sheet.
+        if let id = Self.attachmentID(url) {
+            decisionHandler(.cancel)
+            guard action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+                  action.targetFrame?.isMainFrame == true, let current = webView.url,
+                  Self.isLocal(current) else { return }
+            onAttach?(id)
+            return
+        }
         if Self.isLocal(url), action.targetFrame?.isMainFrame == true {
             return decisionHandler(.allow)
         }
@@ -140,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func installContent() {
+        page.onAttach = { [weak self] id in self?.attachSession(id) }
         let view = ExplorerView(server: server, page: page) { [weak self] in self?.openPreferences() }
         let content = NSHostingView(rootView: view)
         content.sizingOptions = []

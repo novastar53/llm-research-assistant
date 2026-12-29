@@ -29,6 +29,17 @@ class CreateSession(BaseModel):
     commit: Commit | None = None
 
 
+class RenameSession(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: SessionName
+    expected_update: str
+
+
+class CloseSession(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_update: str | None = None
+
+
 class Sessions:
     """Bind persisted coordinates only to the server's allowlisted repositories."""
 
@@ -45,13 +56,17 @@ class Sessions:
             and item.directory == str(repo.path.resolve())
         )
 
+    def describe(self, item: Session):
+        return {
+            **item.info(),
+            "ownership": ownership(self.store, item),
+            "experiment_count": len(item.research.experiments),
+            "pin_count": len(item.research.pinned_excerpts),
+        }
+
     def index(self):
         with self.store.locked():
-            return [
-                {**item.info(), "ownership": ownership(self.store, item)}
-                for item in self.store.list()
-                if self.matches(item)
-            ]
+            return [self.describe(item) for item in self.store.list() if self.matches(item)]
 
     def get(self, request: Request) -> Session:
         key = request.query_params.get("session", "")
@@ -66,9 +81,28 @@ class Sessions:
         item = self.get(request)
         return item.context(self.repos[item.alias or "default"], selection_only)
 
-    def close(self, request: Request):
+    def checked(self, request: Request, expected: str | None) -> Session:
+        item = self.get(request)
+        if expected is not None and expected != item.updated:
+            raise SessionConflict("Session changed. Refresh the list and try again.")
+        return item
+
+    def rename(self, request: Request, body: RenameSession):
+        name = body.name.strip()
+        if not name:
+            raise InvalidArgumentError("Choose a non-empty session name.")
         with self.store.locked():
-            item = self.get(request)
+            item = self.checked(request, body.expected_update)
+            # Metadata edits must not invalidate another tab's research draft.
+            if name != item.name:
+                item.name = name
+                item.updated = datetime.now(UTC).isoformat()
+                self.store.save(item)
+            return self.describe(item)
+
+    def close(self, request: Request, expected: str | None):
+        with self.store.locked():
+            item = self.checked(request, expected)
             require_detached(self.store, item)
             self.store.remove(item.id)
 
@@ -138,9 +172,13 @@ def register_sessions(app: FastAPI, sessions: Sessions) -> None:
     async def create(request: Request, body: CreateSession) -> dict[str, Any]:
         return (await sessions.create(request, body)).info()
 
+    @app.post("/api/explorer/sessions/rename")
+    async def rename(request: Request, body: RenameSession) -> dict[str, Any]:
+        return await asyncio.to_thread(sessions.rename, request, body)
+
     @app.post("/api/explorer/sessions/close")
-    async def close(request: Request) -> dict[str, bool]:
-        await asyncio.to_thread(sessions.close, request)
+    async def close(request: Request, body: CloseSession) -> dict[str, bool]:
+        await asyncio.to_thread(sessions.close, request, body.expected_update)
         return {"closed": True}
 
     @app.get("/api/explorer/context")
