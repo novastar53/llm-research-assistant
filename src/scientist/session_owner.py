@@ -71,7 +71,14 @@ def require_detached(store: SessionStore, item: Session) -> None:
         raise SessionConflict("An agent is attached. Exit that agent first.")
 
 
-def launch(store: SessionStore, item: Session, agent: str, arguments: list[str]) -> NoReturn:
+def launch(
+    store: SessionStore,
+    item: Session,
+    agent: str,
+    arguments: list[str],
+    *,
+    config: Path | None = None,
+) -> NoReturn:
     """Become the foreground CLI with the session lock bound to this process."""
     if os.environ.get("SCIENTIST_OWNER_SESSION"):
         raise SessionConflict("Start another agent in a separate terminal.")
@@ -93,6 +100,9 @@ def launch(store: SessionStore, item: Session, agent: str, arguments: list[str])
             f"cannot find a trusted {name} executable outside the repository"
         )
     env = dict(os.environ, PATH=search, SCIENTIST_SESSION=item.id, SCIENTIST_OWNER_SESSION=item.id)
+    if config is not None:
+        # Keep symlink-relative TOML entries anchored at the same directory.
+        env["SCIENTIST_REPOS"] = str(config.expanduser().absolute())
     fd = None
     try:
         with store.locked():

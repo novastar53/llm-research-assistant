@@ -192,3 +192,74 @@ def test_unreadable_lock_blocks_takeover_without_hiding_other_sessions(repo, age
         assert client.post(CREATE + "/close?session=" + a, json={}).status_code == 409
         assert agents(a).wait(timeout=10) == 1
         assert client.get(CONTEXT + a).is_success
+
+
+def test_custom_config_follows_agent_across_directories(repo, tmp_path, agents, monkeypatch):
+    from conftest import init_repo
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    other = init_repo(tmp_path / "other")
+    pin = add_experiment(repo, "compression")
+    add_experiment(other, "interpretability")
+    default = tmp_path / ".config/scientist/repos.toml"
+    default.parent.mkdir(parents=True)
+    default.write_text(f'[repositories]\nlab = "{other}"\n')
+    custom = tmp_path / "lab config.toml"
+    custom.write_text(f'[repositories]\nlab = "{repo.name}"\n')
+    monkeypatch.setenv("SCIENTIST_REPOS", str(default))
+    with serve({"lab": repo}) as (client, _):
+        key = client.post(
+            CREATE + "?repo=lab", json={"name": "test", "experiment": "compression"}
+        ).json()["id"]
+
+    # The foreground stand-in calls the real CLI from outside the checkout.
+    agent = tmp_path / "Local tools/codex"
+    agent.write_text(
+        f"#!{sys.executable}\n"
+        + """
+import json, os, subprocess, sys
+from pathlib import Path
+os.chdir(Path.home())
+def run(*args):
+    return subprocess.run([sys.executable, "-m", "scientist.cli", *args],
+                          capture_output=True, text=True, timeout=15)
+def read(*args):
+    result = run(*args)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+config = Path(os.environ['SCIENTIST_REPOS'])
+assert config.is_absolute() and config.name == 'lab config.toml'
+print(json.dumps([read("repos")["lab"], read("context")["research"]["selected"][0]["commit"],
+                  read("selection")["experiments"][0]["commit"],
+                  read("--repo","@lab","graph")["nodes"][0]["commit"]]))
+for change in ("remap", "remove"):
+    if change == "remap":
+        config.write_bytes(Path(".config/scientist/repos.toml").read_bytes())
+    else:
+        config.unlink()
+    for args in (("context",), ("--repo","@lab","graph")):
+        failed = run(*args)
+        assert failed.returncode == 1 and not failed.stdout, failed
+"""
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "scientist.cli",
+            "--repos",
+            os.path.relpath(custom, repo),
+            "session",
+            "attach",
+            key,
+            "--agent",
+            "codex",
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [str(repo.resolve()), pin, pin, pin]
+    assert os.environ["SCIENTIST_REPOS"] == str(default)

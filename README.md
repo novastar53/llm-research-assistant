@@ -953,7 +953,14 @@ scientist session attach SESSION_ID --agent claude
 ```
 
 Scientist verifies the checkout, alias and saved evidence before launching the
-chosen CLI in the foreground. The terminal command uses the agent's normal
+chosen CLI in the foreground. For a custom repository list, launch with
+`scientist --repos lab.toml session attach SESSION_ID --agent codex`.
+The agent inherits the absolute file path in `SCIENTIST_REPOS`. Its Scientist
+commands use that file across directory changes. An explicit `--repos` takes
+precedence. If the file disappears or the session alias changes checkout,
+alias lookups fail so you can restore the original mapping.
+
+The terminal command uses the agent's normal
 settings. The macOS launcher also offers the bundled instructions.
 
 Open **Sessions** or run `scientist session list` to refresh the status.

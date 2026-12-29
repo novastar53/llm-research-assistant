@@ -93,19 +93,42 @@ def verify_alias(alias: str, directory: str, config: Path | None) -> None:
         )
 
 
+def _saved_binding(key: str) -> tuple[str | None, Path]:
+    # Keep live, port-based reads available to standard-library-only clients.
+    try:
+        saved = json.loads(read_record(session_root(), key))
+        alias = saved["alias"]
+        if saved["id"] != key or (alias is not None and not isinstance(alias, str)):
+            raise ValueError
+        return alias, Path(saved["directory"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise InvalidArgumentError("cannot verify saved research session") from exc
+
+
+def check_owner_mapping(paths: dict[str, Path]) -> None:
+    """Reject alias drift even when a managed agent calls graph without context."""
+    alias, directory = _saved_binding(os.environ["SCIENTIST_OWNER_SESSION"])
+    if alias is not None and paths.get(alias) != directory:
+        raise InvalidArgumentError(f"saved session no longer matches @{alias}")
+
+
 def server_context(args: argparse.Namespace, endpoint: str) -> dict:
     result = request(args.port, scoped(endpoint, args))
     alias = result.get("alias")
     # An explicit live server can supply its own mapping. If the CLI also
     # has one, the same alias must identify the same checkout in both.
-    if alias and (args.repos or (Path.home() / ".config/scientist/repos.toml").exists()):
-        try:
-            saved = json.loads(read_record(session_root(), result["id"]))
-            if saved["alias"] != alias or saved["id"] != result["id"]:
-                raise ValueError
-            verify_alias(alias, saved["directory"], args.repos)
-        except (ValueError, KeyError, TypeError) as exc:
-            raise InvalidArgumentError("cannot verify saved research session") from exc
+    if alias and (
+        args.repos
+        or "SCIENTIST_REPOS" in os.environ
+        or (Path.home() / ".config/scientist/repos.toml").exists()
+    ):
+        key = session_id(args)
+        if not key or result.get("id") != key:
+            raise InvalidArgumentError("cannot verify saved research session")
+        saved_alias, directory = _saved_binding(key)
+        if saved_alias != alias:
+            raise InvalidArgumentError("cannot verify saved research session")
+        verify_alias(alias, str(directory), args.repos)
     return result
 
 
@@ -200,7 +223,7 @@ def run(args: argparse.Namespace) -> None:
             from .repository import ResearchRepository
 
             item.research.resolve(ResearchRepository(item.directory))
-            launch(store, item, args.agent, args.agent_args)
+            launch(store, item, args.agent, args.agent_args, config=args.repos)
         if args.agent_args:
             raise InvalidArgumentError("--agent-args requires --agent")
         result = server_context(args, url + "context")

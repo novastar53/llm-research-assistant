@@ -73,6 +73,18 @@ def test_lightweight_client_with_real_alias_and_no_site_packages(repo, tmp_path,
         context = cli("context", "--session", json.loads(created.stdout)["id"])
         assert json.loads(context.stdout)["research"]["selected"][0]["commit"] == commit
 
+        config = tmp_path / "custom.toml"
+        config.write_text(f'[repositories]\nlab = "{repo}"\n')
+        key = json.loads(created.stdout)["id"]
+        monkeypatch.setenv("SCIENTIST_REPOS", str(config))
+        monkeypatch.setenv("SCIENTIST_SESSION", key)
+        monkeypatch.setenv("SCIENTIST_OWNER_SESSION", key)
+        assert cli("selection").returncode == 0
+        config.write_text(f'[repositories]\nlab = "{tmp_path}"\n')
+        refused = cli("context")
+        assert refused.returncode == 1 and not refused.stdout
+        assert "no longer matches @lab" in refused.stderr
+
 
 def test_package_exports_still_resolve():
     import scientist
