@@ -62,11 +62,11 @@ def test_open_agent(tmp_path, name, shell):
     (root / "alias").symlink_to(repo, target_is_directory=True)
     launch = root / "research-explorer-test"
 
-    def run(instructions=1, session="a" * 32):
+    def run(instructions=1, session="a" * 32, revision="1"):
         launch.mkdir(mode=0o700)
         command = launch / f"{name}.command"
         shutil.copyfile(Path(__file__).parents[1] / "macos/open-agent.sh", command)
-        (launch / "target").write_text(f"{repo}\n{tools}\n{session}\n{instructions}\n")
+        (launch / "target").write_text(f"{repo}\n{tools}\n{session}\n{instructions}\n{revision}\n")
         return subprocess.run(
             [shell, command],
             env={
@@ -95,14 +95,24 @@ def test_open_agent(tmp_path, name, shell):
     assert "scientist context" in prompt and str(repo) not in prompt
     assert run(instructions=0).stdout.splitlines()[2] == "0"
     assert run(session="bad id").returncode != 0
+    for invalid in ("", "0", "1 --bad"):
+        assert "Invalid Scientist session revision" in run(revision=invalid).stderr
+    # Another window saved a selection after confirmation but before Terminal started.
+    with store.locked():
+        item = store.read("a" * 32)
+        item.revision += 1
+        store.save(item)
+    stale = run()
+    assert stale.returncode != 0 and not stale.stdout and "Session changed" in stale.stderr
+    assert run(revision="2").returncode == 0
     assert not launch.exists()
     assert not (root / "unexpected").exists() and not (repo / "unexpected").exists()
 
     (repo / ".git").rename(root / "moved-git")
-    assert run().returncode != 0
+    assert run(revision="2").returncode != 0
     assert not launch.exists()
     repo.rename(root / "moved")
     (root / "moved" / ".git").mkdir()
     repo.symlink_to(root / "moved", target_is_directory=True)
-    assert run().returncode != 0
+    assert run(revision="2").returncode != 0
     assert not launch.exists()

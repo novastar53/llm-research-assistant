@@ -13,10 +13,12 @@ folder=${0%/*}
   IFS= read -r tools
   IFS= read -r session
   IFS= read -r instructions
+  IFS= read -r revision || revision=
 } < "$folder/target"
 /bin/rm -f "$folder/target" "$0"
 /bin/rmdir "$folder"
 
+case "$revision" in ''|0*|*[!0-9]*) fail "Invalid Scientist session revision." ;; esac
 unset CDPATH
 case "$repo" in /*) ;; *) fail "Invalid repository folder." ;; esac
 [ -e "$repo/.git" ] && [ -x "$tools/scientist" ] || fail "Check the repository and Research Explorer installation."
@@ -43,7 +45,7 @@ case "$session" in *[!0-9a-f]*|'') fail "Invalid Scientist session." ;; esac
 [ "${#session}" = 32 ] || fail "Invalid Scientist session."
 export SCIENTIST_SESSION="$session"
 export SCIENTIST_SKILL_DIR="$tools/research-explorer"
-set -- session attach "$session" --agent "$exe"
+set -- session attach "$session" --agent "$exe" --expect-revision "$revision"
 if [ "$instructions" = 1 ]; then
   # Only the trusted bundled skill is supplied as instructions. Evidence stays
   # in Explorer until explicitly read by the agent, never in the launch argv.

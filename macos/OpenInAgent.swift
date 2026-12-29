@@ -44,10 +44,10 @@ struct AgentRepository: Equatable {
 
     /// Terminal opens an unmodified script from the app. Paths travel separately as
     /// data, in a private directory for this single invocation.
-    func prepare(_ agent: LocalAgent, resources: URL, session: String, instructions: Bool) throws -> URL {
+    func prepare(_ agent: LocalAgent, resources: URL, session: String, revision: Int, instructions: Bool) throws -> URL {
         let files = FileManager.default
         let tools = resources.appendingPathComponent("Agent")
-        guard session.wholeMatch(of: #/[0-9a-f]{32}/#) != nil,
+        guard revision > 0, session.wholeMatch(of: #/[0-9a-f]{32}/#) != nil,
               available, !tools.path.contains(":"), tools.path.rangeOfCharacter(from: .controlCharacters) == nil,
               files.isExecutableFile(atPath: tools.appendingPathComponent("scientist").path)
         else { throw CocoaError(.fileReadNoPermission) }
@@ -55,7 +55,7 @@ struct AgentRepository: Equatable {
         try files.createDirectory(at: folder, withIntermediateDirectories: false,
                                   attributes: [.posixPermissions: 0o700])
         do {
-            try Data("\(path)\n\(tools.path)\n\(session)\n\(instructions ? 1 : 0)\n".utf8).write(to: folder.appendingPathComponent("target"))
+            try Data("\(path)\n\(tools.path)\n\(session)\n\(instructions ? 1 : 0)\n\(revision)\n".utf8).write(to: folder.appendingPathComponent("target"))
             let command = folder.appendingPathComponent(agent.rawValue + ".command")
             try files.copyItem(at: tools.appendingPathComponent("open-agent.sh"), to: command)
             return command
@@ -207,25 +207,25 @@ extension AppDelegate {
                     return agentMessage("Session changed or is already attached. Refresh Sessions and try again.")
                 }
                 // The Terminal launcher performs the final atomic claim.
-                openTerminal(agent, in: repo, session: saved.id, instructions: instructions)
+                openTerminal(agent, in: repo, session: saved.id, revision: saved.revision, instructions: instructions)
                 return
             }
             do {
                 let id = try await startResearchSession(agent, in: repo)
-                openTerminal(agent, in: repo, session: id, instructions: instructions)
+                openTerminal(agent, in: repo, session: id, revision: 1, instructions: instructions)
             } catch {
                 agentMessage("Couldn’t capture your research selection. Refresh the graph and check your selected commits.")
             }
         }
     }
 
-    private func openTerminal(_ agent: LocalAgent, in repo: AgentRepository, session: String, instructions: Bool) {
+    private func openTerminal(_ agent: LocalAgent, in repo: AgentRepository, session: String, revision: Int, instructions: Bool) {
         guard server.phase == .ready, server.repositories[repo.alias] == repo.path else {
             return agentMessage("The repository changed. Refresh Explorer and try again.")
         }
         do {
             let resources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")
-            let command = try repo.prepare(agent, resources: resources, session: session, instructions: instructions)
+            let command = try repo.prepare(agent, resources: resources, session: session, revision: revision, instructions: instructions)
             let terminal = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
             NSWorkspace.shared.open([command], withApplicationAt: terminal,
                                     configuration: NSWorkspace.OpenConfiguration()) { _, error in

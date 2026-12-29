@@ -391,11 +391,17 @@ it('only offers native attachment for a detached session and blocks unsafe actio
 })
 
 it('shows a terminal fallback in browsers and preserves a session when a close loses a race', async () => {
-  vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession])
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([{ ...detachedSession, alias: 'lab', revision: 7 }])
   vi.spyOn(sessionApi, 'close').mockRejectedValue(new Error('An agent is attached.'))
   const menu = await openMenu()
   await click('Attach agent…')
-  expect(menu.textContent).toContain('scientist session attach ' + session.id + ' --agent codex')
+  expect(menu.textContent).toContain('scientist session attach ' + session.id + ' --agent codex --expect-revision 7')
+  await act(async () => menu.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
+  expect(menu.textContent).toContain('absolute path')
+  for (const agent of ['codex', 'claude']) {
+    expect(menu.textContent).toContain('scientist --repos "/path/to/repos.toml" session attach ' +
+      session.id + ' --agent ' + agent + ' --expect-revision 7')
+  }
   await click('Done')
   await click('Close')
   await click('Confirm close')

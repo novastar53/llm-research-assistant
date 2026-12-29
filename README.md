@@ -962,7 +962,14 @@ evidence. Choose **Update session** first if you want to include unsaved edits.
 Use **Refresh status** after Terminal starts.
 
 In a web browser, **Attach agent…** shows the commands to run from the original
-research checkout root. These commands also work with Explorer closed.
+research checkout root. For a custom repository list, select **Use a custom
+--repos file** and replace the placeholder with the absolute path to the same
+TOML file used to start Explorer.
+
+Both the Mac launcher and browser commands include `--expect-revision N`.
+If the saved selection changes before launch, refresh Sessions and confirm
+the new revision. To attach to the latest saved selection from Terminal,
+omit the flag. These commands also work with Explorer closed.
 
 ```sh
 scientist session attach SESSION_ID --agent codex

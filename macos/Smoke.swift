@@ -74,7 +74,7 @@ struct Smoke {
                     precondition(ExplorerPage.attachmentID(link) == id)
                     precondition(ExplorerPage.attachmentID(URL(string: "https://example.org/attach-session/" + id)!) == nil)
                     precondition(ExplorerPage.attachmentID(link.appendingPathComponent("extra")) == nil)
-                    try! verifyAgentLaunch(delegate, session: id)
+                    try! verifyAgentLaunch(delegate, session: id, revision: saved.revision)
                     continueSmoke(delegate, activity, page, window)
                 }
             }
@@ -224,7 +224,7 @@ extension Smoke {
 }
 
 extension Smoke {
-    static func verifyAgentLaunch(_ delegate: AppDelegate, session: String) throws {
+    static func verifyAgentLaunch(_ delegate: AppDelegate, session: String, revision: Int) throws {
         let file = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "File" })?.submenu
         precondition(file?.item(withTitle: "Open in Agent…")?.action == #selector(AppDelegate.openInAgent))
         precondition(delegate.window.titlebarAccessoryViewControllers.contains {
@@ -262,7 +262,7 @@ extension Smoke {
             let script = "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$SCIENTIST_SESSION\" = \"$SESSION\" ] && [ \"$SCIENTIST_OWNER_SESSION\" = \"$SESSION\" ] && [ \"$PWD\" = \"$EXPECTED\" ] && [ \"$(command -v scientist)\" = \"$CLI\" ]\n"
             try Data(script.utf8).write(to: stub)
             try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
-            let command = try repo.prepare(agent, resources: resources, session: session, instructions: true)
+            let command = try repo.prepare(agent, resources: resources, session: session, revision: revision, instructions: true)
             let process = Process()
             process.executableURL = command
             process.environment = ["HOME": tools.path, "XDG_STATE_HOME": state, "SESSION": session, "PATH": tools.path, "EXPECTED": repo.path,

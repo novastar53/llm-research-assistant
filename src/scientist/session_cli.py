@@ -46,6 +46,9 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
         if action in ("attach", "close"):
             cmd.add_argument("session")
         if action == "attach":
+            cmd.add_argument(
+                "--expect-revision", type=int, help="launch only with this saved revision"
+            )
             cmd.add_argument("--agent", metavar="codex|claude", help="launch in this repository")
             cmd.add_argument(
                 "--agent-args", nargs=argparse.REMAINDER, default=[], help=argparse.SUPPRESS
@@ -209,14 +212,21 @@ def run(args: argparse.Namespace) -> None:
     elif args.action == "list":
         result = request(args.port, url + "sessions")
     elif args.action == "attach":
-        from .session_owner import launch, require_detached
+        from .session_owner import SessionConflict, launch, require_detached
         from .session_store import SessionStore
+
+        if args.expect_revision is not None and (not args.agent or args.expect_revision < 1):
+            raise InvalidArgumentError("--expect-revision requires --agent and a positive revision")
 
         session_id(args)
         store = SessionStore()
         with store.locked():
             item = store.read(args.session)
             require_detached(store, item)
+            if args.expect_revision is not None and item.revision != args.expect_revision:
+                raise SessionConflict(
+                    "Session changed. Refresh Sessions and confirm the current revision."
+                )
         if args.agent:
             if item.alias is not None:
                 verify_alias(item.alias, item.directory, args.repos)
