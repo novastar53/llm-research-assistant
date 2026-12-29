@@ -2,29 +2,11 @@ name: macOS Explorer
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
-  pull_request:
-    paths:
-      - 'macos/**'
-      - 'src/scientist/desktop_agents.py'
-      - 'src/scientist/desktop_cli.py'
-      - 'tests/test_desktop_agents.py'
-      - 'tests/test_open_agent.py'
-      - 'AGENTS.md'
-      - 'tests/test_macos_package.py'
-      - 'tests/test_macos_release.py'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - 'frontend/package-lock.json'
-      - 'src/scientist/desktop.py'
-      - 'src/scientist/desktop_watch.py'
-      - 'src/scientist/monitor.py'
-      - 'tests/test_desktop_watch.py'
-      - 'src/scientist/desktop_preferences.py'
-      - 'tests/test_desktop_preferences.py'
-      - 'tests/test_desktop.py'
-      - '.github/workflows/macos.yml'
-  workflow_dispatch:
+    branches: ['release/macos-v0.3.0']
+
+env:
+  RELEASE_SHA: '844f2687da1b4f8cec2cb4637dafaf14e5d8cc6a'
+  RELEASE_TAG: v0.3.0
 
 permissions:
   contents: read
@@ -40,6 +22,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: '844f2687da1b4f8cec2cb4637dafaf14e5d8cc6a'
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -98,6 +83,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: '844f2687da1b4f8cec2cb4637dafaf14e5d8cc6a'
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -132,6 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: '844f2687da1b4f8cec2cb4637dafaf14e5d8cc6a'
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
@@ -141,17 +128,15 @@ jobs:
           path: dist
       - name: Validate version, both disk images and their SHA-256 files
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-            python3 macos/verify_release.py "$GITHUB_REF_NAME"
-          else
-            python3 macos/verify_release.py
-          fi
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main
+          python3 macos/verify_release.py "$RELEASE_TAG"
+          cat dist/*.sha256
 
   publish:
     name: Publish macOS release
     needs: [desktop, verify-release]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'novastar53/llm-research-assistant'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/macos-v0.3.0' && github.repository == 'novastar53/llm-research-assistant'
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -162,11 +147,33 @@ jobs:
           pattern: Research-Explorer-*
           merge-multiple: true
           path: dist
-      - name: Publish the verified images and checksums for the existing tag
+      - name: Publish the verified images and checksums at the verified main commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes --title "Research Explorer $GITHUB_REF_NAME" \
+          (cd dist && sha256sum -c Research-Explorer-{arm64,x86_64}.dmg.sha256)
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$RELEASE_TAG" -f sha="$RELEASE_SHA" --silent
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_SHA"
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "Research Explorer $RELEASE_TAG" \
+            --notes "Open in Agent now gives each Codex or Claude Code session its own snapshot of the selected repository, experiments, commits and evidence. Browse elsewhere or launch another agent without changing the first session.
+
+          **Share a change** — Open Sessions, choose the agent, then choose Update session in the dashboard or fullscreen reader. The agent sees the update the next time it reads its context.
+
+          **Start independently** — Run scientist context in a research checkout, or use scientist session create to start a named session. For simultaneous edits, give each writer a separate Git worktree.
+
+          **Removed** — Follow Agent and the scientist explorer navigation commands. You control the dashboard. Agents can share pinned links with scientist link.
+
+          Download Research-Explorer-arm64.dmg for Apple Silicon or Research-Explorer-x86_64.dmg for Intel. Quit Research Explorer and replace it in the same location to keep your agent links working. Requires macOS 13 or later. The app is ad-hoc signed and has no Apple notarization. macOS may block first launch." \
             dist/Research-Explorer-{arm64,x86_64}.dmg{,.sha256}
+      - name: Check the published downloads
+        run: |
+          mkdir published
+          cd published
+          for name in Research-Explorer-{arm64,x86_64}.dmg{,.sha256}; do
+            curl -fsSL --retry 5 --retry-all-errors --proto '=https' \
+              -o "$name" "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$name"
+            cmp "$name" "../dist/$name"
+          done
+          sha256sum -c Research-Explorer-{arm64,x86_64}.dmg.sha256
