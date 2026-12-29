@@ -9,6 +9,7 @@ on:
       - 'src/scientist/desktop_agents.py'
       - 'src/scientist/desktop_cli.py'
       - 'tests/test_desktop_agents.py'
+      - 'tests/test_open_agent.py'
       - 'AGENTS.md'
       - 'tests/test_macos_package.py'
       - 'tests/test_macos_release.py'
@@ -50,13 +51,13 @@ jobs:
       - name: Prepare the local Scientist installation
         run: |
           uv sync --dev --locked
-          uv run --no-sync pytest -q tests/test_desktop.py tests/test_desktop_watch.py tests/test_desktop_preferences.py tests/test_macos_release.py
+          uv run --no-sync pytest -q tests/test_desktop.py tests/test_desktop_watch.py tests/test_desktop_preferences.py tests/test_macos_release.py tests/test_open_agent.py
           npm ci --prefix frontend
           npm run build --prefix frontend
       - name: Compile the Apple Silicon app as well as the native Intel build
         run: |
           xcrun swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx13.0 \
-            macos/main.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift macos/Updates.swift -o "$RUNNER_TEMP/explorer-arm64"
+            macos/main.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift macos/Updates.swift macos/OpenInAgent.swift -o "$RUNNER_TEMP/explorer-arm64"
           lipo "$RUNNER_TEMP/explorer-arm64" -verify_arch arm64
       - name: Build the native window and verify the installed bundle
         run: |
@@ -75,7 +76,7 @@ jobs:
           git clone -q "$fixture" "$RUNNER_TEMP/second project"
           # Swap only the entry point for the smoke harness, never ship test hooks.
           xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
-            macos/Smoke.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift macos/Updates.swift \
+            macos/Smoke.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift macos/Updates.swift macos/OpenInAgent.swift \
             -o "$app/Contents/MacOS/ResearchExplorer"
           codesign --force --sign - "$app"
           SCIENTIST_REX="$RUNNER_TEMP/no-rex" "$app/Contents/MacOS/ResearchExplorer" "$RUNNER_TEMP/repos.toml" "$RUNNER_TEMP/second project"

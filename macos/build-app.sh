@@ -11,6 +11,7 @@ mkdir -p "$contents/MacOS" "$contents/Resources" "$stage/AppIcon.iconset"
 agent="$contents/Resources/Agent"
 workflow="$agent/research-explorer"
 mkdir -p "$workflow/references/docs"
+install -m 755 macos/open-agent.sh "$agent/open-agent.sh"
 install -m 755 macos/agent-cli.sh "$agent/scientist"
 cp macos/agent-instructions.md "$workflow/SKILL.md"
 cp AGENTS.md README.md "$workflow/references/"
@@ -24,7 +25,7 @@ elif [[ "$mode" != standalone || ! -x "$contents/Resources/Runtime/bin/python3.1
 fi
 plutil -insert ScientistMonitorRuns -bool "$monitor" "$contents/Info.plist"
 xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx13.0" -O \
-    macos/main.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift macos/Updates.swift -o "$contents/MacOS/ResearchExplorer"
+    macos/main.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift macos/Updates.swift macos/OpenInAgent.swift -o "$contents/MacOS/ResearchExplorer"
 xcrun swift macos/Icon.swift docs/images/robot-scientist-banner.png "$stage/AppIcon.iconset"
 iconutil -c icns "$stage/AppIcon.iconset" -o "$contents/Resources/AppIcon.icns"
 codesign --force --sign - "$bundle"

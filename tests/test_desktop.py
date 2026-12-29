@@ -116,3 +116,17 @@ def test_watch_requires_opt_in_and_uses_private_pipe(frontend, repo, tmp_path, m
         assert packet["unavailable"] and not packet["finished"]
         assert str(tmp_path) not in json.dumps(packet)
     assert process.returncode == 0
+
+
+def test_private_repository_map_is_pinned_to_server(frontend, repo, tmp_path):
+    config = tmp_path / "repos.toml"
+    config.write_text(f"[repositories]\nlab = {json.dumps(os.path.relpath(repo, tmp_path))}\n")
+    with child(frontend, 0, "--repos", config, "--send-repositories") as (process, signal):
+        assert signal == b"R"
+        config.write_text('[repositories]\nlab = "/changed"\n')
+        assert select.select([process.stdout], [], [], 5)[0]
+        assert json.loads(process.stdout.readline()) == {"lab": str(repo.resolve())}
+    with child(frontend, 0, "--repo", repo, "--send-repositories") as (process, signal):
+        assert signal == b"R"
+        assert select.select([process.stdout], [], [], 5)[0]
+        assert json.loads(process.stdout.readline()) == {"": str(repo.resolve())}

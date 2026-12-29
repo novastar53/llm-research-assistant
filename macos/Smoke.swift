@@ -64,6 +64,7 @@ struct Smoke {
                 guard value as? Bool == true else { return check(delegate) }
                 let window = delegate.window!
                 precondition(window.isVisible && page.window === window)
+                try! verifyAgentLaunch(delegate)
                 window.performClose(nil)
                 precondition(!window.isVisible)
                 verifyActivity(activity, delegate)
@@ -149,6 +150,8 @@ struct Smoke {
             delegate.page.view.evaluateJavaScript(script) { value, _ in
                 guard value as? Bool == true else { return verifyRestart(delegate) }
                 precondition(!delegate.server.settings.monitor && delegate.activity == nil)
+                precondition(delegate.activeRepository?.alias == "second")
+                precondition(delegate.activeRepository?.path == delegate.server.repositories["second"])
                 print("Preferences saved, second repository active, run monitoring disabled")
                 NSApp.terminate(nil)
             }
@@ -202,5 +205,51 @@ extension Smoke {
         updates.toggle(item)
         precondition(!updates.scheduleLaunchCheck(now: now.addingTimeInterval(172800)))
         print("Verified stable release selection, architecture, download links and update preferences")
+    }
+}
+
+extension Smoke {
+    static func verifyAgentLaunch(_ delegate: AppDelegate) throws {
+        let file = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "File" })?.submenu
+        precondition(file?.item(withTitle: "Open in Agent…")?.action == #selector(AppDelegate.openInAgent))
+        precondition(delegate.window.titlebarAccessoryViewControllers.contains {
+            ($0.view as? NSButton)?.action == #selector(AppDelegate.openInAgent)
+        })
+        let repo = delegate.activeRepository!
+        precondition(repo.alias == "lab" && repo.available)
+        let configured = ["lab": repo.path]
+        func resolve(_ route: String, _ map: [String: String]) -> AgentRepository? {
+            AgentRepository(url: URL(string: route, relativeTo: ExplorerPage.origin)?.absoluteURL, repositories: map)
+        }
+        precondition(resolve("/repos/lab/experiments/test?file=foo", configured) == repo)
+        precondition(resolve("/experiments/test", ["": repo.path])?.path == repo.path)
+        precondition(resolve("/", ["": repo.path])?.path == repo.path)
+        for invalid in ["/", "/repos/other", "/repos/lab/api", "/repos/lab%2Fother",
+                        "https://example.org/repos/lab", "http://127.0.0.1:8001/repos/lab"] {
+            precondition(resolve(invalid, configured) == nil)
+        }
+        precondition(resolve("/repos/lab", ["lab": "relative"]) == nil)
+        precondition(resolve("/repos/lab", ["lab": "/invalid\npath"]) == nil)
+
+        let files = FileManager.default
+        let tools = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: tools, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: tools) }
+        let resources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")
+        for agent in LocalAgent.allCases {
+            let stub = tools.appendingPathComponent(agent.rawValue)
+            let script = "#!/bin/sh\n[ \"$#\" = 0 ] && [ \"$PWD\" = \"$EXPECTED\" ] && [ \"$(command -v scientist)\" = \"$CLI\" ]\n"
+            try Data(script.utf8).write(to: stub)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
+            let command = try repo.prepare(agent, resources: resources)
+            let process = Process()
+            process.executableURL = command
+            process.environment = ["HOME": tools.path, "PATH": tools.path, "EXPECTED": repo.path,
+                                   "CLI": resources.appendingPathComponent("Agent/scientist").path]
+            try process.run()
+            process.waitUntilExit()
+            precondition(process.terminationStatus == 0 && !files.fileExists(atPath: command.path))
+        }
+        print("Verified Open in Agent controls, routing and both packaged launchers with stand-in CLIs")
     }
 }

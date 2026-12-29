@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import os
 import socket
 import threading
@@ -17,7 +18,10 @@ from .monitor import RunCaches
 
 
 async def _serve(
-    server: uvicorn.Server, listener: socket.socket, watch: RunWatch | None = None
+    server: uvicorn.Server,
+    listener: socket.socket,
+    watch: RunWatch | None = None,
+    repositories: dict[str, Path] | None = None,
 ) -> None:
     stop = threading.Event()
     loop = asyncio.get_running_loop()
@@ -36,6 +40,11 @@ async def _serve(
         if server.started and not server.should_exit:
             # A private readiness signal. Never infer ownership by probing port 8000.
             os.write(1, b"R")
+            if repositories is not None:
+                # Pass the actual startup mapping to the owning window only, before activity.
+                print(
+                    json.dumps({key: str(path) for key, path in repositories.items()}), flush=True
+                )
             if watch:
                 threading.Thread(target=watch.run, args=(stop,), daemon=True).start()
         await task
@@ -50,6 +59,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--monitor-runs", action="store_true")
     parser.add_argument("--watch-runs", action="store_true")
+    parser.add_argument("--send-repositories", action="store_true")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--repo", type=Path)
     source.add_argument("--repos", type=Path)
@@ -60,7 +70,7 @@ def main() -> int:
     if not (args.frontend / "index.html").is_file():
         return 20
     try:
-        repos = args.repo if args.repo else _configured_paths(args.repos)
+        repos = args.repo.resolve() if args.repo else _configured_paths(args.repos)
         paths = repos if isinstance(repos, dict) else {"": repos}
         caches = RunCaches(limit=max(4, len(paths)) if args.watch_runs else 4)
         watch = RunWatch(paths, caches) if args.watch_runs else None
@@ -79,7 +89,11 @@ def main() -> int:
         config = uvicorn.Config(
             app, access_log=False, log_level="warning", timeout_graceful_shutdown=3
         )
-        asyncio.run(_serve(uvicorn.Server(config), listener, watch))
+        asyncio.run(
+            _serve(
+                uvicorn.Server(config), listener, watch, paths if args.send_repositories else None
+            )
+        )
     return 0
 
 

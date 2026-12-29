@@ -115,6 +115,7 @@ final class Preferences: ObservableObject {
                 self.append(URL(fileURLWithPath: folder))
             }
             self.original = self.rows
+            if self.showingAgents { self.agentAction("status") }
             if add { self.chooseFolders() }
         }
     }

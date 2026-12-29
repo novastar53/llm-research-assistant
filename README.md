@@ -101,6 +101,30 @@ tests, verifies both DMGs and checksums, then creates a GitHub Release
 with generated notes and four downloadable assets. PRs and manual runs
 only build and verify. They cannot publish a release.
 
+### Open in Agent
+
+1. Install and sign in to the Codex CLI or Claude Code on your Mac. Check that
+   `codex` or `claude` works in Terminal. For Scientist’s research instructions,
+   enable the matching skill under **Preferences → Agent Integration**.
+2. Click the repository box on the canvas to make it active. Choose **Open in
+   Agent…** in the window title bar or **File → Open in Agent…** (⇧⌘A).
+3. Confirm the folder shown and choose **Codex** or **Claude Code**. Explorer
+   starts an interactive session in Terminal with the bundled `scientist`
+   first on PATH. This also works for a standalone repository. No global CLI
+   link is needed for sessions started here.
+
+Try asking “Use research-explorer to inspect my selection.” Keep Explorer
+open for live selection and navigation. The agent starts in the working
+folder on its current branch. Viewing an older commit does not check it out.
+Explorer sends no prompt, grants no permissions and starts no experiments.
+Changing the active repository later leaves the session in its original folder.
+
+The launcher uses absolute directories on your Terminal PATH and common
+local install locations. If the CLI is missing, check its installation and
+Terminal PATH. Use a local checkout or linked worktree with a readable
+`.git` entry. Bare repositories can still be browsed. Open in Agent is
+available in the native macOS window only.
+
 ### Connect a local coding agent
 
 1. Open the installed app in **Applications**, press **⌘,** and select
