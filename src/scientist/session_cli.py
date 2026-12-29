@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import InvalidArgumentError
+from .session_files import read_record, session_root
 
 
 def session_id(args: argparse.Namespace) -> str | None:
@@ -30,7 +31,7 @@ def scoped(url: str, args: argparse.Namespace) -> str:
 def add_commands(sub: argparse._SubParsersAction) -> None:
     context = sub.add_parser("context", help="read session research or independent Git context")
     context.add_argument("--session")
-    context.add_argument("--port", type=int, default=8000)
+    context.add_argument("--port", type=int)
     session = sub.add_parser("session", help="manage local Explorer research sessions")
     session.add_argument("--port", type=int, default=8000)
     actions = session.add_subparsers(dest="action", required=True)
@@ -74,6 +75,58 @@ def request(port: int, url: str, payload: dict | None = None) -> Any:
         client.close()
 
 
+def verify_alias(alias: str, directory: str, config: Path | None) -> None:
+    from .cli import _configured_paths
+
+    if _configured_paths(config).get(alias) != Path(directory):
+        raise InvalidArgumentError(
+            f"saved session no longer matches @{alias}. Check scientist repos "
+            "or use --repos with the original configuration"
+        )
+
+
+def server_context(args: argparse.Namespace, endpoint: str) -> dict:
+    result = request(args.port, scoped(endpoint, args))
+    alias = result.get("alias")
+    # An explicit live server can supply its own mapping. If the CLI also
+    # has one, the same alias must identify the same checkout in both.
+    if alias and (args.repos or (Path.home() / ".config/scientist/repos.toml").exists()):
+        try:
+            saved = json.loads(read_record(session_root(), result["id"]))
+            if saved["alias"] != alias or saved["id"] != result["id"]:
+                raise ValueError
+            verify_alias(alias, saved["directory"], args.repos)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise InvalidArgumentError("cannot verify saved research session") from exc
+    return result
+
+
+def named_read(args: argparse.Namespace, *, selection_only=False) -> dict:
+    key = session_id(args)
+    if key is None:
+        raise InvalidArgumentError("a named research session is required")
+    if args.port is not None:
+        endpoint = "/api/selection" if selection_only else "/api/explorer/context"
+        try:
+            return server_context(args, endpoint)
+        except InvalidArgumentError as exc:
+            if not isinstance(exc.__cause__, ConnectionRefusedError):
+                raise
+    from .repository import ResearchRepository
+    from .session_store import SessionStore
+
+    item = SessionStore().read(key)
+    if item.alias is not None:
+        verify_alias(item.alias, item.directory, args.repos)
+    path = Path(item.directory)
+    if path.resolve() != path or not path.is_dir():
+        raise InvalidArgumentError("saved research repository is unavailable")
+    result = item.context(ResearchRepository(path), selection_only)
+    if len(json.dumps(result, ensure_ascii=False).encode()) > 4 * 1024 * 1024:
+        raise InvalidArgumentError("context exceeds 4 MiB; select fewer experiments")
+    return result
+
+
 def independent(args: argparse.Namespace) -> dict:
     from .cli import _target
     from .repository import ResearchRepository
@@ -114,18 +167,18 @@ def run(args: argparse.Namespace) -> None:
         else:
             payload["directory"] = str(Path(args.repo or ".").expanduser().resolve())
         result = request(args.port, url, payload)
-    elif args.repo or args.repos:
+    elif args.repo or (args.repos and args.command == "session" and args.action != "attach"):
         raise InvalidArgumentError("a session already identifies its repository")
     elif args.command == "context":
         if args.experiment or args.commit:
             raise InvalidArgumentError(
                 "use the session selection or resolve an independent context"
             )
-        result = request(args.port, scoped(url + "context", args))
+        result = named_read(args)
     elif args.action == "list":
         result = request(args.port, url + "sessions")
     elif args.action == "attach":
-        result = request(args.port, scoped(url + "context", args))
+        result = server_context(args, url + "context")
     else:
         result = request(args.port, scoped(url + "sessions/close", args), {})
     if args.command == "session" and args.action in ("create", "attach"):

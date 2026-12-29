@@ -1,11 +1,9 @@
-"""Process-local research sessions. Only the server's repository allowlist can be used."""
+"""Persistent research sessions. Only the server's repository allowlist can be used."""
 
 from __future__ import annotations
 
 import asyncio
 import secrets
-import time
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -13,15 +11,11 @@ from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .errors import InvalidArgumentError, ScientistError
-from .evidence import Selection
-from .models import HEX_PATTERN, ID_PATTERN
+from .models import HEX_PATTERN
 from .repository import ResearchRepository
+from .session_store import ExperimentId, Research, Session, SessionName, SessionStore
 
 MAX_SESSIONS = 64
-IDLE_SECONDS = 24 * 3600
-
-
-ExperimentId = Annotated[str, Field(pattern=ID_PATTERN.pattern)]
 Commit = Annotated[str, Field(pattern=HEX_PATTERN.pattern)]
 
 
@@ -29,102 +23,68 @@ class SessionConflict(ScientistError):
     code = "session_conflict"
 
 
-class Research(Selection):
-    focus: ExperimentId | None = None
-
-    def validate_targets(self) -> None:
-        super().validate_targets()
-        if self.focus is not None and not any(item.id == self.focus for item in self.experiments):
-            raise InvalidArgumentError("focus must be in the selection")
-
-
 class CreateSession(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")
+    name: SessionName
     directory: str | None = Field(default=None, max_length=4096)
     research: Research | None = None
     experiment: ExperimentId | None = None
     commit: Commit | None = None
 
 
-def now() -> str:
-    return datetime.now(UTC).isoformat()
-
-
-@dataclass
-class Session:
-    id: str
-    name: str
-    alias: str
-    repo: ResearchRepository
-    research: Research
-    configured: bool
-    revision: int = 1
-    updated: str = field(default_factory=now)
-    touched: float = field(default_factory=time.monotonic)
-
-    @property
-    def configured_alias(self) -> str | None:
-        return self.alias if self.configured else None
-
-    def info(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "name": self.name,
-            "alias": self.configured_alias,
-            "repository": self.configured_alias or self.repo.path.resolve().name,
-            "revision": self.revision,
-            "updated_at": self.updated,
-        }
-
-    async def context(self, selection_only: bool = False) -> dict[str, Any]:
-        # Snapshot before yielding. Never substitute branch tips for stale pins.
-        info, research = self.info(), self.research
-        verified = await asyncio.to_thread(research.resolve, self.repo)
-        if selection_only:
-            return {**info, **verified}
-        experiments = verified.pop("experiments")
-        for item in experiments:
-            item["branch"] = "experiments/" + item["id"]
-        return {
-            **info,
-            "research": {
-                "focus": research.focus,
-                "selected": experiments,
-                "mode": "multiple"
-                if len(experiments) > 1
-                else "single"
-                if experiments
-                else "repository",
-                **verified,
-            },
-        }
-
-
 class Sessions:
-    """All mutations happen on the ASGI loop. No shared fallback for unknown IDs."""
+    """Bind persisted coordinates only to the server's allowlisted repositories."""
 
     def __init__(self, repositories: dict[str, ResearchRepository], configured: bool):
         self.repos = repositories
         self.configured = configured
-        self.items: dict[str, Session] = {}
+        self.store = SessionStore()
 
-    def expire(self) -> None:
-        cutoff = time.monotonic() - IDLE_SECONDS
-        for key, item in list(self.items.items()):
-            if item.touched < cutoff:
-                del self.items[key]
+    def matches(self, item: Session) -> bool:
+        repo = self.repos.get(item.alias or "default")
+        return (
+            self.configured == (item.alias is not None)
+            and repo is not None
+            and item.directory == str(repo.path.resolve())
+        )
+
+    def index(self):
+        return [item.info() for item in self.store.list() if self.matches(item)]
 
     def get(self, request: Request) -> Session:
-        self.expire()
-        ids = request.query_params.getlist("session")
-        item = self.items.get(ids[0]) if len(ids) == 1 else None
-        if item is None:
-            raise InvalidArgumentError("unknown or expired research session")
-        if "repo" in request.query_params and request.state.alias != item.alias:
+        key = request.query_params.get("session", "")
+        item = self.store.read(key)
+        if not self.matches(item) or (
+            "repo" in request.query_params and request.state.alias != (item.alias or "default")
+        ):
             raise InvalidArgumentError("session belongs to a different repository")
-        item.touched = time.monotonic()
         return item
+
+    def context(self, request: Request, selection_only=False):
+        item = self.get(request)
+        return item.context(self.repos[item.alias or "default"], selection_only)
+
+    def close(self, request: Request):
+        with self.store.locked():
+            self.store.remove(self.get(request).id)
+
+    def insert(self, item: Session):
+        with self.store.locked():
+            if len(self.index()) >= MAX_SESSIONS:
+                raise InvalidArgumentError("close an unused research session first")
+            self.store.save(item, create=True)
+
+    def update(self, request: Request, body: Research, revision: int):
+        with self.store.locked():
+            item = self.get(request)
+            if body != item.research:
+                if revision != item.revision:
+                    raise SessionConflict("Selection changed in another tab. Reopen the session.")
+                item.research = body
+                item.revision += 1
+                item.updated = datetime.now(UTC).isoformat()
+                self.store.save(item)
+            return {"revision": item.revision}
 
     async def create(self, request: Request, body: CreateSession) -> Session:
         alias = request.state.alias
@@ -153,20 +113,22 @@ class Sessions:
             raise InvalidArgumentError("a revision requires an experiment")
         research.validate_targets()
         await asyncio.to_thread(research.resolve, repo)
-        self.expire()
-        if len(self.items) >= MAX_SESSIONS:
-            raise InvalidArgumentError("close an unused research session first")
-        key = secrets.token_hex(16)
-        item = Session(key, body.name, alias, repo, research, self.configured)
-        self.items[key] = item
+        item = Session(
+            version=1,
+            id=secrets.token_hex(16),
+            name=body.name,
+            alias=alias if self.configured else None,
+            directory=str(repo.path.resolve()),
+            research=research,
+        )
+        await asyncio.to_thread(self.insert, item)
         return item
 
 
 def register_sessions(app: FastAPI, sessions: Sessions) -> None:
     @app.get("/api/explorer/sessions")
     async def index() -> list[dict[str, Any]]:
-        sessions.expire()
-        return [s.info() for s in sessions.items.values()]
+        return await asyncio.to_thread(sessions.index)
 
     @app.post("/api/explorer/sessions")
     async def create(request: Request, body: CreateSession) -> dict[str, Any]:
@@ -174,20 +136,19 @@ def register_sessions(app: FastAPI, sessions: Sessions) -> None:
 
     @app.post("/api/explorer/sessions/close")
     async def close(request: Request) -> dict[str, bool]:
-        item = sessions.get(request)
-        del sessions.items[item.id]
+        await asyncio.to_thread(sessions.close, request)
         return {"closed": True}
 
     @app.get("/api/explorer/context")
     async def context(request: Request) -> dict[str, Any]:
-        return await sessions.get(request).context()
+        return await asyncio.to_thread(sessions.context, request)
 
     @app.get("/api/explorer/research")
     async def restore(request: Request) -> dict[str, Any]:
-        item = sessions.get(request)
+        item = await asyncio.to_thread(sessions.get, request)
         snapshot = item.research
-        await asyncio.to_thread(snapshot.resolve, item.repo)
-        if sessions.get(request) is not item or snapshot is not item.research:
+        await asyncio.to_thread(snapshot.resolve, sessions.repos[item.alias or "default"])
+        if await asyncio.to_thread(sessions.get, request) != item:
             raise InvalidArgumentError("research session changed, reconnect")
         return {
             **item.info(),
@@ -196,21 +157,11 @@ def register_sessions(app: FastAPI, sessions: Sessions) -> None:
 
     @app.post("/api/explorer/research")
     async def choose(request: Request, body: Research, revision: int) -> dict[str, int]:
-        item = sessions.get(request)
+        item = await asyncio.to_thread(sessions.get, request)
         body.validate_targets()
         # Resolve everything before replacing a known-good snapshot. Git reads
         # yield to other requests, including close and updates from another tab.
         if body != item.research and revision != item.revision:
             raise SessionConflict("Selection changed in another tab. Reopen the session.")
-        await asyncio.to_thread(body.resolve, item.repo)
-        if sessions.get(request) is not item:
-            raise SessionConflict("Research session changed, reconnect")
-        # Compare and swap without yielding. A retry after a lost response is
-        # safe even with an older revision if the desired state already matches.
-        if body != item.research:
-            if revision != item.revision:
-                raise SessionConflict("Selection changed in another tab. Reopen the session.")
-            item.research = body
-            item.revision += 1
-            item.updated = now()
-        return {"revision": item.revision}
+        await asyncio.to_thread(body.resolve, sessions.repos[item.alias or "default"])
+        return await asyncio.to_thread(sessions.update, request, body, revision)

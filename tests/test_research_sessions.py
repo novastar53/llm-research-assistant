@@ -1,6 +1,9 @@
 """Exercise independent CLI clients against the live loopback service and real Git."""
 
 import json
+import os
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -17,6 +20,7 @@ RESEARCH = API + "research?session="
 
 
 def test_independent_cli_and_wrong_worktree(repo, tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
     first = "01-neuron-ablation"
     old = add_experiment(repo, first)
     tip = advance_branch(repo, "experiments/" + first, "blog.md", "updated")
@@ -97,7 +101,7 @@ def test_concurrent_session_reads_and_stale_dashboard_edits(repo):
         assert client.get(CONTEXT + a).json()["research"]["mode"] == "repository"
 
 
-def test_boundaries_expiry_and_deleted_pin(repo, monkeypatch):
+def test_boundaries_close_and_deleted_pin(repo, monkeypatch):
     add_experiment(repo, "one")
     with serve(repo) as (c, _):
         assert (
@@ -117,7 +121,7 @@ def test_boundaries_expiry_and_deleted_pin(repo, monkeypatch):
         run_git(repo, "branch", "-D", "experiments/one")
         assert c.get(CONTEXT + key).is_error
         assert c.get(RESEARCH + key).is_error
-        monkeypatch.setattr(sessions, "IDLE_SECONDS", -1)
+        assert c.post(CREATE + "/close?session=" + key, json={}).is_success
         assert c.get(CONTEXT + key).is_error
         assert c.get(CREATE).json() == []
 
@@ -182,3 +186,132 @@ def test_recheck_revision_and_close_after_git_validation(repo, monkeypatch):
             else:
                 assert pending.result().status_code == 409
                 assert c.get(CONTEXT + key).json()["research"]["focus"] == "two"
+
+
+def test_restore_and_offline_cli(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = tmp_path / ".config/scientist/repos.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(f'[repositories]\nlab = "{repo}"\n')
+    old = add_experiment(repo, "one")
+    current = advance_branch(repo, "experiments/one", "README.md", "changed")
+    pin = {"id": "one", "commit": old, "path": "README.md", "start": 0, "end": 1}
+    research = {
+        "experiments": [{"id": "one", "commit": old}],
+        "focus": "one",
+        "excerpt": pin,
+        "pinned_excerpts": [pin, {**pin, "commit": current}],
+    }
+    with serve({"lab": repo}) as (client, port):
+        key = client.post(CREATE + "?repo=lab", json={"name": "Review"}).json()["id"]
+        assert client.post(RESEARCH + key + "&revision=1", json=research).json() == {"revision": 2}
+        context = client.get(CONTEXT + key).json()
+        selection = client.get("/api/selection?session=" + key).json()
+        assert context["research"]["excerpt"]["content"] == "#"
+        assert context["research"]["pinned_excerpts"][1]["content"] == "c"
+
+    path = sessions.SessionStore().root / key / "context.json"
+    assert path.stat().st_mode & 0o077 == 0
+    assert path.parent.stat().st_mode & 0o077 == 0
+    assert '"content"' not in path.read_text()
+    assert "directory" not in context
+
+    def offline(*args):
+        return subprocess.run(
+            [sys.executable, "-m", "scientist.cli", *args],
+            env={**os.environ, "SCIENTIST_SESSION": key, "PYTHONPATH": os.pathsep.join(sys.path)},
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    assert json.loads(offline("context").stdout) == context
+    assert json.loads(offline("selection", "--port", port, "--session", key).stdout) == selection
+    with serve({"lab": repo}) as (client, _):
+        assert client.get(CREATE).json()[0]["id"] == key
+        assert client.get(CONTEXT + key).json() == context
+        assert client.get(RESEARCH + key).json()["research"] == research
+    run_git(repo, "checkout", "main")
+    run_git(repo, "branch", "-D", "experiments/one")
+    assert offline("context").returncode == 1
+    with serve({"lab": repo}) as (client, _):
+        assert client.post(CREATE + "/close?session=" + key, json={}).is_success
+    assert not path.exists()
+    assert offline("selection").returncode == 1
+
+
+def test_repository_binding_and_corruption(repo, tmp_path):
+    other = init_repo(tmp_path / "other")
+    with serve({"lab": repo}) as (client, _):
+        key = client.post(CREATE + "?repo=lab", json={"name": "A"}).json()["id"]
+    for mapping in ({"lab": other}, {"new": repo}, repo):
+        with serve(mapping) as (client, _):
+            assert client.get(CREATE).json() == []
+            assert client.get(CONTEXT + key).is_client_error
+            assert client.post(CREATE + "/close?session=" + key, json={}).is_client_error
+    with serve({"lab": repo}) as (client, _):
+        assert client.get(CONTEXT + key).is_success
+        path = sessions.SessionStore().root / key / "context.json"
+        path.write_text("{")
+        assert client.get(CONTEXT + key).is_client_error
+        assert client.post(CREATE + "?repo=lab", json={"name": "B"}).is_success
+        assert [s["name"] for s in client.get(CREATE).json()] == ["B"]
+
+
+def test_two_servers_and_failed_replace(repo, monkeypatch):
+    a, b = [add_experiment(repo, name) for name in ("one", "two")]
+    with serve(repo) as (first, _), serve(repo) as (second, _), ThreadPoolExecutor(2) as pool:
+        key = first.post(CREATE, json={"name": "Shared"}).json()["id"]
+        url = RESEARCH + key + "&revision=1"
+        writes = [
+            pool.submit(client.post, url, json={"experiments": [{"id": name, "commit": sha}]})
+            for client, name, sha in ((first, "one", a), (second, "two", b))
+        ]
+        assert sorted(w.result().status_code for w in writes) == [200, 409]
+        original = second.get(CONTEXT + key).json()
+        assert original["revision"] == 2
+
+        def fail(*args):
+            raise OSError("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", fail)
+            assert first.post(
+                RESEARCH + key + "&revision=2", json={"experiments": []}
+            ).is_client_error
+        assert first.get(CONTEXT + key).json() == original
+        assert second.post(CREATE + "/close?session=" + key, json={}).is_success
+        assert first.get(CONTEXT + key).is_client_error
+
+
+def test_cli_rejects_changed_alias_before_returning_evidence(repo, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    other = init_repo(tmp_path / "other")
+    cfg = tmp_path / ".config/scientist/repos.toml"
+    cfg.parent.mkdir(parents=True)
+    custom = tmp_path / "original.toml"
+    custom.write_text(f'[repositories]\nlab = "{repo}"\n')
+    with serve({"lab": repo}) as (client, port):
+        key = client.post(CREATE + "?repo=lab", json={"name": "Review"}).json()["id"]
+        monkeypatch.setenv("SCIENTIST_SESSION", key)
+        cfg.write_text(f'[repositories]\nlab = "{other}"\n')
+        assert main(["session", "attach", key, "--port", port]) == 1
+        assert not capsys.readouterr().out
+        assert main(["--repos", str(custom), "session", "attach", key, "--port", port]) == 0
+        assert json.loads(capsys.readouterr().out)["id"] == key
+        for command in ("context", "selection"):
+            assert main([command, "--port", port]) == 1
+            assert not capsys.readouterr().out
+    for value in (f'lab = "{other}"', f'renamed = "{repo}"', None):
+        if value is None:
+            cfg.unlink()
+        else:
+            cfg.write_text("[repositories]\n" + value + "\n")
+        for command in ("context", "selection"):
+            for flags in ([], ["--session", key, "--port", port]):
+                assert main([command, *flags]) == 1
+                output = capsys.readouterr()
+                assert not output.out and "no longer matches @lab" in output.err
+            assert main(["--repos", str(custom), command]) == 0
+            assert json.loads(capsys.readouterr().out)["id"] == key

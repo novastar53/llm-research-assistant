@@ -48,8 +48,9 @@ def serve(repos):
             assert not thread.is_alive()
 
 
-def test_lightweight_client_with_real_alias_and_no_site_packages(repo):
+def test_lightweight_client_with_real_alias_and_no_site_packages(repo, tmp_path, monkeypatch):
     """Neither client command needs the server's Python dependencies at startup."""
+    monkeypatch.setenv("HOME", str(tmp_path))
     commit = add_experiment(repo, "base")
     with serve({"lab": repo, "other": repo}) as (client, port):
 

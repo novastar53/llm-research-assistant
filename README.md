@@ -148,7 +148,7 @@ setting. The session is available either way. The workflow asks the agent
 to run `scientist context` first. Agents can still choose their own tools.
 Evidence stays out of launch arguments. No task is submitted automatically.
 
-Keep Explorer running. The agent starts on the folder's existing branch.
+You can quit Explorer after launch. The agent starts on the folder's existing branch.
 Explorer never checks out a revision, changes repository instructions,
 grants permissions or starts a run. For simultaneous edits, use a separate
 Git worktree and branch for each writer. Each session has its own research
@@ -174,9 +174,9 @@ available in the native macOS window only.
    runner version. It never contacts workers or starts jobs. Agent discovery
    and the agent's shell PATH are separate from these local checks.
 3. Restart your local agent with access to the research folders. Ask it to
-   use `research-explorer` to inspect the selected evidence. The app needs
-   to be running for session and selection queries. Graph queries work with
-   the app closed. A cloud session needs its own tools and repository access.
+   use `research-explorer` to inspect the selected evidence. Named session reads and graph
+   queries work with the app closed. The shared selection requires Explorer.
+   A cloud session needs its own tools and repository access.
 
 | Component | Per-user link |
 |---|---|
@@ -248,7 +248,7 @@ make restart
 ```
 
 Restart quits only this checkout’s app and waits for its server to stop.
-It ends in-memory sessions. Running experiment jobs continue independently.
+Named sessions survive the restart. Running experiment jobs continue independently.
 For frontend-only changes, use `make frontend` and press **⌘R** in Explorer.
 
 | Command | Effect |
@@ -329,7 +329,7 @@ Open **Research Explorer → Preferences…** (**⌘,**).
   The Mac app remembers your choice across launches and upgrades. It
   overrides the installer default. Only the app uses this preference.
 - **Save & Restart** validates the edited list and restarts the local server
-  with a fresh window session. Selections and research sessions reset. Running
+  with a fresh window. Named sessions reappear for matching repositories. Running
   jobs continue. **Cancel** discards edits. **Reload from Disk** discards
   pending edits and picks up external configuration changes.
 
@@ -946,12 +946,31 @@ Both create and attach print an `environment` object. They cannot change the
 parent shell. In a dedicated terminal, `export SCIENTIST_SESSION=SESSION_ID`
 before launching an agent. An explicit `--session` overrides that variable.
 Use `unset SCIENTIST_SESSION` to detach and `scientist session close SESSION_ID`
-to remove the session for everyone. For a custom port pass `--port N` on
-each client command. Graph, run and editing commands still require the
-correct working directory or `--repo`.
+to remove the session for everyone. Keep Explorer running for session
+creation, listing, attachment and closure. Use `--port N` for a custom server.
+Graph, run and editing commands still require the correct working directory
+or `--repo`.
 
-Sessions stay in server memory (64 maximum) until closed, idle for 24 hours
-or the server restarts. Missing sessions and invalid
+**Named sessions survive quitting Explorer.** Run `scientist context` or
+`scientist selection` with the session ID or exported variable on the same
+machine, even with the app closed. These reads use local storage by default.
+An explicit `--port` queries Explorer first and falls back to disk only if the
+connection is refused. The shared selection still requires a running server.
+For offline reads the saved alias must resolve to its original checkout.
+If you started Explorer with a custom configuration, use that same file for
+named reads, for example `scientist --repos lab.toml context --session SESSION_ID`.
+A renamed, removed or reassigned alias requires restoring the original mapping
+or choosing a new session.
+
+Scientist saves one private `context.json` per session under
+`${XDG_STATE_HOME:-~/.local/state}/scientist/sessions/SESSION_ID/`.
+The file stores the repository path and alias, name, revision, focus, commit
+pins and evidence coordinates. Scientist reads the contents from Git on demand.
+Explorer lists sessions whose alias and resolved path still match its current
+configuration. Closing a terminal leaves the session saved until explicit
+closure. A saved session does not indicate that an agent is running. The limit
+is 64 sessions visible to the server. Sessions from older, memory-only versions
+cannot be recovered after shutdown. Missing sessions and invalid
 research pins fail explicitly. Session IDs route requests between local
 clients. Other local processes can list and access them. Keep the Explorer
 on loopback on a trusted single-user machine.
