@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 from conftest import add_experiment, advance_branch, init_repo, run_git
 from test_navigation import serve
@@ -119,3 +120,65 @@ def test_boundaries_expiry_and_deleted_pin(repo, monkeypatch):
         monkeypatch.setattr(sessions, "IDLE_SECONDS", -1)
         assert c.get(CONTEXT + key).is_error
         assert c.get(CREATE).json() == []
+
+
+def test_invalid_edits_leave_verified_snapshot_intact(repo):
+    first = add_experiment(repo, "one")
+    second = add_experiment(repo, "two")
+    first_pin = {"id": "one", "commit": first}
+    second_pin = {"id": "two", "commit": second}
+    with serve(repo) as (c, _):
+        key = c.post(CREATE, json={"name": "A", "experiment": "one"}).json()["id"]
+        original = c.get(RESEARCH + key).json()
+        url = RESEARCH + key + "&revision=1"
+        bad = {**first_pin, "path": "README.md", "start": 100000, "end": 100001}
+        run_git(repo, "checkout", "main")
+        run_git(repo, "branch", "-D", "experiments/two")
+        for edit in (
+            {"experiments": [first_pin, second_pin]},
+            {"experiments": [{"id": "one", "commit": second}]},
+            {"experiments": [first_pin], "excerpt": bad},
+            {"experiments": [first_pin], "pinned_excerpts": [bad]},
+        ):
+            assert 400 <= c.post(url, json=edit).status_code < 500
+            assert c.get(RESEARCH + key).json() == original
+        assert c.get(CONTEXT + key).json()["revision"] == 1
+        assert c.post(url, json={"experiments": []}).json() == {"revision": 2}
+
+
+def test_recheck_revision_and_close_after_git_validation(repo, monkeypatch):
+    one = add_experiment(repo, "one")
+    two = add_experiment(repo, "two")
+    slow = {"experiments": [{"id": "one", "commit": one}], "focus": "one"}
+    fast = {"experiments": [{"id": "two", "commit": two}], "focus": "two"}
+    started, resume = Event(), Event()
+    resolve = sessions.Research.resolve
+
+    def delayed(self, repo):
+        if self.focus == "one":
+            started.set()
+            assert resume.wait(10)
+        return resolve(self, repo)
+
+    monkeypatch.setattr(sessions.Research, "resolve", delayed)
+    with serve(repo) as (c, _), ThreadPoolExecutor(1) as pool:
+        for close in (False, True):
+            key = c.post(CREATE, json={"name": "A"}).json()["id"]
+            url = RESEARCH + key + "&revision=1"
+            started.clear()
+            resume.clear()
+            pending = pool.submit(c.post, url, json=slow)
+            try:
+                assert started.wait(5)
+                if close:
+                    assert c.post(CREATE + "/close?session=" + key, json={}).is_success
+                else:
+                    assert c.post(url, json=fast).json() == {"revision": 2}
+            finally:
+                resume.set()
+            if close:
+                assert pending.result().is_client_error
+                assert c.get(CONTEXT + key).is_client_error
+            else:
+                assert pending.result().status_code == 409
+                assert c.get(CONTEXT + key).json()["research"]["focus"] == "two"

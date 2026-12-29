@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { sessionApi, type SavedSession, type Research } from './sessions'
 import { api, ApiClientError } from './api'
 import type { Excerpt } from './evidence'
 import type { ExplorerState } from './state'
@@ -24,93 +23,66 @@ export function publishSelection(experiments: ReturnType<typeof snapshot>, excer
   return excerpt ? api.share(experiments, excerpt) : api.share(experiments)
 }
 
-// Each connection starts with a verified server snapshot. Serialize edits so
-// rapid clicks use the last acknowledged revision, even across effect cleanup.
-function sessionWriter(session: SavedSession) {
-  let revision = session.revision
-  const key = ({ experiments, focus, excerpt, pinned_excerpts }: Research) =>
-    JSON.stringify([experiments, focus ?? null, excerpt, pinned_excerpts ?? []])
-  let shared = key(session.research)
-  let pending = Promise.resolve()
-  return (research: Research, current: () => boolean) => {
-    const next = pending.then(async () => {
-      if (!current() || key(research) === shared) return
-      const response = await sessionApi.update(session.id, revision, research)
-      revision = response.revision
-      shared = key(research)
-    })
-    pending = next.catch(() => {})
-    return next
-  }
-}
-
 const delays = [5000, 10000, 30000, 60000]
 
 export function useLive(
   state: ExplorerState, refresh: () => void, busy: boolean, excerpt?: Excerpt,
-  pins?: Excerpt[], navigationRequest?: string, session?: SavedSession, suspended = false,
+  pins?: Excerpt[], navigationRequest?: string, suspendSharing = false,
 ) {
   const [live, setLive] = useState(true)
   const [offline, setOffline] = useState(false)
   const [syncError, setSyncError] = useState(false)
-  const writer = useMemo(() => session && sessionWriter(session), [session])
-  const [conflict, setConflict] = useState<SavedSession>()
-  const sessionConflict = !!session && session === conflict
   const [excerptError, setExcerptError] = useState('')
   const { graph, selection, stale } = state
   const [accepted, setAccepted] = useState<string | null>(null)
   const experiments = useMemo(() => snapshot({ graph, selection }), [graph, selection])
-  const focus = session ? state.selectedId : undefined
-  const payload = useMemo(() => graph && !suspended ? JSON.stringify({ experiments, excerpt, pins, focus }) : null,
-    [graph, experiments, excerpt, pins, focus, suspended])
+  // Named sessions change only on an explicit update. Keep their drafts
+  // out of the legacy focused-tab selection while still refreshing the graph.
+  const payload = useMemo(() => graph && !suspendSharing ? JSON.stringify({ experiments, excerpt, pins }) : null,
+    [graph, experiments, excerpt, pins, suspendSharing])
   useEffect(() => {
     setExcerptError('')
-    if (!payload || sessionConflict) return
+    if (!payload) {
+      setAccepted(null)
+      setSyncError(false)
+      return
+    }
     let active = true
     let sequence = 0
     let retry: number | undefined
     function send() {
-      if (!active || (!session && (document.hidden || !document.hasFocus()))) return
+      if (!active || document.hidden || !document.hasFocus()) return
       window.clearTimeout(retry)
       const current = ++sequence
       const { experiments, excerpt, pins } = JSON.parse(payload!)
-      const share = (value?: Excerpt) => writer
-        ? writer({ experiments, excerpt: value, pinned_excerpts: pins, focus: focus ?? null },
-            () => active && current === sequence)
-        : publishSelection(experiments, value, pins)
-      void share(excerpt).then(() => {
+      void publishSelection(experiments, excerpt, pins).then(() => {
         if (!active || sequence !== current) return
         setAccepted(payload)
         setExcerptError('')
       }).catch(error => {
         if (!active || sequence !== current) return
-        if (session || !excerpt || !(error instanceof ApiClientError) || error.status >= 500) throw error
+        if (!excerpt || !(error instanceof ApiClientError) || error.status >= 500) throw error
         // Replace an older quotation even when the new excerpt is refused.
         setExcerptError((excerpt.type ? 'Result' : 'Text') + ' not shared. ' + error.message)
-        if (!document.hidden && document.hasFocus()) return share()
+        if (!document.hidden && document.hasFocus()) return publishSelection(experiments, undefined, pins)
       }).then(() => {
         if (active && sequence === current) setSyncError(false)
-      }).catch(error => {
+      }).catch(() => {
         if (!active || sequence !== current) return
-        if (session && error instanceof ApiClientError && error.status < 500) {
-          setSyncError(false)
-          setConflict(session)
-          return
-        }
         setSyncError(true)
         retry = window.setTimeout(send, 5000)
       })
     }
     send()
-    if (!session) window.addEventListener('focus', send)
-    if (!session) document.addEventListener('visibilitychange', send)
+    window.addEventListener('focus', send)
+    document.addEventListener('visibilitychange', send)
     return () => {
       active = false
       window.clearTimeout(retry)
       window.removeEventListener('focus', send)
       document.removeEventListener('visibilitychange', send)
     }
-  }, [payload, session, focus, writer, sessionConflict])
+  }, [payload])
 
   // A full reload temporarily disables this effect. Preserve its retry
   // interval across failed reloads, but start fresh after a successful one.
@@ -200,6 +172,6 @@ export function useLive(
       document.removeEventListener('visibilitychange', visibility)
     }
   }, [graph, stale, live, busy, refresh, navigationRequest])
-  const canPin = !sessionConflict && !!excerpt && payload === accepted && !syncError && !excerptError
-  return { live, setLive, offline, syncError, sessionConflict, excerptError, canPin }
+  const canPin = !!excerpt && !!payload && payload === accepted && !syncError && !excerptError
+  return { live, setLive, offline, syncError, excerptError, canPin }
 }

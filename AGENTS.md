@@ -23,8 +23,9 @@ as an implicit target.
 
 Explicit user targets win. For “this experiment” use `research.focus` or
 the sole selected experiment. Compare all relevant `research.selected` pins.
-No selection means repository scope. Ask when ambiguous. Recheck the
-research context when the user changes the selection. Stop on
+No selection means repository scope. Ask when ambiguous. Open in Agent
+captures a snapshot. Browsing leaves it unchanged. Recheck context after
+the researcher chooses **Update session** or gives a new target. Stop on
 a stale session or pin. For status check the manifest, journal, saved results
 and Scientist run records separately. Use Git directly at the resolved SHA.
 Isolate concurrent edits in separate worktrees and branches.

@@ -113,6 +113,9 @@ only build and verify. They cannot publish a release.
    creates a separate [research session](#research-sessions) and starts
    Terminal in that folder with the bundled `scientist` first on PATH and
    `SCIENTIST_SESSION` set. No global installation is required.
+   Each launch captures the selection once. You can immediately browse to
+   another experiment and launch a second agent without changing the first
+   agent’s context.
 
 Try asking “What’s the status of this experiment?” With **Load the bundled
 research skill** checked (the default), the launcher supplies the workflow
@@ -819,9 +822,16 @@ branches of the same repository. Give each writer its own Git worktree.
 A session holds research context and does not switch branches or create a
 worktree.
 
-- Choose a session in **Sessions** to restore its experiments, pinned commits
-  and evidence. Manual selection changes update only that session. To browse
-  without changing any named session, choose **Independent exploration**.
+- Choose a session in **Sessions** to inspect its saved experiments, commits
+  and evidence. Changes you make while browsing stay local to the tab.
+- To change that agent’s context, choose **Update session**. This saves the
+  selection at the time of the click. The button is also available in the
+  fullscreen reader. The agent sees it on its next context read. If a commit
+  or excerpt fails validation, the previous snapshot remains.
+- **Independent exploration** returns to the previous selection in this
+  repository. Experiments at HEAD follow the latest tip. Historical pins stay
+  fixed. Leaving a session discards any unsent edits. **Open in Agent** from
+  a session gives the current selection to a new agent in a separate session.
 - `scientist context` returns the repository, selection revision and
   `research`. Each `research.selected` entry includes its ID, branch and full
   commit. Use `research.focus` for “this experiment” and the whole selection
@@ -991,7 +1001,7 @@ the starting source line. Use **×** on a pin to remove it or **Clear pins**
 to remove the set. Clearing the active excerpt or graph selection keeps
 the comparison pins.
 
-Named sessions retain pins until you remove them or the session ends.
+To add or remove pins in a named session, choose **Update session** after editing.
 In independent exploration, pins live in this tab until reload or a
 repository switch. Clear both
 the pins and the active selection before closing the tab if you want to
@@ -1332,7 +1342,7 @@ Unknown or repeated aliases return 404.
 | `POST /api/explorer/sessions/close?session=ID` | close a session |
 | `GET /api/explorer/context?session=ID` | research selection with evidence resolved against Git |
 | `GET /api/explorer/research?session=ID` | restore selection coordinates and revision |
-| `POST /api/explorer/research?session=ID&revision=N` | share manual selection changes, with HTTP 409 on a stale edit |
+| `POST /api/explorer/research?session=ID&revision=N` | validate and save an explicit update, with HTTP 409 on a stale edit |
 | `GET /api/experiments/{id}/runs` | opt-in verified history, requires `X-Scientist-Monitor: 1` |
 | `GET /api/audit` | on-demand health findings, coverage and pinned revisions. Optional `inactive_days` (1–3650, default 30). `include_runs=true` requires enabled monitoring and `X-Scientist-Monitor: 1`. |
 | `POST /api/timeline` | read-only JSON query with optional `experiments`, `activity`, `start`, `end`, `limit` (1–50) and `cursor`. Use `next_cursor` to continue the same query. |

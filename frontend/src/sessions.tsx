@@ -82,7 +82,7 @@ export function SessionPicker({ active, change, busy }: {
     }).catch(() => setMessage('Sessions require a local Explorer.'))
   }} onKeyDown={e => { if (e.key === 'Escape') panel.current!.open = false }}>
     <summary title={active ? active.name + ' · ' + active.id : 'Choose a research session'}>
-      {busy ? 'Connecting…' : active ? active.name + ' · ' + active.id.slice(0, 6) : 'Sessions'}
+      {active ? active.name + ' · ' + active.id.slice(0, 6) : busy ? 'Please wait…' : 'Sessions'}
     </summary>
     <div className="session-menu">
       <button disabled={busy} onClick={() => choose()}>Independent exploration</button>

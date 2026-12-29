@@ -198,8 +198,15 @@ def register_sessions(app: FastAPI, sessions: Sessions) -> None:
     async def choose(request: Request, body: Research, revision: int) -> dict[str, int]:
         item = sessions.get(request)
         body.validate_targets()
-        # Only a dashboard that has seen this revision may change it. A retry
-        # after a lost response is safe if the desired selection already matches.
+        # Resolve everything before replacing a known-good snapshot. Git reads
+        # yield to other requests, including close and updates from another tab.
+        if body != item.research and revision != item.revision:
+            raise SessionConflict("Selection changed in another tab. Reopen the session.")
+        await asyncio.to_thread(body.resolve, item.repo)
+        if sessions.get(request) is not item:
+            raise SessionConflict("Research session changed, reconnect")
+        # Compare and swap without yielding. A retry after a lost response is
+        # safe even with an older revision if the desired state already matches.
         if body != item.research:
             if revision != item.revision:
                 raise SessionConflict("Selection changed in another tab. Reopen the session.")

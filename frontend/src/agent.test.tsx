@@ -14,12 +14,14 @@ vi.mock('@xyflow/react', async importOriginal => {
   const { useLayoutEffect } = await import('react')
   return {
     ...original,
-    ReactFlow: ({ nodes, onInit }: {
+    ReactFlow: ({ nodes, onInit, onNodeClick }: {
       nodes: { id: string; selected?: boolean }[]
       onInit: (value: object) => void
+      onNodeClick: (event: React.MouseEvent, node: { id: string }) => void
     }) => {
       useLayoutEffect(() => { onInit({ fitView }) }, [onInit])
-      return nodes.map(node => <span key={node.id} data-selected={node.selected}>{node.id}</span>)
+      return nodes.map(node => <span key={node.id} data-selected={node.selected}
+        data-id={node.id} onClick={event => onNodeClick(event, node)}>{node.id}</span>)
     },
   }
 })
@@ -68,6 +70,7 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  document.getSelection()?.removeAllRanges()
   host.remove()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -94,6 +97,27 @@ async function chooseSession() {
   await settleFeatures(host)
 }
 
+const select = (id: string) => act(async () => host.querySelector<HTMLElement>('[data-id="' + id + '"]')!.click())
+const button = (text: string) => [...host.querySelectorAll('button')].find(b => b.textContent === text)!
+const click = (text: string) => act(async () => button(text).click())
+
+it('captures two distinct launches without binding either one to later graph clicks', async () => {
+  const update = vi.spyOn(sessionApi, 'update').mockResolvedValue({ revision: 2 })
+  const create = vi.spyOn(sessionApi, 'create').mockResolvedValueOnce(session)
+    .mockResolvedValueOnce({ ...session, id: 'd'.repeat(32) })
+  await select('base')
+  await act(async () => { expect(await window.startResearchSession!('Codex', '')).toBe(session.id) })
+  await select('other')
+  await act(async () => { expect(await window.startResearchSession!('Claude Code', '')).toBe('d'.repeat(32)) })
+  await select('base')
+  expect(create.mock.calls).toEqual([
+    ['Codex', expect.objectContaining({ focus: 'base', experiments: [{ id: 'base', commit: current }] })],
+    ['Claude Code', expect.objectContaining({ focus: 'other', experiments: [{ id: 'other', commit: current }] })],
+  ])
+  expect(update).not.toHaveBeenCalled()
+  expect(host.querySelector('.agent-sessions summary')?.textContent).toBe('Sessions')
+})
+
 it('restores historical research only on manual choice and hands it to an independent agent', async () => {
   vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...session, research: target })
   const update = vi.spyOn(sessionApi, 'update').mockResolvedValue({revision: 2})
@@ -110,25 +134,33 @@ it('restores historical research only on manual choice and hands it to an indepe
   expect(create).toHaveBeenCalledWith('Claude Code', expect.objectContaining(target))
   expect(events).not.toHaveBeenCalled()
   expect(update).not.toHaveBeenCalled()
-  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove pin 1"]')!.click())
-  expect(update).toHaveBeenCalledWith(next.id, 1, expect.objectContaining({ pinned_excerpts: [] }))
-  await act(async () => host.querySelector<HTMLButtonElement>('.session-menu button')!.click())
+  expect(host.querySelector('.agent-sessions summary')?.textContent).toBe('Sessions')
   expect(selected()).toEqual([])
 })
 
-it('serializes rapid manual changes and accurately labels a pinned tip', async () => {
+it('saves only explicit drafts and keeps edits during a pending save local', async () => {
   vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...session, research: target })
   let finish!: (r: {revision: number}) => void
   const update = vi.spyOn(sessionApi, 'update').mockResolvedValue({revision: 3})
     .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   await chooseSession()
+  expect(button('Update session').disabled).toBe(true)
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove pin 1"]')!.click())
+  expect(update).not.toHaveBeenCalled()
+  await click('Update session')
   await act(async () => host.querySelector<HTMLButtonElement>('.pin-banner button')!.click())
   expect(host.querySelector('.app__side')?.textContent).toContain('experiments/base @ ' + current.slice(0, 12))
   expect(host.querySelector('.pin-banner')).toBeNull()
   expect(host.querySelector('.pin-open')).toBeNull()
   expect(update).toHaveBeenCalledTimes(1)
+  expect(update).toHaveBeenCalledWith(session.id, 1, { ...target, pinned_excerpts: [] })
+  expect(button('Independent exploration').disabled).toBe(true)
+  await expect(window.startResearchSession!('Codex', '')).rejects.toThrow()
   await act(async () => finish({revision: 2}))
+  expect(update).toHaveBeenCalledTimes(1)
+  expect(button('Independent exploration').disabled).toBe(false)
+  await click('Update session')
+  expect(button('Update session').disabled).toBe(true)
   expect(update).toHaveBeenLastCalledWith(session.id, 2, expect.objectContaining({
     experiments: [{id: 'base', commit: current}, {id: 'other', commit: current}], pinned_excerpts: [],
   }))
@@ -139,12 +171,16 @@ it('stops publishing after a stale revision until the user reconnects', async ()
   const update = vi.spyOn(sessionApi, 'update').mockRejectedValue(
     new ApiClientError(409, { code: 'session_conflict', message: 'stale' }))
   await chooseSession()
+  expect(button('Update session').disabled).toBe(true)
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove pin 1"]')!.click())
-  expect(host.textContent).toContain('Session changed or closed')
+  expect(update).not.toHaveBeenCalled()
+  await click('Update session')
+  expect(host.textContent).toContain('Session changed in another tab')
   await act(async () => host.querySelector<HTMLButtonElement>('.pin-banner button')!.click())
+  expect(button('Update session').disabled).toBe(true)
   expect(update).toHaveBeenCalledTimes(1)
   await chooseSession()
-  expect(host.textContent).not.toContain('Session changed or closed')
+  expect(host.textContent).not.toContain('Session changed in another tab')
   expect(update).toHaveBeenCalledTimes(1)
 })
 
@@ -165,4 +201,109 @@ it('does not republish a narrowed selection when a branch disappears on refresh'
   await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === 'Refresh')!.click())
   expect(host.textContent).toContain('A selected experiment is missing')
   expect(update).not.toHaveBeenCalled()
+})
+
+it('restores independent HEAD tracking after a branch advances during a pinned session', async () => {
+  vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...session, research: target })
+  const update = vi.spyOn(sessionApi, 'update').mockResolvedValue({ revision: 2 })
+  const tip = 'c'.repeat(40)
+  await select('other')
+  await chooseSession()
+  await select('other')
+  vi.mocked(api.graph).mockResolvedValue({
+    ...graph, nodes: graph.nodes.map(node => node.manifest.id === 'other' ? { ...node, commit: tip } : node),
+  })
+  await click('Refresh')
+  const side = () => host.querySelector('.app__side')?.textContent
+  expect(side()).toContain('experiments/other @ ' + current.slice(0, 12))
+  await click('Independent exploration')
+  expect(selected()).toEqual(['other'])
+  expect(side()).toContain('experiments/other @ ' + tip.slice(0, 12))
+  expect(host.querySelector('.pin-banner')).toBeNull()
+  expect(update).not.toHaveBeenCalled()
+})
+
+it('retains the draft if validation fails, and retries only on request', async () => {
+  vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...session, research: target })
+  const update = vi.spyOn(sessionApi, 'update').mockResolvedValue({ revision: 2 })
+    .mockRejectedValueOnce(new ApiClientError(400, { code: 'invalid', message: 'Missing revision' }))
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  await chooseSession()
+  vi.mocked(api.share).mockClear()
+  await select('other')
+  await click('Update session')
+  expect(host.textContent).toContain('Missing revision')
+  expect(button('Update session').disabled).toBe(false)
+  expect(update).toHaveBeenCalledTimes(1)
+  expect(api.share).not.toHaveBeenCalled()
+  await click('Update session')
+  expect(update.mock.calls[1]).toEqual(update.mock.calls[0])
+  expect(button('Update session').disabled).toBe(true)
+  expect(host.textContent).not.toContain('Missing revision')
+})
+
+it('keeps an independent historical pin through a session visit and a failed launch', async () => {
+  vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...session, research: target })
+  vi.spyOn(sessionApi, 'create').mockRejectedValue(new Error('unreachable pin'))
+  await select('other')
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Commit history'))!.click())
+  const commits = host.querySelector<HTMLSelectElement>('[aria-label="Commit"]')!
+  await act(async () => {
+    commits.value = old
+    commits.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await chooseSession()
+  await act(async () => { await expect(window.startResearchSession!('Codex', '')).rejects.toThrow('unreachable pin') })
+  expect(selected().sort()).toEqual(['base', 'other'])
+  expect(button('Update session').disabled).toBe(true)
+  await click('Independent exploration')
+  expect(selected()).toEqual(['other'])
+  expect(host.querySelector('.app__side')?.textContent).toContain('experiments/other @ ' + old.slice(0, 12))
+  expect(host.querySelector('.pin-banner')).not.toBeNull()
+})
+
+it('reconciles the previous selection with the latest graph after a slow launch', async () => {
+  vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...session, research: {
+    experiments: [{ id: 'base', commit: old }], focus: 'base',
+  } })
+  let finish!: (value: typeof session) => void
+  const create = vi.spyOn(sessionApi, 'create').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  await select('other')
+  await chooseSession()
+  let pending!: Promise<string>
+  await act(async () => { pending = window.startResearchSession!('Codex', '') })
+  vi.mocked(api.graph).mockResolvedValue({ ...graph, nodes: graph.nodes.slice(0, 2) })
+  await click('Refresh')
+  await act(async () => {
+    finish({ ...session, id: 'c'.repeat(32) })
+    expect(await pending).toBe('c'.repeat(32))
+  })
+  expect(create).toHaveBeenCalledWith('Codex', expect.objectContaining({ experiments: [{ id: 'base', commit: old }] }))
+  expect(selected()).toEqual([])
+  expect(host.querySelector('.agent-sessions summary')?.textContent).toBe('Sessions')
+})
+
+it('can explicitly submit a new excerpt inside the full-screen reader', async () => {
+  vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...session, research: { ...target, focus: 'other' } })
+  const update = vi.spyOn(sessionApi, 'update').mockResolvedValue({ revision: 2 })
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  await chooseSession()
+  expect(button('Update session').disabled).toBe(true)
+  await act(async () => host.querySelector<HTMLButtonElement>('.pin-open')!.click())
+  await settleFeatures(host)
+  await click('Fullscreen')
+  const text = host.querySelector('.reader-prose p')!.firstChild!
+  const range = document.createRange()
+  range.setStart(text, 0)
+  range.setEnd(text, 2)
+  await act(async () => {
+    document.getSelection()!.removeAllRanges()
+    document.getSelection()!.addRange(range)
+    document.dispatchEvent(new Event('pointerup'))
+  })
+  expect(update).not.toHaveBeenCalled()
+  expect(host.querySelector('dialog')?.textContent).toContain('Session draft')
+  expect(button('Update session').closest('dialog')).not.toBeNull()
+  await click('Update session')
+  expect(update).toHaveBeenCalledWith(session.id, 1, { ...target, excerpt: { ...excerpt, end: 2 } })
 })

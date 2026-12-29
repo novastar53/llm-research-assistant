@@ -26,6 +26,7 @@ export const initialState: ExplorerState = {
 
 export type Action =
   | { type: 'restore'; experiments: { id: string; commit: string }[]; focus: string | null }
+  | { type: 'resume'; selection: ReadonlyMap<string, Revision>; focus: string | null }
   | { type: 'graph_loaded'; graph: Graph }
   | { type: 'graph_failed'; error: ApiError }
   | { type: 'select'; id: string }
@@ -48,9 +49,16 @@ export type Action =
  *   is never shown as if it were fresh.
  */
 export function reducer(state: ExplorerState, action: Action): ExplorerState {
-  if (action.type === 'restore') {
+  if (action.type === 'restore' || action.type === 'resume') {
     const selection = new Map<string, Revision>()
-    for (const { id, commit } of action.experiments) selection.set(id, { kind: 'pinned', commit })
+    if (action.type === 'restore') {
+      for (const { id, commit } of action.experiments) selection.set(id, { kind: 'pinned', commit })
+    } else if (state.graph) {
+      // A live refresh can remove a branch while Open in Agent is pending.
+      // Reconcile the independent view against the graph at dispatch time.
+      const nodes = graphIndex(state.graph)
+      for (const [id, revision] of action.selection) if (nodes.has(id)) selection.set(id, revision)
+    }
     const selectedId = action.focus && selection.has(action.focus) ? action.focus : null
     return { ...state, selection, selectedId,
       revision: selectedId ? selection.get(selectedId)! : { kind: 'head' } }
@@ -89,7 +97,7 @@ export function reducer(state: ExplorerState, action: Action): ExplorerState {
   return { ...next, selection }
 }
 
-function inspect(state: ExplorerState, action: Exclude<Action, { type: 'toggle' | 'clear' | 'traverse' | 'restore' }>): ExplorerState {
+function inspect(state: ExplorerState, action: Exclude<Action, { type: 'toggle' | 'clear' | 'traverse' | 'restore' | 'resume' }>): ExplorerState {
   switch (action.type) {
     case 'select':
       return { ...state, selectedId: action.id, revision: state.selection.get(action.id) ?? { kind: 'head' } }
