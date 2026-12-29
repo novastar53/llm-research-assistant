@@ -264,6 +264,12 @@ def _load_specs(path: str) -> list[NewExperiment]:
 
 
 def _configured_paths(config: Path | None) -> dict[str, Path]:
+    # An inherited mapping is a default for alias lookups only. Keeping it
+    # separate from args.repos preserves checkout-relative and path commands.
+    if config is None and "SCIENTIST_REPOS" in os.environ:
+        config = Path(os.environ["SCIENTIST_REPOS"])
+        if not config.is_absolute():
+            raise InvalidArgumentError("SCIENTIST_REPOS must be an absolute path")
     if config is None:
         config = Path.home() / ".config" / "scientist" / "repos.toml"
         if not config.exists():
@@ -286,6 +292,8 @@ def _configured_paths(config: Path | None) -> dict[str, Path]:
             paths[alias] = (config.parent / Path(value).expanduser()).resolve()
         except (OSError, RuntimeError, ValueError) as exc:
             raise InvalidArgumentError(f"invalid path for repository {alias!r}") from exc
+    if os.environ.get("SCIENTIST_OWNER_SESSION"):
+        session_cli.check_owner_mapping(paths)
     return paths
 
 

@@ -129,6 +129,7 @@ class SessionStore:
 
     def remove(self, key: str):
         folder = self.root / key
+        (folder / "agent.lock").unlink(missing_ok=True)
         (folder / "context.json").unlink()
         with suppress(OSError):  # Leave unexpected files alone.
             folder.rmdir()

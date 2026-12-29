@@ -16,6 +16,7 @@ export interface Session {
   name: string
   repository: string
   revision: number
+  ownership?: { state: 'attached' | 'detached' | 'unknown'; agent?: 'codex' | 'claude' | null }
 }
 
 export interface SavedSession extends Session {
@@ -62,6 +63,7 @@ export function SessionPicker({ active, change, busy }: {
   const [items, setItems] = useState<Session[]>([])
   const [message, setMessage] = useState('')
   const panel = useRef<HTMLDetailsElement>(null)
+  const request = useRef(0)
   useEffect(() => {
     function close(e: Event) {
       if (panel.current && !panel.current.contains(e.target as Node)) panel.current.open = false
@@ -74,12 +76,16 @@ export function SessionPicker({ active, change, busy }: {
     change(item)
   }
   return <details className="agent-sessions" ref={panel} onToggle={e => {
+    const current = ++request.current
     if (!e.currentTarget.open) return
     setMessage('Loading sessions…')
     void sessionApi.list().then(rows => {
+      if (current !== request.current) return
       setItems(rows)
       setMessage(rows.length ? '' : 'Start a session from Open in Agent or scientist session create.')
-    }).catch(() => setMessage('Sessions require a local Explorer.'))
+    }).catch(() => {
+      if (current === request.current) setMessage('Sessions require a local Explorer.')
+    })
   }} onKeyDown={e => { if (e.key === 'Escape') panel.current!.open = false }}>
     <summary title={active ? active.name + ' · ' + active.id : 'Choose a research session'}>
       {active ? active.name + ' · ' + active.id.slice(0, 6) : busy ? 'Please wait…' : 'Sessions'}
@@ -89,6 +95,10 @@ export function SessionPicker({ active, change, busy }: {
       {message ? <small>{message}</small> : items.map(item => <button key={item.id}
         aria-pressed={active?.id === item.id} disabled={busy} onClick={() => choose(item)}>
         <strong>{item.name}</strong> · {item.repository} · {item.id.slice(0, 6)}
+        {item.ownership && <small>{item.ownership.state === 'attached'
+          ? (item.ownership.agent === 'codex' ? 'Codex attached'
+            : item.ownership.agent === 'claude' ? 'Claude attached' : 'Agent attached')
+          : item.ownership.state === 'detached' ? 'Detached' : 'Ownership unknown'}</small>}
       </button>)}
     </div>
   </details>

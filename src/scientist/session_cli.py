@@ -1,4 +1,4 @@
-"""Local session clients. No agent process, Git checkout or shell is controlled here."""
+"""Local session clients and explicit foreground agent launches."""
 
 from __future__ import annotations
 
@@ -20,6 +20,9 @@ def session_id(args: argparse.Namespace) -> str | None:
         value = os.environ.get("SCIENTIST_SESSION")
     if value is not None and not re.fullmatch("[a-f0-9]{32}", value):
         raise InvalidArgumentError("invalid research session ID")
+    owner = os.environ.get("SCIENTIST_OWNER_SESSION")
+    if owner and owner != value:
+        raise InvalidArgumentError("this agent is bound to a different research session")
     return value
 
 
@@ -42,6 +45,11 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
             cmd.add_argument("--name", default="Independent agent")
         if action in ("attach", "close"):
             cmd.add_argument("session")
+        if action == "attach":
+            cmd.add_argument("--agent", metavar="codex|claude", help="launch in this repository")
+            cmd.add_argument(
+                "--agent-args", nargs=argparse.REMAINDER, default=[], help=argparse.SUPPRESS
+            )
         if action == "create":
             cmd.add_argument("--experiment")
             cmd.add_argument("--revision", dest="commit")
@@ -85,19 +93,42 @@ def verify_alias(alias: str, directory: str, config: Path | None) -> None:
         )
 
 
+def _saved_binding(key: str) -> tuple[str | None, Path]:
+    # Keep live, port-based reads available to standard-library-only clients.
+    try:
+        saved = json.loads(read_record(session_root(), key))
+        alias = saved["alias"]
+        if saved["id"] != key or (alias is not None and not isinstance(alias, str)):
+            raise ValueError
+        return alias, Path(saved["directory"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise InvalidArgumentError("cannot verify saved research session") from exc
+
+
+def check_owner_mapping(paths: dict[str, Path]) -> None:
+    """Reject alias drift even when a managed agent calls graph without context."""
+    alias, directory = _saved_binding(os.environ["SCIENTIST_OWNER_SESSION"])
+    if alias is not None and paths.get(alias) != directory:
+        raise InvalidArgumentError(f"saved session no longer matches @{alias}")
+
+
 def server_context(args: argparse.Namespace, endpoint: str) -> dict:
     result = request(args.port, scoped(endpoint, args))
     alias = result.get("alias")
     # An explicit live server can supply its own mapping. If the CLI also
     # has one, the same alias must identify the same checkout in both.
-    if alias and (args.repos or (Path.home() / ".config/scientist/repos.toml").exists()):
-        try:
-            saved = json.loads(read_record(session_root(), result["id"]))
-            if saved["alias"] != alias or saved["id"] != result["id"]:
-                raise ValueError
-            verify_alias(alias, saved["directory"], args.repos)
-        except (ValueError, KeyError, TypeError) as exc:
-            raise InvalidArgumentError("cannot verify saved research session") from exc
+    if alias and (
+        args.repos
+        or "SCIENTIST_REPOS" in os.environ
+        or (Path.home() / ".config/scientist/repos.toml").exists()
+    ):
+        key = session_id(args)
+        if not key or result.get("id") != key:
+            raise InvalidArgumentError("cannot verify saved research session")
+        saved_alias, directory = _saved_binding(key)
+        if saved_alias != alias:
+            raise InvalidArgumentError("cannot verify saved research session")
+        verify_alias(alias, str(directory), args.repos)
     return result
 
 
@@ -178,6 +209,23 @@ def run(args: argparse.Namespace) -> None:
     elif args.action == "list":
         result = request(args.port, url + "sessions")
     elif args.action == "attach":
+        from .session_owner import launch, require_detached
+        from .session_store import SessionStore
+
+        session_id(args)
+        store = SessionStore()
+        with store.locked():
+            item = store.read(args.session)
+            require_detached(store, item)
+        if args.agent:
+            if item.alias is not None:
+                verify_alias(item.alias, item.directory, args.repos)
+            from .repository import ResearchRepository
+
+            item.research.resolve(ResearchRepository(item.directory))
+            launch(store, item, args.agent, args.agent_args, config=args.repos)
+        if args.agent_args:
+            raise InvalidArgumentError("--agent-args requires --agent")
         result = server_context(args, url + "context")
     else:
         result = request(args.port, scoped(url + "sessions/close", args), {})

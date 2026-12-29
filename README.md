@@ -941,13 +941,52 @@ scientist context --session SESSION_ID
 scientist selection --session SESSION_ID
 ```
 
-To intentionally share an existing session, use `scientist session attach SESSION_ID`.
-Both create and attach print an `environment` object. They cannot change the
-parent shell. In a dedicated terminal, `export SCIENTIST_SESSION=SESSION_ID`
-before launching an agent. An explicit `--session` overrides that variable.
-Use `unset SCIENTIST_SESSION` to detach and `scientist session close SESSION_ID`
-to remove the session for everyone. Keep Explorer running for session
-creation, listing, attachment and closure. Use `--port N` for a custom server.
+#### Attach an agent to a saved session
+
+**Open in Agent** creates a new session and claims it for the launched CLI.
+To reuse a saved session, exit its current agent and run one of these commands
+from the original research checkout root. The launch works with Explorer closed.
+
+```sh
+scientist session attach SESSION_ID --agent codex
+scientist session attach SESSION_ID --agent claude
+```
+
+Scientist verifies the checkout, alias and saved evidence before launching the
+chosen CLI in the foreground. For a custom repository list, launch with
+`scientist --repos lab.toml session attach SESSION_ID --agent codex`.
+The agent inherits the absolute file path in `SCIENTIST_REPOS`. Its Scientist
+commands use that file across directory changes. An explicit `--repos` takes
+precedence. If the file disappears or the session alias changes checkout,
+alias lookups fail so you can restore the original mapping.
+
+The terminal command uses the agent's normal
+settings. The macOS launcher also offers the bundled instructions.
+
+Open **Sessions** or run `scientist session list` to refresh the status.
+**Codex attached** or **Claude attached** means that the foreground process
+holds the local session lock. **Detached** means another agent can claim it.
+If ownership is unknown,
+check access to the session directory before retrying.
+You can browse evidence and update the selection while an agent is attached.
+A second managed launch and `scientist session close SESSION_ID` are blocked
+until the owner exits. Closing a detached session deletes its saved context.
+
+The lock belongs to the process on this machine. It survives Explorer restarts
+and releases on process exit, including crashes. A background job cannot keep
+it alive. If closing Terminal leaves the agent running, the lock remains held.
+Use the foreground Codex or Claude CLI directly. Wrappers that close inherited
+file descriptors or daemonize may release the lock early.
+
+For read-only integrations, `scientist session attach SESSION_ID` without
+`--agent` still returns the context and an `environment` object for a detached
+session. Exporting `SCIENTIST_SESSION` only selects context. It does not track
+independent processes or reserve ownership. A managed agent cannot switch
+session IDs with `--session`. These checks coordinate local clients on a
+trusted machine. They leave direct Git access unchanged.
+
+Keep Explorer running for creation, listing, plain attachment and closure.
+Use `--port N` for a custom server.
 Graph, run and editing commands still require the correct working directory
 or `--repo`.
 
@@ -967,8 +1006,8 @@ Scientist saves one private `context.json` per session under
 The file stores the repository path and alias, name, revision, focus, commit
 pins and evidence coordinates. Scientist reads the contents from Git on demand.
 Explorer lists sessions whose alias and resolved path still match its current
-configuration. Closing a terminal leaves the session saved until explicit
-closure. A saved session does not indicate that an agent is running. The limit
+configuration. Sessions remain saved until explicitly closed. A saved session
+does not indicate that an agent is running. The limit
 is 64 sessions visible to the server. Sessions from older, memory-only versions
 cannot be recovered after shutdown. Missing sessions and invalid
 research pins fail explicitly. Session IDs route requests between local
@@ -1418,7 +1457,7 @@ Unknown or repeated aliases return 404.
 
 | Endpoint | Response |
 | --- | --- |
-| `GET /api/explorer/sessions` | local research sessions |
+| `GET /api/explorer/sessions` | saved sessions with current managed agent ownership |
 | `POST /api/explorer/sessions` | create a session for one configured repository |
 | `POST /api/explorer/sessions/close?session=ID` | close a session |
 | `GET /api/explorer/context?session=ID` | research selection with evidence resolved against Git |

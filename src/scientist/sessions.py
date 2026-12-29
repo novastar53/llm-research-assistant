@@ -10,17 +10,14 @@ from typing import Annotated, Any
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .errors import InvalidArgumentError, ScientistError
+from .errors import InvalidArgumentError
 from .models import HEX_PATTERN
 from .repository import ResearchRepository
+from .session_owner import SessionConflict, ownership, require_detached
 from .session_store import ExperimentId, Research, Session, SessionName, SessionStore
 
 MAX_SESSIONS = 64
 Commit = Annotated[str, Field(pattern=HEX_PATTERN.pattern)]
-
-
-class SessionConflict(ScientistError):
-    code = "session_conflict"
 
 
 class CreateSession(BaseModel):
@@ -49,7 +46,12 @@ class Sessions:
         )
 
     def index(self):
-        return [item.info() for item in self.store.list() if self.matches(item)]
+        with self.store.locked():
+            return [
+                {**item.info(), "ownership": ownership(self.store, item)}
+                for item in self.store.list()
+                if self.matches(item)
+            ]
 
     def get(self, request: Request) -> Session:
         key = request.query_params.get("session", "")
@@ -66,11 +68,13 @@ class Sessions:
 
     def close(self, request: Request):
         with self.store.locked():
-            self.store.remove(self.get(request).id)
+            item = self.get(request)
+            require_detached(self.store, item)
+            self.store.remove(item.id)
 
     def insert(self, item: Session):
         with self.store.locked():
-            if len(self.index()) >= MAX_SESSIONS:
+            if sum(self.matches(item) for item in self.store.list()) >= MAX_SESSIONS:
                 raise InvalidArgumentError("close an unused research session first")
             self.store.save(item, create=True)
 
