@@ -68,10 +68,10 @@ For a local coding agent, open **Preferences… → Agent Integration**.
 Run monitoring and experiment execution use an optional, separate `rex`
 installation. Browsing repositories works without it.
 
-Before the first release, or to test a PR, download the matching artifact
-from a successful [macOS Explorer workflow run](https://github.com/novastar53/llm-research-assistant/actions/workflows/macos.yml).
-These builds are ZIP files retained for 14 days. Unzip the artifact to get
-the disk image. Use **Run workflow** on `main` to rebuild without publishing.
+For local testing, use the [development build](#development-build). To build
+both disk images without publishing, choose **Run workflow** in
+[macOS Explorer](https://github.com/novastar53/llm-research-assistant/actions/workflows/macos.yml).
+Download the matching artifact and unzip it within 14 days.
 
 ### Build an Apple Silicon DMG locally
 
@@ -120,8 +120,9 @@ stable `X.Y.Z` version and increment `CFBundleVersion`. Merge the change
 into `main`. When ready to publish, push the matching tag (initially
 `v0.1.0`) at the reviewed commit on `main`. The workflow runs the native
 tests, verifies both DMGs and checksums, then creates a GitHub Release
-with generated notes and four downloadable assets. PRs and manual runs
-only build and verify. They cannot publish a release.
+with generated notes and four downloadable assets. PRs that touch the native app run compilation
+and WebKit checks without packaging DMGs. Manual runs build and verify
+both images. Only release tags trigger publication from this workflow.
 
 ### Open in Agent
 
@@ -231,11 +232,47 @@ The disk image includes the Git source and build instructions in **Sources**.
 The app includes licenses in **Contents/Resources/Licenses** and Python
 packages retain their distribution metadata.
 
+### Development build
+
+Use a Mac with macOS 13 or later, Xcode Command Line Tools, Git, Python 3.11+,
+uv, Node.js 20+ and npm. Quit any installed copy with **⌘Q** to free port 8000.
+From the repository root, run `make run` to build and launch
+`build/Research Explorer.app`. Keep this checkout in place. You can pin the
+app to your Dock. Monitoring is enabled by default for a new preferences profile.
+
+After merging a PR, the usual update is
+
+```bash
+git pull --ff-only
+make restart
+```
+
+Restart quits only this checkout’s app and waits for its server to stop.
+It ends in-memory sessions. Running experiment jobs continue independently.
+For frontend-only changes, use `make frontend` and press **⌘R** in Explorer.
+
+| Command | Effect |
+|---|---|
+| `make` or `make app` | Build the development app without launching it |
+| `make run` | Build if needed and open the app |
+| `make stop` / `make restart` | Quit this checkout’s app / quit, rebuild and reopen |
+| `make backend` | Sync the editable Python environment from the lockfile |
+| `make frontend` | Restore npm dependencies if needed and build the UI |
+| `make test` | Run Ruff, pytest, TypeScript and frontend tests |
+| `make clean` | Remove development build outputs, keeping dependencies and disk images |
+| `make dmg` | Package and verify the current checkout for this Mac in `dist/` |
+
+The first build restores locked dependencies. Subsequent builds compare file
+contents, including uncommitted changes. Python edits take effect on restart.
+Frontend edits rebuild the UI. Swift, icons, launch scripts and bundled agent
+instructions rebuild the app. Use `make clean` after switching toolchains.
+For `make dmg`, quit Explorer and move any previous image and checksum out
+of `dist/` first. No Make target publishes a release.
+
 ### Install a development build
 
-After the install steps above, build the Mac app once from this checkout.
-Use macOS 13 or later with the Xcode command line tools. The app needs the
-existing `.venv` and built `frontend/dist`.
+To install a checkout-backed copy in `~/Applications` instead, run
+`make backend frontend` first, then run the installer.
 
 ```bash
 bash macos/install.sh --monitor-runs

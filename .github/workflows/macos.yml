@@ -6,6 +6,8 @@ on:
   pull_request:
     paths:
       - 'macos/**'
+      - 'Makefile'
+      - 'tests/test_dev_build.py'
       - 'src/scientist/desktop_agents.py'
       - 'src/scientist/desktop_cli.py'
       - 'tests/test_desktop_agents.py'
@@ -48,27 +50,33 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           version: "0.5.20"
-      - name: Prepare the local Scientist installation
+      - name: Sync Python dependencies
+        run: make backend
+      - name: Test desktop integration
         run: |
-          uv sync --dev --locked
           uv run --no-sync pytest -q tests/test_desktop.py tests/test_desktop_watch.py tests/test_desktop_preferences.py tests/test_macos_release.py tests/test_open_agent.py
-          npm ci --prefix frontend
-          npm run build --prefix frontend
+      - name: Build the frontend
+        run: make frontend
+      - name: Build the native development app
+        run: make app
+      - name: Check stop with no app running
+        run: make stop
       - name: Compile the Apple Silicon app as well as the native Intel build
         run: |
           xcrun swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx13.0 \
             macos/main.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift macos/Updates.swift macos/OpenInAgent.swift -o "$RUNNER_TEMP/explorer-arm64"
           lipo "$RUNNER_TEMP/explorer-arm64" -verify_arch arm64
-      - name: Build the native window and verify the installed bundle
+      - name: Verify the incremental development build
         run: |
-          bash macos/install.sh --monitor-runs --output-dir "$RUNNER_TEMP/Apps"
-          app="$RUNNER_TEMP/Apps/Research Explorer.app"
+          make app > "$RUNNER_TEMP/rebuild.log"
+          test ! -s "$RUNNER_TEMP/rebuild.log"
+          app="$PWD/build/Research Explorer.app"
           codesign --verify --strict "$app"
           test -s "$app/Contents/Resources/AppIcon.icns"
           plutil -lint "$app/Contents/Info.plist"
       - name: Exercise the window and server lifecycle
         run: |
-          app="$RUNNER_TEMP/Apps/Research Explorer.app"
+          app="$PWD/build/Research Explorer.app"
           fixture="$RUNNER_TEMP/research repository"
           git init -q -b main "$fixture"
           git -C "$fixture" -c user.name=Test -c user.email=test@example.com commit --allow-empty -qm Initial
@@ -84,6 +92,7 @@ jobs:
           .venv/bin/python -c 'import socket; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1",8000)); s.listen()'
 
   package:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     name: Standalone DMG (${{ matrix.arch }})
     strategy:
       fail-fast: false
