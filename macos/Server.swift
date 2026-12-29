@@ -65,6 +65,7 @@ final class ExplorerServer: ObservableObject {
     @Published private(set) var phase = Phase.starting {
         didSet { onActivity?(nil) }
     }
+    private(set) var repositories: [String: String] = [:]
     private var child: Process?
     private var lifetime: Pipe?
     private var onStopped: (() -> Void)?
@@ -129,7 +130,8 @@ final class ExplorerServer: ObservableObject {
             phase = .failed(error)
             return
         }
-        var arguments = ["scientist.desktop", "--frontend", runtime.frontend.path]
+        repositories = [:]
+        var arguments = ["scientist.desktop", "--frontend", runtime.frontend.path, "--send-repositories"]
         if usesConfig {
             arguments += ["--repos", config.path]
         } else if let repo = standalone {
@@ -166,20 +168,30 @@ final class ExplorerServer: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let signal = try? output.fileHandleForReading.read(upToCount: 1)
             guard signal == Data("R".utf8) else { return }
-            DispatchQueue.main.async {
-                guard let self, self.child === process, process.isRunning,
-                      !self.timedOut, self.onStopped == nil else { return }
-                self.phase = .ready
-            }
-            guard watch else { return }
-            // The child writes a compact JSON line per check on its private readiness pipe.
+            // The first private line pins aliases to this server's actual folders.
+            // Activity lines can arrive in the same read, including during startup.
+            var starting = true
             var buffer = Data()
             while true {
                 let data = output.fileHandleForReading.availableData
                 if data.isEmpty { return }
                 buffer.append(data)
-                guard buffer.count <= 128 * 1024 else { return }
+                guard buffer.count <= (starting ? 4 * 1024 * 1024 : 128 * 1024) else { return }
                 while let end = buffer.firstIndex(of: 10) {
+                    if starting {
+                        guard let paths = try? JSONDecoder().decode([String: String].self, from: buffer[..<end])
+                        else { return }
+                        buffer.removeSubrange(...end)
+                        DispatchQueue.main.async {
+                            guard let self, self.child === process, process.isRunning,
+                                  !self.timedOut, self.onStopped == nil else { return }
+                            self.repositories = paths
+                            self.phase = .ready
+                        }
+                        guard watch else { return }
+                        starting = false
+                        continue
+                    }
                     let packet = try? JSONDecoder().decode(ActivitySnapshot.self, from: buffer[..<end])
                     buffer.removeSubrange(...end)
                     guard let packet else { continue }

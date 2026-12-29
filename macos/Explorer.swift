@@ -126,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "Research Explorer"
+        installAgentButton()
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.fullScreenPrimary]
@@ -233,6 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         app.addItem(withTitle: "Quit Research Explorer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = submenu("File")
         file.addItem(withTitle: "Add Repository…", action: #selector(addRepository), keyEquivalent: "o").target = self
+        let launch = file.addItem(withTitle: "Open in Agent…", action: #selector(openInAgent), keyEquivalent: "a")
+        launch.keyEquivalentModifierMask = [.command, .shift]
+        launch.target = self
         let edit = submenu("Edit")
         for (title, action, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
                                      ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {

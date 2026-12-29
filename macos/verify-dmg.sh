@@ -63,7 +63,7 @@ env -i HOME="$home" PATH="$home/.local/bin:$runtime/bin" \
   "$runtime/bin/python3.12" -IB macos/verify-agent.py "$resources" "$fixture"
 codesign --verify --strict --deep "$app"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
-  macos/Smoke.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift macos/Updates.swift \
+  macos/Smoke.swift macos/Explorer.swift macos/Server.swift macos/Preferences.swift macos/Activity.swift macos/AgentIntegration.swift macos/Updates.swift macos/OpenInAgent.swift \
   -o "$app/Contents/MacOS/ResearchExplorer"
 codesign --force --sign - "$app"
 SCIENTIST_REX="$work/no-rex" "$app/Contents/MacOS/ResearchExplorer" \
