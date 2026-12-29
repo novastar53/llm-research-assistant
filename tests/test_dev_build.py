@@ -25,7 +25,7 @@ def checkout(tmp_path):
             }
         )
     )
-    for path in ("Makefile", "macos/dev_build.py"):
+    for path in ("Makefile", "macos/dev_build.py", "macos/install.sh"):
         shutil.copy(source / path, root / path)
     for path in (
         "macos/main.swift",
@@ -40,8 +40,9 @@ def checkout(tmp_path):
         path.write_text("#!/bin/sh\nset -e\n" + script + "\n")
         path.chmod(0o755)
 
+    tool("stub", "exit 0")
     tool("uname", "echo Darwin")
-    tool("uv", "echo sync >> log; mkdir -p .venv/bin; touch .venv/bin/python")
+    tool("uv", "echo sync >> log; mkdir -p .venv/bin; cp bin/stub .venv/bin/python")
     tool(
         "npm",
         """
@@ -53,19 +54,21 @@ case "$1" in
 esac""",
     )
     tool("open", 'test -d "$1"; echo open >> log')
-    tool("xcrun", "echo stop >> log; test ! -f busy")
-    (root / "macos/install.sh").write_text("""
+    tool("xcrun", 'if [ "$1" = "--find" ]; then exit 0; fi; echo stop >> log; test ! -f busy')
+    # Exercise the actual installer and stub only compilation and signing.
+    (root / "macos/build-app.sh").write_text("""
 set -eu
-test "$*" = "--monitor-runs --output-dir build"
+test "$3" = development
+test "$4" = true
 echo swift >> log
-mkdir -p "build/Research Explorer.app/Contents/MacOS"
-cp dev.plist "build/Research Explorer.app/Contents/Info.plist"
-touch "build/Research Explorer.app/Contents/MacOS/ResearchExplorer"
+mkdir -p "$2/Contents/MacOS" "$2/Contents/Resources"
+cp dev.plist "$2/Contents/Info.plist"
+touch "$2/Contents/MacOS/ResearchExplorer" "$2/Contents/Resources/AppIcon.icns"
 """)
     return root
 
 
-def make(root, *targets, fail=False):
+def make(root, *targets, fail=False, error=None):
     log = root / "log"
     log.write_text("")
     result = subprocess.run(
@@ -81,6 +84,9 @@ def make(root, *targets, fail=False):
         },
     )
     assert (result.returncode != 0) == fail, result.stdout + result.stderr
+    if error:
+        assert error in result.stderr
+        assert "Traceback" not in result.stderr
     return log.read_text().splitlines()
 
 
@@ -129,7 +135,7 @@ def test_missing_outputs_and_benchmark_sources(checkout):
     make(checkout)
     (checkout / "frontend/dist/assets/app.js").unlink()
     assert make(checkout) == ["web"]
-    (checkout / "build/Research Explorer.app/Contents/Info.plist").unlink()
+    (checkout / "build/Research Explorer.app/Contents/Resources/AppIcon.icns").unlink()
     assert make(checkout) == ["swift"]
     (checkout / "frontend/benchmarks/example.ts").write_text("change")
     assert make(checkout) == ["web"]
@@ -142,6 +148,29 @@ def test_clean_refuses_foreign_app(checkout, field):
     info = plistlib.loads(plist.read_bytes())
     info[field] = "foreign"
     plist.write_bytes(plistlib.dumps(info))
+    make(checkout, "app", fail=True)
     make(checkout, "clean", fail=True)
     assert plist.exists()
     assert (checkout / "frontend/dist/index.html").exists()
+
+
+@pytest.mark.parametrize("data", [None, b"broken", b"<?xml version='1.0'?><plist>"])
+def test_damaged_bundle_is_preserved_until_moved(checkout, data):
+    make(checkout)
+    app = checkout / "build/Research Explorer.app"
+    plist = app / "Contents/Info.plist"
+    if data is None:
+        plist.unlink()
+    else:
+        data = data.ljust(plist.stat().st_size)
+        plist.write_bytes(data)
+    for target in ("app", "clean"):
+        make(checkout, target, fail=True, error="to a safe location")
+        assert (app / "Contents/MacOS/ResearchExplorer").exists()
+        assert not plist.exists() if data is None else plist.read_bytes() == data
+    backup = checkout / "saved.app"
+    app.rename(backup)
+    assert make(checkout) == ["swift"]
+    make(checkout, "clean")
+    assert backup.exists()
+    assert not app.exists()

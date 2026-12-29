@@ -22,7 +22,9 @@ done
 xcrun --find swiftc >/dev/null || fail "Install the Xcode command line tools first."
 mkdir -p "$destination"
 app="$destination/Research Explorer.app"
-if [[ -e "$app" || -L "$app" ]]; then
+if [[ "$destination" == build ]]; then
+  python3 macos/dev_build.py --check-app
+elif [[ -e "$app" || -L "$app" ]]; then
   [[ ! -L "$app" && $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") == com.vikrampawar.ResearchExplorer ]] ||
     fail "Refusing to replace a different application at $app."
 fi

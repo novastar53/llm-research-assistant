@@ -266,6 +266,9 @@ The first build restores locked dependencies. Subsequent builds compare file
 contents, including uncommitted changes. Python edits take effect on restart.
 Frontend edits rebuild the UI. Swift, icons, launch scripts and bundled agent
 instructions rebuild the app. Use `make clean` after switching toolchains.
+If the development app's Info.plist is missing or damaged, quit the app and
+move `build/Research Explorer.app` to a safe location before running `make`
+again. The installer and cleanup both preserve bundles they cannot verify.
 For `make dmg`, quit Explorer and move any previous image and checksum out
 of `dist/` first. No Make target publishes a release.
 
