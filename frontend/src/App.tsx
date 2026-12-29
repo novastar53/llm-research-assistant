@@ -438,7 +438,8 @@ export default function App() {
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
           </label>
-          {state.graph && <SessionPicker active={session} busy={connecting || saving || starting} change={connect} />}
+          {state.graph && <SessionPicker active={session} busy={connecting || saving || starting} change={connect}
+            renamed={item => setSession(prev => prev?.id === item.id ? { ...prev, name: item.name } : prev)} />}
           {!reader && updateButton}
           {state.graph && <button onClick={() => setTimeline(true)} aria-haspopup="dialog">Timeline</button>}
           {state.graph && <button onClick={() => setHealth(true)} aria-haspopup="dialog">Health</button>}

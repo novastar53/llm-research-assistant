@@ -55,6 +55,7 @@ struct Smoke {
             let page = delegate.page.view
             let script = """
                 location.pathname === '/repos/lab' &&
+                window.explorerNativeAttach === true &&
                 typeof window.startResearchSession === 'function' &&
                 document.querySelector('h1')?.textContent === 'Research Explorer' &&
                 document.querySelector('.repository-name')?.textContent.trim() === 'lab' &&
@@ -67,6 +68,12 @@ struct Smoke {
                 precondition(window.isVisible && page.window === window)
                 Task { @MainActor in
                     let id = try! await delegate.startResearchSession(.codex, in: delegate.activeRepository!)
+                    let (saved, repository) = try! await delegate.detachedSession(id)
+                    precondition(saved.id == id && saved.revision == 1 && repository == delegate.activeRepository)
+                    let link = ExplorerPage.origin.appendingPathComponent("attach-session/" + id)
+                    precondition(ExplorerPage.attachmentID(link) == id)
+                    precondition(ExplorerPage.attachmentID(URL(string: "https://example.org/attach-session/" + id)!) == nil)
+                    precondition(ExplorerPage.attachmentID(link.appendingPathComponent("extra")) == nil)
                     try! verifyAgentLaunch(delegate, session: id)
                     continueSmoke(delegate, activity, page, window)
                 }

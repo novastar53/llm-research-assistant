@@ -26,7 +26,10 @@ struct AgentRepository: Equatable {
               let route = url.path(percentEncoded: true).removingPercentEncoding,
               let match = route.wholeMatch(of: #/^(?:\/repos\/([A-Za-z0-9_-]+))?(?:\/experiments\/[^\/]+)?\/?$/#)
         else { return nil }
-        let key = match.1.map(String.init) ?? ""
+        self.init(alias: match.1.map(String.init) ?? "", repositories: repositories)
+    }
+
+    init?(alias key: String, repositories: [String: String]) {
         guard let folder = repositories[key], folder.hasPrefix("/"),
               folder.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         alias = key
@@ -63,7 +66,49 @@ struct AgentRepository: Equatable {
     }
 }
 
+struct SavedAgentSession: Decodable, Equatable {
+    struct Ownership: Decodable, Equatable { let state: String }
+    let id: String
+    let name: String
+    let alias: String?
+    let revision: Int
+    let ownership: Ownership
+}
+
 extension AppDelegate {
+    // The page supplies only an ID. Fetch the current binding and status from
+    // the app's server, and resolve the checkout from its startup allowlist.
+    func detachedSession(_ id: String) async throws -> (SavedAgentSession, AgentRepository) {
+        guard server.phase == .ready, id.wholeMatch(of: #/[0-9a-f]{32}/#) != nil
+        else { throw CocoaError(.fileReadUnknown) }
+        let url = ExplorerPage.origin.appendingPathComponent("api/explorer/sessions")
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard response.url == url, (response as? HTTPURLResponse)?.statusCode == 200,
+              server.phase == .ready,
+              let saved = try JSONDecoder().decode([SavedAgentSession].self, from: data)
+                .first(where: { $0.id == id }), saved.ownership.state == "detached",
+              let repo = AgentRepository(alias: saved.alias ?? "", repositories: server.repositories),
+              repo.available else { throw CocoaError(.fileReadUnknown) }
+        return (saved, repo)
+    }
+
+    func attachSession(_ id: String) {
+        guard window.attachedSheet == nil else { return }
+        let source = page
+        Task {
+            do {
+                let (session, repo) = try await detachedSession(id)
+                guard source === page, window.attachedSheet == nil else { return }
+                presentAgentChooser(repo, saved: session)
+            } catch {
+                if window.attachedSheet == nil {
+                    agentMessage("This session is unavailable or already attached. Refresh the Sessions menu.")
+                }
+            }
+        }
+    }
+
     var activeRepository: AgentRepository? {
         guard server.phase == .ready, !page.view.isLoading else { return nil }
         return AgentRepository(url: page.view.url, repositories: server.repositories)
@@ -90,10 +135,18 @@ extension AppDelegate {
         guard repo.available else {
             return agentMessage("Choose a local Git working folder in Preferences. Bare, moved or unreadable repositories can’t open in an agent.")
         }
+        presentAgentChooser(repo, saved: nil)
+    }
+
+    private func presentAgentChooser(_ repo: AgentRepository, saved: SavedAgentSession?) {
         let alert = NSAlert()
         alert.messageText = "Open \(repo.alias.isEmpty ? URL(fileURLWithPath: repo.path).lastPathComponent : repo.alias) in Agent"
         let missing = LocalAgent.allCases.filter { !$0.hasSkill(home: FileManager.default.homeDirectoryForCurrentUser) }
         alert.informativeText = "\(repo.path)\n\nStart a separate session with a snapshot of your selection and Scientist on PATH. Browsing leaves the snapshot unchanged. Use Update session to share changes. No question is submitted."
+        if let saved {
+            alert.messageText = "Attach agent to saved session"
+            alert.informativeText = "\(saved.name) · \(saved.id.prefix(8)) · Revision \(saved.revision)\n\(repo.path)\n\nStart a new agent with the saved experiments and evidence. Unsaved selections and conversation history are excluded."
+        }
         if !missing.isEmpty {
             alert.informativeText += "\n\nTo also make the skill available outside Explorer for " +
                 missing.map(\.title).joined(separator: " and ") + ", choose Agent Integration."
@@ -110,8 +163,8 @@ extension AppDelegate {
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
             switch response {
-            case .alertFirstButtonReturn: self.launch(.codex, in: repo, instructions: instructions.state == .on)
-            case .alertSecondButtonReturn: self.launch(.claude, in: repo, instructions: instructions.state == .on)
+            case .alertFirstButtonReturn: self.launch(.codex, in: repo, instructions: instructions.state == .on, saved: saved)
+            case .alertSecondButtonReturn: self.launch(.claude, in: repo, instructions: instructions.state == .on, saved: saved)
             case .alertThirdButtonReturn where !missing.isEmpty:
                 self.openPreferences()
                 self.preferences?.showingAgents = true
@@ -145,8 +198,18 @@ extension AppDelegate {
         return id
     }
 
-    private func launch(_ agent: LocalAgent, in repo: AgentRepository, instructions: Bool) {
+    private func launch(_ agent: LocalAgent, in repo: AgentRepository, instructions: Bool,
+                        saved: SavedAgentSession?) {
         Task {
+            if let saved {
+                guard let (current, folder) = try? await detachedSession(saved.id),
+                      current == saved, folder == repo else {
+                    return agentMessage("Session changed or is already attached. Refresh Sessions and try again.")
+                }
+                // The Terminal launcher performs the final atomic claim.
+                openTerminal(agent, in: repo, session: saved.id, instructions: instructions)
+                return
+            }
             do {
                 let id = try await startResearchSession(agent, in: repo)
                 openTerminal(agent, in: repo, session: id, instructions: instructions)
@@ -157,8 +220,8 @@ extension AppDelegate {
     }
 
     private func openTerminal(_ agent: LocalAgent, in repo: AgentRepository, session: String, instructions: Bool) {
-        guard repo == activeRepository else {
-            return agentMessage("The active repository changed. Choose Open in Agent again.")
+        guard server.phase == .ready, server.repositories[repo.alias] == repo.path else {
+            return agentMessage("The repository changed. Refresh Explorer and try again.")
         }
         do {
             let resources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")

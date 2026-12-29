@@ -326,3 +326,87 @@ it('refreshes managed agent ownership when the session menu reopens', async () =
   expect(menu.textContent).toContain('Detached')
   expect(menu.textContent).not.toContain('Claude attached')
 })
+
+const detachedSession = {
+  ...session, updated_at: 'now', ownership: { state: 'detached' as const },
+  experiment_count: 2, pin_count: 1,
+}
+
+async function openMenu() {
+  const menu = host.querySelector<HTMLDetailsElement>('.agent-sessions')!
+  await act(async () => {
+    menu.open = true
+    menu.dispatchEvent(new Event('toggle'))
+  })
+  return menu
+}
+
+it('renames an inspected session without changing research, then confirms closure and restores browsing', async () => {
+  await select('base')
+  vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...detachedSession, research: target })
+  const rename = vi.spyOn(sessionApi, 'rename').mockResolvedValue({
+    ...detachedSession, name: 'Check controls', updated_at: 'later',
+  })
+  const close = vi.spyOn(sessionApi, 'close').mockResolvedValue({ closed: true })
+  const update = vi.spyOn(sessionApi, 'update')
+  await chooseSession()
+  vi.mocked(sessionApi.list).mockResolvedValue([detachedSession])
+  const menu = await openMenu()
+  expect(menu.textContent).toContain('2 experiments')
+  await click('Rename')
+  const input = menu.querySelector('input')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, ' Check controls ')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click('Save')
+  expect(rename).toHaveBeenCalledWith(detachedSession, 'Check controls')
+  expect(menu.querySelector('summary')?.textContent).toContain('Check controls')
+  expect(update).not.toHaveBeenCalled()
+  await click('Close')
+  await click('Cancel')
+  expect(close).not.toHaveBeenCalled()
+  await click('Close')
+  await click('Confirm close')
+  expect(close).toHaveBeenCalledWith(expect.objectContaining({ updated_at: 'later' }))
+  expect(menu.querySelector('summary')?.textContent).toBe('Sessions')
+  expect(selected()).toEqual(['base'])
+})
+
+it('only offers native attachment for a detached session and blocks unsafe actions after refresh', async () => {
+  vi.stubGlobal('explorerNativeAttach', true)
+  const list = vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession])
+  const create = vi.spyOn(sessionApi, 'create')
+  const menu = await openMenu()
+  expect(menu.querySelector('a')?.getAttribute('href')).toBe('/attach-session/' + session.id)
+  for (const state of ['attached', 'unknown'] as const) {
+    list.mockResolvedValue([{ ...detachedSession, ownership: { state } }])
+    await click('Refresh status')
+    expect(menu.querySelector('a')).toBeNull()
+    expect(button('Attach agent…').disabled).toBe(true)
+    expect(button('Close').disabled).toBe(true)
+    expect(button('Rename').disabled).toBe(false)
+  }
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('shows a terminal fallback in browsers and preserves a session when a close loses a race', async () => {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession])
+  vi.spyOn(sessionApi, 'close').mockRejectedValue(new Error('An agent is attached.'))
+  const menu = await openMenu()
+  await click('Attach agent…')
+  expect(menu.textContent).toContain('scientist session attach ' + session.id + ' --agent codex')
+  await click('Done')
+  await click('Close')
+  await click('Confirm close')
+  expect(menu.querySelector('[role="alert"]')?.textContent).toContain('agent is attached')
+  expect(menu.querySelector('strong')?.textContent).toBe(session.name)
+})
+
+it('uses the session repository for edits from a different dashboard route', async () => {
+  const item = { ...detachedSession, alias: 'other' }
+  const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'))
+  await sessionApi.rename(item, 'Different')
+  expect(post).toHaveBeenCalledWith('/api/explorer/sessions/rename?session=' + item.id + '&repo=other',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: 'Different', expected_update: 'now' }) }))
+})

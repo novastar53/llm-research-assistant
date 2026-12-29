@@ -54,8 +54,8 @@ export async function getJson<T>(url: string, signal?: AbortSignal, headers?: He
   return (await response.json()) as T
 }
 
-export async function postJson<T>(url: string, payload: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(scoped(url), {
+export async function postJson<T>(url: string, payload: unknown, signal?: AbortSignal, alias?: string): Promise<T> {
+  const response = await fetch(scoped(url, alias), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

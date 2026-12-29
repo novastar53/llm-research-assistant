@@ -77,7 +77,18 @@ def test_contested_launch_restart_and_release(repo, agents):
         assert "attached" in loser.stderr.read()
         expected = {"state": "attached", "agent": "codex" if owner is a else "claude"}
         assert state(c, key) == expected
-        assert c.post(CREATE + "/close?session=" + key, json={}).status_code == 409
+        updated = c.get(CREATE).json()[0]["updated_at"]
+        renamed = c.post(
+            CREATE + "/rename?session=" + key,
+            json={"name": "Active review", "expected_update": updated},
+        ).json()
+        assert renamed["ownership"] == expected and renamed["revision"] == 1
+        assert (
+            c.post(
+                CREATE + "/close?session=" + key, json={"expected_update": renamed["updated_at"]}
+            ).status_code
+            == 409
+        )
         assert c.get(CONTEXT + key).json()["research"]["selected"][0]["commit"] == sha
         assert c.post(RESEARCH + key + "&revision=1", json={"experiments": []}).json() == {
             "revision": 2
