@@ -278,7 +278,11 @@ it('rejects an agent open without changing selection if the reader module is una
 })
 
 const session = { id: 'f'.repeat(32), name: 'Codex', alias: null, repository: 'lab', following: false }
-const target = { experiments: [{ id: 'base', commit: old }, { id: 'other', commit: current }], focus: 'base' }
+const excerpt = { id: 'base', commit: old, path: 'blog.md', start: 0, end: 3 }
+const target = {
+  experiments: [{ id: 'base', commit: old }, { id: 'other', commit: current }],
+  focus: 'base', excerpt, pinned_excerpts: [excerpt],
+}
 
 async function chooseSession() {
   vi.spyOn(sessionApi, 'list').mockResolvedValue([session])

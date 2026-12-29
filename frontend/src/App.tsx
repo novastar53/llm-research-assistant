@@ -64,11 +64,13 @@ export default function App() {
   const independent = useRef<Research | null>(null)
   // Preserve the exact pins on the first agent move, through the entire tour.
   const [anchor, setAnchor] = useState<Research | null>(null)
+  const [evidence, setEvidence] = useState<(Evidence & { restored?: boolean }) | null>(null)
   const generation = useRef(0)
   const dispatch = useCallback((action: Parameters<typeof reducer>[1]) => {
     if (action.type !== 'graph_loaded' && action.type !== 'graph_failed') {
       generation.current++
       setAnchor(null)
+      setEvidence(previous => previous?.restored ? null : previous)
     }
     apply(action)
   }, [])
@@ -226,7 +228,6 @@ export default function App() {
   const selected = state.graph && state.selectedId !== null ? graphIndex(state.graph).get(state.selectedId) : undefined
   const pin = state.revision.kind === 'pinned' ? state.revision.commit : selected?.commit
   const lostPin = session && state.graph && [...state.selection.keys()].some(id => !graphIndex(state.graph!).has(id))
-  const [evidence, setEvidence] = useState<Evidence | null>(null)
   const excerpt = evidence?.excerpt
   const current = excerpt && (excerpt.id !== state.selectedId || excerpt.commit !== pin) ? null : evidence
   const comparison = useComparison()
@@ -239,7 +240,9 @@ export default function App() {
       generation.current++
       setAnchor(null)
     }
-    setEvidence(value)
+    // Reader cleanup can report a collapsed range after a different session
+    // has restored its evidence. That excerpt belongs to the session itself.
+    setEvidence(previous => value === null && previous?.restored ? previous : value)
   }, [])
   const research = useMemo<Research>(() => anchor ?? {
     experiments: snapshot(state), focus: state.selectedId, excerpt: current?.excerpt, pinned_excerpts: pins,
@@ -249,7 +252,7 @@ export default function App() {
     setAnchor(null)
     setReader(null)
     const describe = (excerpt: NonNullable<Research['excerpt']>) => ({ excerpt, label: excerpt.id + ' · ' + excerpt.path })
-    setEvidence(target.excerpt ? describe(target.excerpt) : null)
+    setEvidence(target.excerpt ? { ...describe(target.excerpt), restored: true } : null)
     comparison.setPins((target.pinned_excerpts ?? []).map(describe))
     setSearch('')
     setFilters(defaults)
