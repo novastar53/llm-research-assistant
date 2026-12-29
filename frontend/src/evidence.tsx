@@ -156,13 +156,14 @@ export function useEvidenceSource(report: ReportEvidence | undefined, id: string
   return setRoot
 }
 
-export function EvidenceBar({ evidence, error, clear, children }: {
+export function EvidenceBar({ draft, evidence, error, clear, children }: {
+  draft?: boolean
   evidence: Evidence | null; error: string; clear: () => void; children?: React.ReactNode
 }) {
   if (!evidence) return null
   const target = evidence.excerpt
   return <div className="agent-evidence" role="status">
-    <strong>Agent context</strong>
+    <strong>{draft ? 'Session draft' : 'Agent context'}</strong>
     {target && <span title={target.commit}>{target.id} · {target.path}</span>}
     <span>{error || evidence.label}</span>
     {children}

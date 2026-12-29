@@ -21,7 +21,7 @@ function Region({ data }: NodeProps<Card>) {
   </button>
   return <a className="canvas-region" style={{ borderColor: color }} draggable={false}
     href={repositoryLink(alias) + fitRepositoryHash} aria-label={'Activate repository ' + alias}
-    title={'Center ' + alias + ' and use it for search, live updates and agent commands'}>
+    title={'Center ' + alias + ' and use it for search and live updates'}>
     {label}
   </a>
 }
@@ -189,7 +189,7 @@ export function RepositoryPicker({ canvas }: { canvas: CanvasState }) {
           onChange={() => toggle(alias)} /> {alias}</label>
         {alias === current ? <span>Active</span> :
           <a href={repositoryLink(alias)} aria-label={'Activate ' + alias}
-            title="Switch the active repository for search, inspection and agent commands">Activate</a>}
+            title="Switch the active repository for search and inspection">Activate</a>}
       </div>)}
     </div>
   </div>

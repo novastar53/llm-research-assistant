@@ -27,7 +27,7 @@ const delays = [5000, 10000, 30000, 60000]
 
 export function useLive(
   state: ExplorerState, refresh: () => void, busy: boolean, excerpt?: Excerpt,
-  pins?: Excerpt[], navigationRequest?: string,
+  pins?: Excerpt[], navigationRequest?: string, suspendSharing = false,
 ) {
   const [live, setLive] = useState(true)
   const [offline, setOffline] = useState(false)
@@ -36,11 +36,17 @@ export function useLive(
   const { graph, selection, stale } = state
   const [accepted, setAccepted] = useState<string | null>(null)
   const experiments = useMemo(() => snapshot({ graph, selection }), [graph, selection])
-  const payload = useMemo(() => graph ? JSON.stringify({ experiments, excerpt, pins }) : null,
-    [graph, experiments, excerpt, pins])
+  // Named sessions change only on an explicit update. Keep their drafts
+  // out of the legacy focused-tab selection while still refreshing the graph.
+  const payload = useMemo(() => graph && !suspendSharing ? JSON.stringify({ experiments, excerpt, pins }) : null,
+    [graph, experiments, excerpt, pins, suspendSharing])
   useEffect(() => {
     setExcerptError('')
-    if (!payload) return
+    if (!payload) {
+      setAccepted(null)
+      setSyncError(false)
+      return
+    }
     let active = true
     let sequence = 0
     let retry: number | undefined
@@ -166,6 +172,6 @@ export function useLive(
       document.removeEventListener('visibilitychange', visibility)
     }
   }, [graph, stale, live, busy, refresh, navigationRequest])
-  const canPin = !!excerpt && payload === accepted && !syncError && !excerptError
+  const canPin = !!excerpt && !!payload && payload === accepted && !syncError && !excerptError
   return { live, setLive, offline, syncError, excerptError, canPin }
 }

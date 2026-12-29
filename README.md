@@ -104,20 +104,34 @@ only build and verify. They cannot publish a release.
 ### Open in Agent
 
 1. Install and sign in to the Codex CLI or Claude Code on your Mac. Check that
-   `codex` or `claude` works in Terminal. For Scientist’s research instructions,
-   enable the matching skill under **Preferences → Agent Integration**.
-2. Click the repository box on the canvas to make it active. Choose **Open in
-   Agent…** in the window title bar or **File → Open in Agent…** (⇧⌘A).
-3. Confirm the folder shown and choose **Codex** or **Claude Code**. Explorer
-   starts an interactive session in Terminal with the bundled `scientist`
-   first on PATH. This also works for a standalone repository. No global CLI
-   link is needed for sessions started here.
+   `codex` or `claude` works in Terminal.
+2. Activate a repository on the canvas. Select an experiment, several
+   experiments or leave the graph clear for a repository-wide question.
+   Pick the commit you want to inspect. Choose **Open in Agent…** in the
+   title bar or **File → Open in Agent…** (⇧⌘A).
+3. Confirm the folder and choose **Codex** or **Claude Code**. Each launch
+   creates a separate [research session](#research-sessions) and starts
+   Terminal in that folder with the bundled `scientist` first on PATH and
+   `SCIENTIST_SESSION` set. No global installation is required.
+   Each launch captures the selection once. You can immediately browse to
+   another experiment and launch a second agent without changing the first
+   agent’s context.
 
-Try asking “Use research-explorer to inspect my selection.” Keep Explorer
-open for live selection and navigation. The agent starts in the working
-folder on its current branch. Viewing an older commit does not check it out.
-Explorer sends no prompt, grants no permissions and starts no experiments.
-Changing the active repository later leaves the session in its original folder.
+Try asking “What’s the status of this experiment?” With **Load the bundled
+research skill** checked (the default), the launcher supplies the workflow
+as Codex's per-launch `developer_instructions` or appends it to Claude Code's
+system prompt. Uncheck it to keep an existing Codex developer instruction
+setting. The session is available either way. The workflow asks the agent
+to run `scientist context` first. Agents can still choose their own tools.
+Evidence stays out of launch arguments. No task is submitted automatically.
+
+Keep Explorer running. The agent starts on the folder's existing branch.
+Explorer never checks out a revision, changes repository instructions,
+grants permissions or starts a run. For simultaneous edits, use a separate
+Git worktree and branch for each writer. Each session has its own research
+selection. The Explorer is a human-operated dashboard. You choose which
+repository, experiment, commit and file to view. Agents can read the
+selection and give you links to open yourself.
 
 The launcher uses absolute directories on your Terminal PATH and common
 local install locations. If the CLI is missing, check its installation and
@@ -138,7 +152,7 @@ available in the native macOS window only.
    and the agent's shell PATH are separate from these local checks.
 3. Restart your local agent with access to the research folders. Ask it to
    use `research-explorer` to inspect the selected evidence. The app needs
-   to be running for selection and navigation. Graph queries work with
+   to be running for session and selection queries. Graph queries work with
    the app closed. A cloud session needs its own tools and repository access.
 
 | Component | Per-user link |
@@ -224,9 +238,8 @@ icon. No terminal or browser is needed for subsequent launches.
 - The app starts its own loopback server at `127.0.0.1:8000`. Stop a
   terminal-launched Explorer first. If the port is busy the app offers
   **Try Again** and leaves the existing process alone. The same local
-  `scientist selection` and `scientist explorer` commands work with the app.
-  External web links open in your default browser. WebKit has its own
-  settings and session, so enable **Follow agent** there when needed.
+  `scientist selection` and `scientist context` commands work with the app.
+  External web links open in your default browser. WebKit has its own settings.
 - Finder launches use Git and rex from the checkout's virtual environment,
   `~/.local/bin`, Homebrew or standard system locations. The app does
   not source shell startup files. Standalone builds use their own Git first.
@@ -254,7 +267,7 @@ Open **Research Explorer → Preferences…** (**⌘,**).
   The Mac app remembers your choice across launches and upgrades. It
   overrides the installer default. Only the app uses this preference.
 - **Save & Restart** validates the edited list and restarts the local server
-  with a fresh window session. Selections and Follow agent reset. Running
+  with a fresh window session. Selections and research sessions reset. Running
   jobs continue. **Cancel** discards edits. **Reload from Disk** discards
   pending edits and picks up external configuration changes.
 
@@ -716,8 +729,8 @@ The active repository is
 always checked. Activating an unchecked repository starts a new group with
 that repository alone.
 
-Search, selection, traversal, collapse controls, dashboards, literature and
-agent commands apply to the active repository in the header. Click a card in
+Search, selection, traversal, collapse controls, dashboards and literature
+apply to the active repository in the header. Click a card in
 another region to switch to that repository and inspect the exact displayed
 commit. This opens its normal Explorer page in the same tab. **Fit** focuses
 a region without changing the active repository.
@@ -802,12 +815,91 @@ Pass `--revision FULL_SHA` for historical evidence and `--base-url URL` to
 override `http://127.0.0.1:8000`. Use an alias with a shared Explorer and
 a path with a single-repository Explorer. Generating a link works offline.
 
+### Research sessions
+
+Use one session per agent and repository. Two agents can work on different
+branches of the same repository. Give each writer its own Git worktree.
+A session holds research context and does not switch branches or create a
+worktree.
+
+- Choose a session in **Sessions** to inspect its saved experiments, commits
+  and evidence. Changes you make while browsing stay local to the tab.
+- To change that agent’s context, choose **Update session**. This saves the
+  selection at the time of the click. The button is also available in the
+  fullscreen reader. The agent sees it on its next context read. If a commit
+  or excerpt fails validation, the previous snapshot remains.
+- **Independent exploration** returns to the previous selection in this
+  repository. Experiments at HEAD follow the latest tip. Historical pins stay
+  fixed. Leaving a session discards any unsent edits. **Open in Agent** from
+  a session gives the current selection to a new agent in a separate session.
+- `scientist context` returns the repository, selection revision and
+  `research`. Each `research.selected` entry includes its ID, branch and full
+  commit. Use `research.focus` for “this experiment” and the whole selection
+  for comparisons. A clear selection means repository scope. Scientist reads
+  selected evidence from Git at the pinned revisions.
+- If another tab changes the same session, the dashboard rejects stale edits.
+  Reopen the session under **Sessions** to see the latest selection.
+- Agents use Git and Scientist in their own workspaces. **Live updates**
+  can refresh the graph when branches change. You control the viewport,
+  selection and reader. To share a result, an agent can provide a
+  [pinned link](#share-evidence-with-a-link).
+
+#### Start Codex or Claude Code independently
+
+From an authorized research checkout with Scientist on PATH, these commands
+work with Explorer closed and no `SCIENTIST_SESSION` set.
+
+```sh
+scientist context
+scientist context --experiment 01-neuron-ablation
+scientist graph
+scientist runs 01-neuron-ablation
+```
+
+The first command reports repository scope even if the working tree is
+on another experiment. Add `--revision FULL_SHA` to the second command to
+resolve a historical commit. Use `git show FULL_SHA:experiment.md` and
+`git grep PATTERN FULL_SHA` for the actual evidence. Compare the manifest,
+journal and saved results with any registered runs.
+
+For collaboration, start Explorer and run the following from the checkout
+root. You can also prefix `session create` with `scientist --repo @ALIAS`
+in place of `scientist` to address a configured repository.
+
+```sh
+scientist session create --name "Ablation review" --experiment 01-neuron-ablation
+scientist session list
+```
+
+Use the full returned ID in place of `SESSION_ID`. An agent with separate
+shell invocations can keep passing the ID explicitly.
+
+```sh
+scientist context --session SESSION_ID
+scientist selection --session SESSION_ID
+```
+
+To intentionally share an existing session, use `scientist session attach SESSION_ID`.
+Both create and attach print an `environment` object. They cannot change the
+parent shell. In a dedicated terminal, `export SCIENTIST_SESSION=SESSION_ID`
+before launching an agent. An explicit `--session` overrides that variable.
+Use `unset SCIENTIST_SESSION` to detach and `scientist session close SESSION_ID`
+to remove the session for everyone. For a custom port pass `--port N` on
+each client command. Graph, run and editing commands still require the
+correct working directory or `--repo`.
+
+Sessions stay in server memory (64 maximum) until closed, idle for 24 hours
+or the server restarts. Missing sessions and invalid
+research pins fail explicitly. Session IDs route requests between local
+clients. Other local processes can list and access them. Keep the Explorer
+on loopback on a trusted single-user machine.
+
 ### Live updates and agent selection
 
-With the Explorer running, select experiments in the browser. In another
+Outside named sessions, select experiments in a focused Explorer tab. In another
 terminal on the same machine run `scientist selection` (or
 `scientist selection --port 9000` for a custom port). This reads the last
-selection published by a focused tab or by an explicit agent navigation,
+selection published by a focused tab in independent exploration,
 even after switching to your terminal.
 The JSON includes the repository, alias (null for standalone), UTC update
 time and experiments with full commit IDs. No model is called.
@@ -823,8 +915,8 @@ time and experiments with full commit IDs. No model is called.
   checks wait 10, 30, then 60 seconds after each response. A change made
   elsewhere can therefore take about a minute to appear in an idle tab.
   Focus, pointer, keyboard and wheel input restore the short interval.
-  Returning to a hidden tab checks immediately. **Refresh** and Follow Agent
-  commands work independently of the schedule, even with live updates off.
+  Returning to a hidden tab checks immediately. **Refresh** still works
+  when live updates are off.
 - Tip changes, additions and deletions reload the graph while preserving
   existing pins and filters. Polling stops during full refreshes and while
   reading a file. Selection sharing remains independent of polling.
@@ -843,8 +935,8 @@ time and experiments with full commit IDs. No model is called.
 Open a committed file in the reader or quick preview. Highlight a passage or
 some code with the mouse or keyboard. **Agent context** shows the experiment,
 path and source lines. Switch to your local coding agent and ask it to explain
-the selection. The agent can run `scientist selection` without clipboard access,
-**Follow agent** or **Live updates**.
+the selection. The agent can run `scientist selection` without clipboard
+access, even when **Live updates** is off.
 
 - The JSON keeps the existing `experiments` list and adds one optional
   `excerpt` with `id`, full `commit`, `path`, `type` (`text`), `start`, `end`,
@@ -906,10 +998,12 @@ For larger values, select a smaller passage in **Source**.
 **Pinned for comparison** shows the items in the order you added them.
 Choose an item to open its file at the original commit. Text pins jump to
 the starting source line. Use **×** on a pin to remove it or **Clear pins**
-to remove the set. Clearing the active excerpt or running
-`scientist explorer clear` leaves the pins in place.
+to remove the set. Clearing the active excerpt or graph selection keeps
+the comparison pins.
 
-Pins live in this tab until you reload or switch repositories. Clear both
+To add or remove pins in a named session, choose **Update session** after editing.
+In independent exploration, pins live in this tab until reload or a
+repository switch. Clear both
 the pins and the active selection before closing the tab if you want to
 remove them from the server's last snapshot.
 
@@ -919,68 +1013,20 @@ The graph's `experiments` list can be empty. The active `excerpt` can also
 appear among the pins. If a pin can no longer be read, the command fails
 and identifies the pin. Remove or replace it before retrying.
 
-### Let a coding agent navigate the Explorer
+### Share evidence with a link
 
-Open the Explorer on the same machine as the coding agent and check
-**Follow agent** in the header of one tab. Ask the agent to show you an
-experiment, trace its ancestry or open a particular result. It can use these
-commands directly without desktop access.
+An agent can generate a link to a specific experiment, file or source line.
+Use the repository alias and full SHA from the research context. For example,
+replace `FULL_SHA` with the selected revision and `lab` with the local alias.
 
 ```sh
-scientist explorer show double-q
-scientist explorer highlight double-q --ancestors --fit
-scientist explorer highlight double-q gaussian
-scientist explorer fit
-scientist explorer open double-q --file experiment.md --line 12
-scientist explorer graph
-scientist explorer clear
-scientist explorer switch compression
+scientist --repo @lab link 01-neuron-ablation --revision FULL_SHA --file experiment.md --line 12
 ```
 
-Substitute IDs, paths, lines and configured aliases from your repository.
-For a custom port use `scientist explorer --port 9000 show double-q`.
-
-For quick navigation, ask for the final view directly. For example,
-“Open line 12 of double-q's experiment.md and explain the result” needs
-only the `open` command above. The agent can display the file before
-starting its analysis. To see a whole lineage, combine `--ancestors` and
-`--fit` in a single `highlight` command.
-
-The `explorer` and `selection` commands contact the local server directly
-without loading the Git or analysis modules. Before navigating to an
-experiment, the tab checks the current branch tips, even with **Live updates**
-off. It reuses the graph if they match. Changed tips, a stale graph or a
-failed tip check trigger a full graph load. Historical targets still open
-at the exact commit requested.
-
-- **show** and **open** select one experiment at its current commit. Supply
-  `--revision FULL_SHA` for a historical revision. File paths are relative
-  to that commit. A one-based `--line` opens text at the requested source line.
-- **highlight** replaces the selection with explicit IDs or a traversal from
-  one ID. Choose `--parents`, `--children`, `--ancestors`, `--descendants` or
-  `--siblings`. The starting experiment is included. Add `--fit` to frame the
-  results. **fit** alone frames named IDs, the selection or, if empty, the
-  visible graph. Framing leaves the selection intact.
-- **graph** returns to the experiment graph with the selection intact.
-  **clear** also clears the selection. Targeted navigation clears search
-  and filters and expands branches as needed to reveal the targets.
-- **switch** requires a configured alias and browser session storage. It
-  continues following in the same tab once the destination loads. Commands
-  normally target the following tab. Use `scientist --repo @compression
-  explorer show double-q` to fail if that tab is on another repository.
-
-Following is off by default and independent of **Live updates**. Uncheck
-**Follow agent** or choose **Stop following** in the reader to disconnect.
-Ordinary reloads and connection failures also end the session. Only one
-command can be in flight. The CLI waits up to 12 seconds after dispatch for
-the app to accept the command. The viewport may still be animating. A missing
-tab, failed load or timeout returns a nonzero exit code. Commands are never
-replayed on reconnect.
-
-Keep the server on loopback. Any process on the same machine can request
-navigation while following is enabled. The commands cannot run code, edit
-files, change Git refs or open arbitrary URLs. Agents in a separate cloud
-environment can provide pinned links with `scientist link` instead.
+Open the link when you want to inspect the result. Generating it leaves
+your dashboard unchanged. For a standalone repository, use its local path
+instead of an alias. The earlier `scientist explorer` navigation commands
+and Follow Agent controls have been removed.
 
 ## Explore scientific relationships
 
@@ -1291,9 +1337,12 @@ Unknown or repeated aliases return 404.
 
 | Endpoint | Response |
 | --- | --- |
-| `GET /api/explorer/events` | opt-in loopback event stream for one following tab |
-| `POST /api/explorer/commands` | one navigation request from a local CLI with `X-Scientist-Explorer: 1` |
-| `POST /api/explorer/ack` | browser receipt for the pending navigation request |
+| `GET /api/explorer/sessions` | local research sessions |
+| `POST /api/explorer/sessions` | create a session for one configured repository |
+| `POST /api/explorer/sessions/close?session=ID` | close a session |
+| `GET /api/explorer/context?session=ID` | research selection with evidence resolved against Git |
+| `GET /api/explorer/research?session=ID` | restore selection coordinates and revision |
+| `POST /api/explorer/research?session=ID&revision=N` | validate and save an explicit update, with HTTP 409 on a stale edit |
 | `GET /api/experiments/{id}/runs` | opt-in verified history, requires `X-Scientist-Monitor: 1` |
 | `GET /api/audit` | on-demand health findings, coverage and pinned revisions. Optional `inactive_days` (1–3650, default 30). `include_runs=true` requires enabled monitoring and `X-Scientist-Monitor: 1`. |
 | `POST /api/timeline` | read-only JSON query with optional `experiments`, `activity`, `start`, `end`, `limit` (1–50) and `cursor`. Use `next_cursor` to continue the same query. |
@@ -1324,7 +1373,7 @@ uv run ruff format --check .   # format
 
 cd frontend
 npm run dev                    # vite dev server (proxies /api to :8000)
-npm test                       # vitest: layout, selection/revision state, agent navigation and sanitization
+npm test                       # vitest: layout, selection/revision state, session sharing and sanitization
 npm run typecheck              # tsc
 npm run build                  # emits frontend/dist, served by FastAPI
 ```
@@ -1382,8 +1431,8 @@ Selecting a graph node uses its existing metadata. Expanding **Commit history**
 or **Files** loads just that list. Collapsing either section cancels pending
 requests and releases its contents. Reopening requests a fresh list.
 Full experiment links validate the pinned manifest directly. Short commit
-prefixes still require history to check uniqueness. File links, search hits and
-agent navigation open the requested file directly.
+prefixes still require history to check uniqueness. File links and search hits
+open the requested file directly.
 
 The browser loads the reader and dashboards on first use.
 Plain source needs no Markdown renderer. Structured results load their

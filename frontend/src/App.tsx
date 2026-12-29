@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 
-import { flushSync } from 'react-dom'
-import { useAgent, type GraphNavigation } from './agent'
-import { traversalOptions } from './traversal'
-import { api, isAbortError, toApiError } from './api'
+import { clearTransfer, pendingSession, sessionApi, SessionPicker, transfer, type Research, type Session, type SavedSession } from './sessions'
+import { api, ApiClientError, isAbortError, toApiError } from './api'
 import { defaults, Progress } from './Filters'
 import { ExplorerSearch, loadTarget } from './FileSearch'
 import { FilePanel } from './FilePanel'
 import { RepositoryPicker, useCanvas } from './SharedCanvas'
-import { GraphPane } from './GraphPane'
+import { GraphPane, type GraphNavigation } from './GraphPane'
 import { ActiveExcerpt } from './resultEvidence'
 import { EvidenceBar, type Evidence } from './evidence'
 import { ComparisonList, PinButton, useComparison, type ReadTarget } from './Comparison'
@@ -21,14 +19,13 @@ import type { GraphMode } from './literatureGraph'
 import { useLiterature } from './useLiterature'
 import type { ExperimentManifest, Paper } from './types'
 import { graphIndex } from './graphIndex'
-import { changed, publishSelection, snapshot, useLive } from './live'
+import { snapshot, useLive } from './live'
 import { useExplorerSearch } from './search'
 import { reducer } from './state'
 import { experimentLink, parseFileTarget, resolvePin, restoreSession, root, route, sessionKey } from './workspace'
 import { deferred } from './deferred'
 
-const loadReader = () => import('./Reader').then(m => m.Reader)
-const LazyReader = deferred('reader', loadReader)
+const Reader = deferred('reader', () => import('./Reader').then(m => m.Reader))
 const RunDashboard = deferred('runs', () => import('./RunDashboard').then(m => m.RunDashboard))
 const HealthDashboard = deferred('health dashboard', () => import('./HealthDashboard').then(m => m.HealthDashboard))
 const Timeline = deferred('timeline', () => import('./Timeline').then(m => m.Timeline))
@@ -38,13 +35,43 @@ const DEFAULT_SIDE_WIDTH = 420
 const MIN_SIDE_WIDTH = 280
 
 type Theme = 'dark' | 'light'
-type ActiveReader = ReaderSession & { requestId?: number; view?: typeof LazyReader }
+type ActiveReader = ReaderSession & { requestId?: number }
+
+function researchKey({ experiments, focus, excerpt, pinned_excerpts }: Research) {
+  return JSON.stringify([experiments, focus ?? null, excerpt, pinned_excerpts ?? []])
+}
+
+// Keep newly chosen tips pinned through live refreshes in a research session.
+function sessionReducer(state: Parameters<typeof reducer>[0], action: Parameters<typeof reducer>[1]) {
+  const next = reducer(state, action)
+  // A deleted branch must invalidate its pin, never silently narrow a comparison.
+  if (action.type === 'graph_loaded' && next.selection.size < state.selection.size) {
+    return { ...next, selection: state.selection, selectedId: state.selectedId, revision: state.revision }
+  }
+  if (!next.graph || ![...next.selection.values()].some(r => r.kind === 'head')) return next
+  return reducer(next, { type: 'restore', experiments: snapshot(next), focus: next.selectedId })
+}
 
 export default function App() {
   const [reader, setReader] = useState<ActiveReader | null>(null)
-  const Reader = reader?.view ?? LazyReader
   const [saved] = useState(restoreSession)
-  const [state, dispatch] = useReducer(reducer, saved.state)
+  const [session, setSession] = useState<SavedSession>()
+  const [state, apply] = useReducer(session ? sessionReducer : reducer, saved.state)
+  const [pending] = useState(pendingSession)
+  const [connecting, setConnecting] = useState(Boolean(pending))
+  const [sessionError, setSessionError] = useState('')
+  const [starting, setStarting] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [conflict, setConflict] = useState(false)
+  const [evidence, setEvidence] = useState<(Evidence & { restored?: boolean }) | null>(null)
+  const generation = useRef(0)
+  const dispatch = useCallback((action: Parameters<typeof reducer>[1]) => {
+    if (action.type !== 'graph_loaded' && action.type !== 'graph_failed') {
+      generation.current++
+      setEvidence(previous => previous?.restored ? null : previous)
+    }
+    apply(action)
+  }, [])
   const selectNode = useCallback((id: string, toggle: boolean) => {
     dispatch({ type: toggle ? 'toggle' : 'select', id })
   }, [])
@@ -198,13 +225,40 @@ export default function App() {
 
   const selected = state.graph && state.selectedId !== null ? graphIndex(state.graph).get(state.selectedId) : undefined
   const pin = state.revision.kind === 'pinned' ? state.revision.commit : selected?.commit
-  const [evidence, setEvidence] = useState<Evidence | null>(null)
+  const lostPin = session && state.graph && [...state.selection.keys()].some(id => !graphIndex(state.graph!).has(id))
   const excerpt = evidence?.excerpt
-  const current = excerpt && (excerpt.id !== state.selectedId || excerpt.commit !== pin) ? null : evidence
+  // A saved excerpt can refer to another member of a comparison.
+  const restoredRevision = session && evidence?.restored && excerpt ? state.selection.get(excerpt.id) : null
+  const current = !excerpt || (restoredRevision?.kind === 'pinned' && restoredRevision.commit === excerpt.commit)
+    || (excerpt.id === state.selectedId && excerpt.commit === pin) ? evidence : null
   const comparison = useComparison()
   const pins = useMemo(() => comparison.pins.map(item => item.excerpt), [comparison.pins])
   const { live, setLive, offline, syncError, excerptError, canPin } = useLive(
-    state, onRefresh, refreshing || reader !== null, current?.excerpt, pins, navigation?.request)
+    state, onRefresh, refreshing || reader !== null, current?.excerpt, pins, navigation?.request,
+    Boolean(session) || connecting)
+  const reportEvidence = useCallback((value: Evidence | null) => {
+    if (value?.excerpt) {
+      generation.current++
+    }
+    // Reader cleanup can report a collapsed range after a different session
+    // has restored its evidence. That excerpt belongs to the session itself.
+    setEvidence(previous => value === null && previous?.restored ? previous : value)
+  }, [])
+  const research = useMemo<Research>(() => ({
+    experiments: snapshot(state), focus: state.selectedId, excerpt: current?.excerpt, pinned_excerpts: pins,
+  }), [state, current, pins])
+  const changed = useMemo(() => session && researchKey(session.research) !== researchKey(research),
+    [session, research])
+  function restore(target: Research) {
+    apply({ type: 'restore', experiments: target.experiments, focus: target.focus ?? null })
+    setReader(null)
+    const describe = (excerpt: NonNullable<Research['excerpt']>) => ({ excerpt, label: excerpt.id + ' · ' + excerpt.path })
+    setEvidence(target.excerpt ? { ...describe(target.excerpt), restored: true } : null)
+    comparison.setPins((target.pinned_excerpts ?? []).map(describe))
+    setSearch('')
+    setFilters(defaults)
+    setNavigation({ ids: target.experiments.map(item => item.id), fit: true, request: crypto.randomUUID() })
+  }
   function read(file: ReadTarget) {
     dispatch({ type: 'select_pinned', id: file.experimentId, commit: file.listing.commit })
     // Reopen even the same file after tab or Markdown mode changes.
@@ -214,97 +268,139 @@ export default function App() {
       repository: route.alias || state.graph?.repository || 'Repository',
     }))
   }
+  const updateButton = session && <button onClick={updateSession}
+    title={'Replace the research selection for ' + session.name + ' · ' + session.id}
+    onMouseDown={event => event.preventDefault()}
+    disabled={starting || connecting || saving || conflict || !!lostPin || state.stale || !changed}>
+    {saving ? 'Updating…' : 'Update session'}
+  </button>
+  const sessionAlerts = <>
+    {lostPin && <div role="alert" className="error">A selected experiment is missing. Restore it or clear the selection before updating the session.</div>}
+    {sessionError && <div role="alert" className="error">{sessionError}</div>}
+    {conflict && <div role="alert" className="error">
+      Session changed in another tab. Your selection was not shared. Reopen it from Sessions or choose Independent exploration.
+    </div>}
+  </>
   const contextBar = <>
-    <EvidenceBar evidence={current} clear={() => setEvidence(null)}
+    {reader && sessionAlerts}
+    {reader && session && <div className="agent-evidence">
+      <span title={session.id}>{session.name} · {session.id.slice(0, 6)}</span>
+      {updateButton}
+    </div>}
+    <EvidenceBar draft={changed} evidence={current} clear={() => setEvidence(null)}
       error={syncError ? 'Agent context out of sync. Retrying…' : excerptError}>
       {current?.excerpt && <PinButton comparison={comparison}
-        item={{ ...current, excerpt: current.excerpt }} enabled={canPin} />}
+        item={{ ...current, excerpt: current.excerpt }} enabled={session ? !lostPin : canPin} />}
     </EvidenceBar>
     <ComparisonList comparison={comparison} onRead={read} syncError={syncError} />
   </>
   const included = useMemo(() => new Set(state.selection.keys()), [state.selection])
   const [filters, setFilters] = useState(saved.filters)
-  const latestState = useRef({ state, pins })
-  useLayoutEffect(() => { latestState.current = { state, pins } }, [state, pins])
-  const agent = useAgent(initialized && !!state.graph, async (command, signal) => {
-    if (command.action === 'switch') return
-    const targeted = 'id' in command || 'ids' in command
-    // Verify tips even with live updates off or the terminal in focus.
-    // A failed check must never turn a cached graph into a verified one.
-    let reload = false
-    if (targeted) {
-      const heads = state.stale ? null : await api.heads(signal).catch(() => null)
-      if (signal.aborted) return
-      reload = !heads || changed(state.graph!, heads)
-    }
-    const graph = reload ? await api.graph(signal) : state.graph!
-    if (signal.aborted) return
-    const available = graphIndex(graph)
-    let ids = 'id' in command ? [command.id] : 'ids' in command ? command.ids : []
-    if (ids.some(id => !available.has(id))) throw new Error('Experiment disappeared')
-    if (command.action === 'highlight' && command.direction) {
-      const options = traversalOptions(graph, ids[0], included).local!
-      ids = [...options[command.direction]]
-    }
-    if (command.action === 'fit' && !ids.length) ids = [...included].filter(id => available.has(id))
-    // Verify the reader can load before replacing the user's view or acknowledging
-    // an agent open. Fetch the module alongside the pinned directory listing.
-    const [file, view] = command.action === 'open' ? await Promise.all([
-      loadTarget({
-        experiment_id: command.id, path: command.path, commit: command.commit, line: command.line,
-      }, signal),
-      loadReader(),
-    ]) : [null]
-    if (signal.aborted) return
-    // Apply the complete target before acknowledging. A failed load leaves the old view intact.
-    const actions: Parameters<typeof reducer>[1][] = []
-    if (reload) {
-      graphLoad.current++
-      actions.push({ type: 'graph_loaded', graph })
-    }
-    if ('id' in command) {
-      actions.push({ type: 'clear' }, { type: 'select_pinned', id: command.id, commit: command.commit })
-    } else if (command.action === 'highlight') {
-      actions.push({ type: 'traverse', ids: new Set(ids), focus: ids[0] })
-    } else if (command.action === 'clear') actions.push({ type: 'clear' })
-    flushSync(() => {
-      setEvidence(null)
-      setLibrary(false)
-      setHealth(false)
-      setTimeline(false)
-      setShowRuns(false)
-      setMode('experiments')
-      setFocus(undefined)
-      setLinkError('')
-      if (command.action !== 'graph') {
-        setPaper(null)
-        setSearch('')
-        setFilters(defaults)
+  // Keep HEAD tracking distinct from a historical pin, even if the two
+  // pointed at the same commit when we opened the first session.
+  const independent = useRef<{
+    selection: typeof state.selection
+    selectedId: string | null
+    evidence: typeof evidence
+    pins: typeof comparison.pins
+    search: string
+    filters: typeof filters
+  } | null>(null)
+  function detach() {
+    generation.current++
+    setSession(undefined)
+    setSessionError('')
+    setConflict(false)
+    const view = independent.current
+    if (!view) return
+    independent.current = null
+    apply({ type: 'resume', selection: view.selection, focus: view.selectedId })
+    setReader(null)
+    setEvidence(view.evidence ? { ...view.evidence, restored: true } : null)
+    comparison.setPins(view.pins)
+    setSearch(view.search)
+    setFilters(view.filters)
+    setNavigation({ ids: [...view.selection.keys()], fit: true, request: crypto.randomUUID() })
+  }
+  async function updateSession() {
+    if (!session || starting || connecting || saving || conflict || lostPin || state.stale) return
+    setSaving(true)
+    setSessionError('')
+    try {
+      const { revision } = await sessionApi.update(session.id, session.revision, research)
+      // Acknowledge only the submitted snapshot. Later clicks stay local.
+      setSession({ ...session, revision, research })
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 409) {
+        setConflict(true)
+      } else {
+        setSessionError('Could not confirm the session update. ' + toApiError(error).message)
       }
-      actions.forEach(dispatch)
-      setReader(previous => file ? {
-        ...file, view, requestId: (previous?.requestId ?? 0) + 1,
-        repository: route.alias || graph.repository || 'Repository',
-      } : null)
-      setNavigation({ request: command.request_id, ids, fit: command.action === 'fit' ||
-        command.action === 'show' || command.action === 'open' ||
-        (command.action === 'highlight' && command.fit) })
-    })
-    // The user may have focus in a terminal. Publish explicit selection changes there too.
-    if (current?.excerpt || 'id' in command || command.action === 'highlight' || command.action === 'clear') {
-      const latest = latestState.current
-      await publishSelection(snapshot(latest.state), undefined, latest.pins)
+    } finally { setSaving(false) }
+  }
+  async function connect(item?: Session) {
+    if (saving || starting) return
+    if (!item) return detach()
+    if ((item.alias ?? '') !== route.alias) {
+      try { transfer(item.id, item.alias ?? '') }
+      catch { setSessionError('Open the repository first, then choose the session.') }
+      return
     }
+    setConnecting(true)
+    setSessionError('')
+    const start = ++generation.current
+    try {
+      const saved = await sessionApi.read(item.id)
+      if (generation.current !== start) return
+      const target = saved.research
+      if (target.experiments.some(e => !graphIndex(state.graph!).has(e.id))) {
+        throw new Error('Refresh the graph before opening this session.')
+      }
+      independent.current ??= {
+        selection: state.selection, selectedId: state.selectedId, evidence: current,
+        pins: comparison.pins, search, filters,
+      }
+      setConflict(false)
+      restore(target)
+      setSession({ ...saved })
+    } catch {
+      setSessionError('Could not restore this session. Refresh the graph or choose another session.')
+    } finally { setConnecting(false) }
+  }
+  const transferStarted = useRef(false)
+  useLayoutEffect(() => {
+    if (!initialized || !state.graph) return
+    if (pending && !transferStarted.current) {
+      transferStarted.current = true
+      clearTransfer()
+      void connect({ id: pending, alias: route.alias, repository: route.alias, name: '', revision: 0 })
+    }
+    // Native Open in Agent requests a fresh session. No native command handler is exposed to the page.
+    window.startResearchSession = async (name, alias) => {
+      if (alias !== route.alias || connecting || starting || saving || lostPin || state.stale || linkError) {
+        throw new Error('Wait for a valid graph and session')
+      }
+      // Capture this invocation, even if browsing continues during validation.
+      // Never bind the dashboard to the new agent or retarget an earlier one.
+      const start = generation.current
+      setStarting(true)
+      try {
+        const created = await sessionApi.create(name, research)
+        if (session && generation.current === start) detach()
+        return created.id
+      } finally { setStarting(false) }
+    }
+    return () => { delete window.startResearchSession }
   })
   const link = selected && pin ? experimentLink(selected.manifest.id, pin) : ''
   useEffect(() => {
-    if (!state.graph || !route.alias) return
+    if (!state.graph || !route.alias || session || connecting) return
     try {
       sessionStorage.setItem(sessionKey, JSON.stringify({
         selection: [...state.selection], selectedId: state.selectedId, search, filters,
       }))
     } catch { /* Storage is optional. */ }
-  }, [state.graph, state.selection, state.selectedId, filters, search])
+  }, [state.graph, state.selection, state.selectedId, filters, search, session, connecting])
 
   useEffect(() => {
     if (opened.current && !linkError && route.experiment && !reader) {
@@ -342,11 +438,8 @@ export default function App() {
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
           </label>
-          {state.graph && <label title="Let a local coding agent navigate this tab. No desktop access.">
-            <input type="checkbox" checked={agent.enabled} disabled={!initialized}
-              onChange={event => agent.follow(event.target.checked)} />
-            Follow agent{agent.enabled && !agent.connected ? ' (connecting…)' : ''}
-          </label>}
+          {state.graph && <SessionPicker active={session} busy={connecting || saving || starting} change={connect} />}
+          {!reader && updateButton}
           {state.graph && <button onClick={() => setTimeline(true)} aria-haspopup="dialog">Timeline</button>}
           {state.graph && <button onClick={() => setHealth(true)} aria-haspopup="dialog">Health</button>}
           {state.graph && <button onClick={() => {
@@ -365,7 +458,7 @@ export default function App() {
           </button>
         </div>
       </header>
-      {agent.message && <div role="status" className="error">{agent.message}</div>}
+      {!reader && sessionAlerts}
       {live && offline && <div role="status">Live updates unavailable. Retrying…</div>}
       {syncError && <div role="status">Agent selection out of sync. Retrying…</div>}
       {linkError && <div role="alert" className="error">
@@ -473,14 +566,15 @@ export default function App() {
                   node={selected}
                   linkedManifest={linked && linked.head === selected.commit && linked.commit === pin &&
                     linked.manifest.id === selected.manifest.id ? linked.manifest : undefined}
-                  revision={state.revision}
+                  // A session records the full SHA even when viewing the current tip.
+                  revision={session && pin === selected.commit ? { kind: 'head' } : state.revision}
                   onSelectExperiment={(id) => dispatch({ type: 'select', id })}
                   onSelectParent={(id, commit) => dispatch({ type: 'select_pinned', id, commit })}
                   onReturnToHead={() => dispatch({ type: 'return_to_head' })}
                   onClose={() => dispatch({ type: 'deselect' })}
                 />
                 <FilePanel
-                  onEvidence={reader ? undefined : setEvidence}
+                  onEvidence={reader ? undefined : reportEvidence}
                   key={`files:${selected.manifest.id}:${pin}`}
                   experimentId={selected.manifest.id}
                   revision={{ kind: 'pinned', commit: pin! }}
@@ -543,8 +637,7 @@ export default function App() {
         }} />}
       {!reader && contextBar}
       {reader && <Reader key={reader.requestId}
-        onEvidence={setEvidence} contextBar={contextBar}
-        stopFollowing={agent.enabled ? () => agent.follow(false) : undefined}
+        onEvidence={reportEvidence} contextBar={contextBar}
         session={reader} onClose={() => setReader(null)} />}
     </div></ActiveExcerpt.Provider>
   )

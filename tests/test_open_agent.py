@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -23,9 +24,16 @@ def test_open_agent(tmp_path, name, shell):
     tools = root / "Research Explorer.app" / "Contents" / "Resources" / "Agent"
     tools.mkdir(parents=True)
     executable(tools / "scientist", "echo bundled")
+    skill = tools / "research-explorer/SKILL.md"
+    skill.parent.mkdir()
+    shutil.copyfile(Path(__file__).parents[1] / "macos/agent-instructions.md", skill)
     cli = root / "Local bin"
     cli.mkdir()
-    executable(cli / name, 'pwd -P; echo "$0"; echo "$#"; scientist')
+    executable(
+        cli / name,
+        'pwd -P; echo "$0"; echo "$#"; scientist; echo "$SCIENTIST_SESSION"; '
+        'printf "%s\\n%s" "$1" "$2"',
+    )
     # Never run an agent, interpreter or Scientist from the research directory.
     executable(repo / name, "exit 82")
     executable(repo / "scientist", "exit 83")
@@ -33,11 +41,11 @@ def test_open_agent(tmp_path, name, shell):
     (root / "alias").symlink_to(repo, target_is_directory=True)
     launch = root / "research-explorer-test"
 
-    def run():
+    def run(instructions=1, session="a" * 32):
         launch.mkdir(mode=0o700)
         command = launch / f"{name}.command"
         shutil.copyfile(Path(__file__).parents[1] / "macos/open-agent.sh", command)
-        (launch / "target").write_text(f"{repo}\n{tools}\n")
+        (launch / "target").write_text(f"{repo}\n{tools}\n{session}\n{instructions}\n")
         return subprocess.run(
             [shell, command],
             env={
@@ -52,7 +60,18 @@ def test_open_agent(tmp_path, name, shell):
 
     result = run()
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [str(repo), str(cli / name), "0", "bundled"]
+    lines = result.stdout.splitlines()
+    assert lines[:5] == [str(repo), str(cli / name), "2", "bundled", "a" * 32]
+    prompt = "\n".join(lines[6:])
+    if name == "codex":
+        assert lines[5] == "-c"
+        prompt = tomllib.loads(prompt)["developer_instructions"]
+    else:
+        assert lines[5] == "--append-system-prompt"
+    assert prompt == skill.read_text().strip()
+    assert "scientist context" in prompt and str(repo) not in prompt
+    assert run(instructions=0).stdout.splitlines()[2] == "0"
+    assert run(session="bad id").returncode != 0
     assert not launch.exists()
     assert not (root / "unexpected").exists() and not (repo / "unexpected").exists()
 

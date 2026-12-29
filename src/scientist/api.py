@@ -8,6 +8,7 @@ local trusted-user tool, not a hardened multi-tenant server.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import threading
@@ -30,9 +31,9 @@ from .evidence import IMAGE_MEDIA_TYPES, Selection
 from .graph_cache import GraphCache
 from .literature import literature
 from .models import Experiment, ExperimentGraph, FileListing, TextFile
-from .navigation import register_navigation
 from .repository import ResearchRepository
 from .search import search
+from .sessions import Sessions, register_sessions
 from .timeline import TimelineQuery, timeline, walk_cache
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,7 @@ def _default_static_dir() -> Path:
 _STATUS_BY_CODE: dict[str, int] = {
     "not_found": 404,
     "invalid_argument": 400,
-    "navigation_unavailable": 409,
+    "session_conflict": 409,
     "invalid_graph": 409,
     "invalid_manifest": 409,
     "ref_conflict": 409,
@@ -160,17 +161,18 @@ def create_app(
             "/api/audit",
             "/api/timeline",
         }
-        navigating = request.url.path.startswith("/api/explorer/")
-        if navigating:
-            if not _loopback(request):
-                return JSONResponse(_error_body("forbidden", "loopback clients only"), 403)
-            if request.url.path.rstrip("/") == "/api/explorer/commands" and (
-                request.headers.get("x-scientist-explorer") != "1"
-                or "origin" in request.headers
-                or "sec-fetch-site" in request.headers
+        session_request = request.url.path.startswith("/api/explorer/")
+        if "session" in request.query_params and (sharing or session_request):
+            if len(request.query_params.getlist("session")) != 1 or not re.fullmatch(
+                r"[a-f0-9]{32}", request.query_params["session"]
             ):
-                return JSONResponse(_error_body("forbidden", "use scientist explorer"), 403)
-        if sharing or monitoring or local_scan or navigating:
+                return JSONResponse(
+                    _error_body("invalid_argument", "invalid research session"), 400
+                )
+            session_request = True
+        if session_request and not _loopback(request):
+            return JSONResponse(_error_body("forbidden", "loopback clients only"), 403)
+        if sharing or monitoring or local_scan or session_request:
             origin = request.headers.get("origin")
             if (
                 request.url.hostname not in hosts
@@ -240,7 +242,8 @@ def create_app(
             status_code=500,
         )
 
-    register_navigation(app, repositories, configured)
+    sessions = Sessions(repositories, configured)
+    register_sessions(app, sessions)
 
     @app.get("/api/repositories")
     def list_repositories() -> list[str]:
@@ -264,6 +267,8 @@ def create_app(
     @app.post("/api/selection")
     async def share(request: Request, body: Selection) -> dict[str, bool]:
         nonlocal selection
+        if "session" in request.query_params:
+            raise InvalidArgumentError("use the session research endpoint")
         if configured and "repo" not in request.query_params:
             raise InvalidArgumentError("select a repository alias")
         if (body.excerpt or body.pinned_excerpts) and not _loopback(request):
@@ -275,7 +280,12 @@ def create_app(
         return {"ok": True}
 
     @app.get("/api/selection")
-    def read_selection(request: Request) -> dict[str, Any]:
+    async def read_selection(request: Request) -> dict[str, Any]:
+        if "session" in request.query_params:
+            return await sessions.get(request).context(selection_only=True)
+        return await asyncio.to_thread(legacy_selection, request)
+
+    def legacy_selection(request: Request) -> dict[str, Any]:
         snapshot = selection
         if snapshot is None:
             raise InvalidArgumentError("no Explorer selection has been shared")

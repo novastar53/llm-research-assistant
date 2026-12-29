@@ -90,7 +90,7 @@ it('bounds idle Git checks over ten minutes', async () => {
   close()
 })
 
-it('backs off after quiet checks and resets on input, changed tips and agent navigation', async () => {
+it('backs off after quiet checks and resets on input, changed tips and session changes', async () => {
   const { heads, tick, refresh, render, close } = await mountPoller()
   for (const [i, interval] of [5000, 10000, 30000, 60000].entries()) {
     await tick(interval - 1)
@@ -107,7 +107,7 @@ it('backs off after quiet checks and resets on input, changed tips and agent nav
   expect(refresh).toHaveBeenCalledTimes(1)
   await tick(5000)
   expect(heads).toHaveBeenCalledTimes(6)
-  await render(false, 'agent-command')
+  await render(false, 'session-switch')
   await tick(5000)
   expect(heads).toHaveBeenCalledTimes(7)
   close()

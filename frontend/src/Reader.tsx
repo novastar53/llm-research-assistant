@@ -28,8 +28,8 @@ function parents(path: string) {
   return path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))
 }
 
-export function Reader({ session, onClose, stopFollowing, onEvidence, contextBar }: {
-  session: ReaderSession; onClose: () => void; stopFollowing?: () => void
+export function Reader({ session, onClose, onEvidence, contextBar }: {
+  session: ReaderSession; onClose: () => void
   onEvidence?: ReportEvidence; contextBar?: React.ReactNode
 }) {
   const { repository, experimentId, listing } = session
@@ -117,7 +117,6 @@ export function Reader({ session, onClose, stopFollowing, onEvidence, contextBar
     }}>
     <header className="reader-bar">
       <button className="reader-back" title="Return to graph (Esc)" onClick={onClose}>← Graph</button>
-      {stopFollowing && <button onClick={stopFollowing}>Stop following</button>}
       {!full && <button aria-expanded={showTree} onClick={() => setShowTree(!showTree)}>Files</button>}
       <div className="reader-crumbs">
         <span>{repository}</span><span>{experimentId}</span>

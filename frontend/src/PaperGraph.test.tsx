@@ -242,7 +242,7 @@ async function waitForCard(selector: string) {
   expect(host.querySelector(selector)).toBeTruthy()
 }
 
-it('keeps offscreen experiments on the minimap and fits an unmounted agent target', async () => {
+it('keeps offscreen experiments on the minimap and fits an unmounted session target', async () => {
   vi.spyOn(workspace, 'restoreViewport').mockReturnValue({ x: -2000, y: 0, zoom: 1 })
   const props = experimentProps(500)
   await act(async () => root.render(<GraphPane {...props} />))
@@ -253,7 +253,7 @@ it('keeps offscreen experiments on the minimap and fits an unmounted agent targe
   expect(host.querySelector('.react-flow__edge-smoothstep')).toBeTruthy()
   expect(host.querySelector('.exp-node--selected')).toBeNull()
 
-  const navigation = { request: 'follow', fit: true, ids: [id(0)] }
+  const navigation = { request: 'session', fit: true, ids: [id(0)] }
   await act(async () => root.render(<GraphPane {...props} navigation={navigation} />))
   await waitForCard('.exp-node--selected')
   expect(host.querySelector('.exp-node--selected .exp-node__id')?.textContent).toBe(id(0))
