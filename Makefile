@@ -19,12 +19,12 @@ node-deps:
 	@$(STEP) frontend/node_modules/.explorer-sync frontend/node_modules/.bin/vite $(WEB_DEPS) -- npm ci --prefix frontend
 
 frontend: node-deps
-	@$(STEP) frontend/dist/.explorer-build frontend/dist/index.html $(WEB_DEPS) frontend/src \
-		frontend/public frontend/index.html frontend/vite.config.ts frontend/tsconfig.json \
+	@$(STEP) --tree frontend/dist frontend/dist/.explorer-build frontend/dist/index.html $(WEB_DEPS) frontend/src \
+		frontend/public frontend/benchmarks frontend/index.html frontend/vite.config.ts frontend/tsconfig.json \
 		-- npm run build --prefix frontend
 
 app: check-mac backend frontend
-	@$(STEP) build/.explorer-native "$(APP)/Contents/MacOS/ResearchExplorer" $(NATIVE) \
+	@$(STEP) --tree "$(APP)" build/.explorer-native "$(APP)/Contents/MacOS/ResearchExplorer" $(NATIVE) \
 		-- bash macos/install.sh --monitor-runs --output-dir build
 
 run: app
@@ -46,7 +46,8 @@ test: backend node-deps
 
 clean:
 	@test ! -L build && test ! -L frontend
-	rm -rf "$(APP)" build/.explorer-native frontend/dist frontend/tsconfig.tsbuildinfo
+	@$(STEP) --clean-app
+	rm -rf build/.explorer-native frontend/dist frontend/tsconfig.tsbuildinfo
 
 dmg: check-mac node-deps
 	bash macos/package.sh

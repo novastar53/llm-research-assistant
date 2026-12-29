@@ -1,6 +1,7 @@
 """Exercise the actual Makefile and change detection without installing dependencies."""
 
 import os
+import plistlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,6 +16,15 @@ def checkout(tmp_path):
     (root / "macos").mkdir(parents=True)
     (root / "frontend/src").mkdir(parents=True)
     (root / "bin").mkdir()
+    (root / "frontend/benchmarks").mkdir()
+    (root / "dev.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": "com.vikrampawar.ResearchExplorer",
+                "ScientistCheckout": str(root.resolve()),
+            }
+        )
+    )
     for path in ("Makefile", "macos/dev_build.py"):
         shutil.copy(source / path, root / path)
     for path in (
@@ -37,7 +47,8 @@ def checkout(tmp_path):
         """
 case "$1" in
   ci) echo ci >> log; mkdir -p frontend/node_modules/.bin; touch frontend/node_modules/.bin/vite ;;
-  run) echo web >> log; mkdir -p frontend/dist; touch frontend/dist/index.html; test ! -f fail ;;
+  run) echo web >> log; mkdir -p frontend/dist/assets;
+       touch frontend/dist/index.html frontend/dist/assets/app.js; test ! -f fail ;;
   *) exit 1 ;;
 esac""",
     )
@@ -48,6 +59,7 @@ set -eu
 test "$*" = "--monitor-runs --output-dir build"
 echo swift >> log
 mkdir -p "build/Research Explorer.app/Contents/MacOS"
+cp dev.plist "build/Research Explorer.app/Contents/Info.plist"
 touch "build/Research Explorer.app/Contents/MacOS/ResearchExplorer"
 """)
     return root
@@ -111,3 +123,25 @@ def test_restart_stops_on_error_and_retries_failed_build(checkout):
     path.write_text("original")
     (root / "fail").unlink()
     assert make(root, "run") == ["web", "open"]
+
+
+def test_missing_outputs_and_benchmark_sources(checkout):
+    make(checkout)
+    (checkout / "frontend/dist/assets/app.js").unlink()
+    assert make(checkout) == ["web"]
+    (checkout / "build/Research Explorer.app/Contents/Info.plist").unlink()
+    assert make(checkout) == ["swift"]
+    (checkout / "frontend/benchmarks/example.ts").write_text("change")
+    assert make(checkout) == ["web"]
+
+
+@pytest.mark.parametrize("field", ["CFBundleIdentifier", "ScientistCheckout"])
+def test_clean_refuses_foreign_app(checkout, field):
+    make(checkout)
+    plist = checkout / "build/Research Explorer.app/Contents/Info.plist"
+    info = plistlib.loads(plist.read_bytes())
+    info[field] = "foreign"
+    plist.write_bytes(plistlib.dumps(info))
+    make(checkout, "clean", fail=True)
+    assert plist.exists()
+    assert (checkout / "frontend/dist/index.html").exists()
