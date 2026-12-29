@@ -11,6 +11,24 @@ not expose secrets or make external changes without the user's approval.
 
 ## Start a research session
 
+For research questions start with `scientist context` in the authorized
+research checkout. Open in Agent sets `SCIENTIST_SESSION`. A direct session
+without that variable works offline. Resolve an explicit experiment with
+`scientist context --experiment ID` there. For collaboration create a separate
+`scientist session create --name NAME --experiment ID` or attach only to a
+user-chosen session with `scientist session attach ID`. Pass the full ID as
+`--session ID` on context, selection and explorer commands unless exported.
+Never adopt the newest session, an unrelated tab or the checked-out branch
+as an implicit target.
+
+Explicit user targets win. For “this experiment” use `research.focus` or
+the sole selected experiment. Compare all relevant `research.selected` pins.
+No selection means repository scope. Ask when ambiguous. An agent's `view`
+can differ from the research focus. Recheck on changed selections. Stop on
+a stale session or pin. For status check the manifest, journal, saved results
+and Scientist run records separately. Use Git directly at the resolved SHA.
+Isolate concurrent edits in separate worktrees and branches.
+
 For an Explorer navigation request with a known repository and target, go
 straight to [Show evidence](#show-evidence-in-a-following-explorer-tab).
 Reuse an already verified repository mapping. Capture any selection needed
@@ -25,6 +43,8 @@ for analysis, without delaying a known view.
    For "these experiments", "the selected experiments" or a question about
    a selected passage, row, JSON value, image or notebook plot, run
    `scientist selection` on the Explorer host (use `--port N` if needed).
+   Without a named session this reads a shared selection. Use it only
+   when the user explicitly refers to the unscoped Explorer tab.
    Capture the response once for the task. Verify its alias, timestamp, IDs
    and full commits against the intended local checkout. For a standalone
    server, confirm the path separately because a folder name can collide.
@@ -99,9 +119,10 @@ custom port. The running server owns the repository mapping.
 
 When asked to show and explain something, navigate as soon as you have a
 verified target. Capture any selection the question depends on first, since
-navigation changes it. If the experiment and file are already known, open
+unscoped navigation changes it. Named navigation preserves research focus. If the experiment and file are already known, open
 the file directly before doing the broader analysis. For a request about
-the latest version, the server resolves the tip and returns its full commit.
+the latest version, verify the tip with the graph and pass its full commit.
+A named session defaults to the selected revision when available.
 Use that revision for your explanation. Always pass the exact revision for
 historical or selected evidence.
 
@@ -119,7 +140,9 @@ scientist --repo @compression explorer open ID --revision FULL_SHA --file PATH -
 
 Use verified IDs, pins and paths. Use `explorer graph` to return to the
 graph, `explorer fit` to frame the selection and `explorer clear` to clear
-it. This preserves comparison pins. Use `explorer switch ALIAS` for a
+it. This preserves comparison pins. Check `displayed` before claiming the user saw a view. Background
+commands save only the last request. Use a separate session for another
+repository. Outside named sessions use `explorer switch ALIAS` for a
 requested repository change, which resets the tab's pins. If the tab is
 unavailable or the agent is remote, share a pinned link. Navigation changes the shared
 selection and grants no permission to run experiments or modify files.

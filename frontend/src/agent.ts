@@ -28,7 +28,7 @@ function resumeId(): string | null {
 type Apply = (command: Navigation, signal: AbortSignal) => Promise<void>
 
 /** One opt-in per tab. Only a live, server-confirmed alias switch survives a reload. */
-export function useAgent(ready: boolean, apply: Apply) {
+export function useAgent(ready: boolean, apply: Apply, session?: string) {
   const latest = useRef(apply)
   useLayoutEffect(() => { latest.current = apply })
   const [resume, setResume] = useState(resumeId)
@@ -42,7 +42,8 @@ export function useAgent(ready: boolean, apply: Apply) {
     if (!enabled || !ready) return
     const controller = new AbortController()
     const { signal } = controller
-    const url = scoped('/api/explorer/events' + (resume ? '?resume=' + resume : ''))
+    const query = session ? '?session=' + session : ''
+    const url = scoped('/api/explorer/events' + (resume ? '?resume=' + resume : query))
     const stream = new EventSource(url)
     function close() {
       controller.abort()
@@ -86,7 +87,7 @@ export function useAgent(ready: boolean, apply: Apply) {
       }
       if (signal.aborted) return
       try {
-        const response = await fetch(scoped('/api/explorer/ack'), {
+        const response = await fetch(scoped('/api/explorer/ack' + query), {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
           body: JSON.stringify({ request_id: command.request_id, ok }),
         })
@@ -98,7 +99,7 @@ export function useAgent(ready: boolean, apply: Apply) {
       window.removeEventListener('pagehide', disconnected)
       close()
     }
-  }, [enabled, ready, resume])
+  }, [enabled, ready, resume, session])
   function follow(value: boolean) {
     setResume(null)
     setMessage('')

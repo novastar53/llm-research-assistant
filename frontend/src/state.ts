@@ -25,6 +25,7 @@ export const initialState: ExplorerState = {
 }
 
 export type Action =
+  | { type: 'restore'; experiments: { id: string; commit: string }[]; focus: string | null }
   | { type: 'graph_loaded'; graph: Graph }
   | { type: 'graph_failed'; error: ApiError }
   | { type: 'select'; id: string }
@@ -47,6 +48,13 @@ export type Action =
  *   is never shown as if it were fresh.
  */
 export function reducer(state: ExplorerState, action: Action): ExplorerState {
+  if (action.type === 'restore') {
+    const selection = new Map<string, Revision>()
+    for (const { id, commit } of action.experiments) selection.set(id, { kind: 'pinned', commit })
+    const selectedId = action.focus && selection.has(action.focus) ? action.focus : null
+    return { ...state, selection, selectedId,
+      revision: selectedId ? selection.get(selectedId)! : { kind: 'head' } }
+  }
   if (action.type === 'traverse') {
     const selection = new Map<string, Revision>()
     for (const id of action.ids) selection.set(id, state.selection.get(id) ?? { kind: 'head' })
@@ -81,7 +89,7 @@ export function reducer(state: ExplorerState, action: Action): ExplorerState {
   return { ...next, selection }
 }
 
-function inspect(state: ExplorerState, action: Exclude<Action, { type: 'toggle' | 'clear' | 'traverse' }>): ExplorerState {
+function inspect(state: ExplorerState, action: Exclude<Action, { type: 'toggle' | 'clear' | 'traverse' | 'restore' }>): ExplorerState {
   switch (action.type) {
     case 'select':
       return { ...state, selectedId: action.id, revision: state.selection.get(action.id) ?? { kind: 'head' } }

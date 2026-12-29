@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from . import session_cli
 from .errors import InvalidArgumentError, ScientistError
 
 if TYPE_CHECKING:
@@ -37,6 +38,7 @@ worktree afterwards, keeping the child's experiment.json manifest.
 def _explorer_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("explorer", help="navigate the local tab with Follow agent enabled")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--session")
     actions = parser.add_subparsers(dest="action", required=True)
     for action, help_text in {
         "show": "select and center an experiment",
@@ -49,9 +51,12 @@ def _explorer_parser(sub: argparse._SubParsersAction) -> None:
     }.items():
         cmd = actions.add_parser(action, help=help_text)
         cmd.add_argument("--port", type=int, default=argparse.SUPPRESS)
+        cmd.add_argument("--session", default=argparse.SUPPRESS)
         if action in ("show", "open"):
             cmd.add_argument("id")
-            cmd.add_argument("--revision", dest="commit", help="full commit SHA (default: tip)")
+            cmd.add_argument(
+                "--revision", dest="commit", help="full commit SHA (default: session pin or tip)"
+            )
         if action == "open":
             cmd.add_argument("--file", dest="path", required=True)
             cmd.add_argument("--line", type=int)
@@ -78,10 +83,11 @@ def _explorer(args: argparse.Namespace) -> None:
     url = "/api/explorer/commands"
     if args.repo:
         url += "?repo=" + args.repo[1:]
+    url = session_cli.scoped(url, args)
     payload = {
         name: value
         for name, value in vars(args).items()
-        if name not in {"command", "port", "repo", "repos"} and value is not None
+        if name not in {"command", "port", "repo", "repos", "session"} and value is not None
     }
     if args.action == "switch":
         payload["alias"] = args.alias.removeprefix("@")
@@ -128,6 +134,8 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
     _explorer_parser(sub)
     selection = sub.add_parser("selection", help="read the local Explorer selection as JSON")
     selection.add_argument("--port", type=int, default=8000)
+    selection.add_argument("--session")
+    session_cli.add_commands(sub)
     if client_only:
         return parser
 
@@ -440,7 +448,7 @@ def _selection(args: argparse.Namespace) -> None:
         raise InvalidArgumentError("invalid Explorer port")
     client = HTTPConnection("127.0.0.1", args.port, timeout=10)
     try:
-        client.request("GET", "/api/selection")
+        client.request("GET", session_cli.scoped("/api/selection", args))
         response = client.getresponse()
         # Leave room for eight pinned excerpts alongside a full graph selection.
         limit = 4 * 1024 * 1024
@@ -468,9 +476,12 @@ def main(argv: Sequence[str] | None = None, *, static_dir: Path | None = None) -
         command = argv[2:]
     elif argv and argv[0].startswith("--repo="):
         command = argv[1:]
-    client_only = bool(command and command[0] in {"explorer", "selection"})
+    client_only = bool(command and command[0] in {"explorer", "selection", "context", "session"})
     args = build_parser(client_only=client_only).parse_args(argv)
     try:
+        if args.command in {"context", "session"}:
+            session_cli.run(args)
+            return 0
         if args.command == "explorer":
             _explorer(args)
             return 0

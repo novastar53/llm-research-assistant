@@ -6,7 +6,7 @@ import asyncio
 import json
 import secrets
 from collections.abc import AsyncIterator
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
@@ -17,6 +17,9 @@ from .models import HEX_PATTERN, ID_PATTERN
 from .repository import ResearchRepository
 from .search import IMAGE_SUFFIXES
 from .secret_paths import is_secret_path
+
+if TYPE_CHECKING:
+    from .sessions import Sessions
 
 ACK_TIMEOUT = 12
 ExperimentId = Annotated[str, Field(pattern=ID_PATTERN.pattern)]
@@ -119,6 +122,13 @@ class Navigator:
         self.receipt: asyncio.Future[bool] | None = None
         self.destination: str | None = None
 
+    def disconnect(self) -> None:
+        if self.tab and self.tab.events.empty():
+            self.tab.events.put_nowait("")
+        self.tab = None
+        if self.receipt and not self.receipt.done():
+            self.receipt.set_result(False)
+
     def connect(self, alias: str, resume: str | None = None) -> StreamingResponse:
         if resume is not None:
             # Only a requested repository switch may transfer the active connection.
@@ -169,7 +179,9 @@ class Navigator:
         self.receipt.set_result(receipt.ok)
         return {"ok": True}
 
-    async def send(self, command: Command, expected: str | None) -> dict[str, Any]:
+    async def send(
+        self, command: Command, expected: str | None, *, target: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         tab = self.tab
         if tab is None:
             raise NavigationError("enable Follow agent in the Explorer tab first")
@@ -184,7 +196,7 @@ class Navigator:
         request_id = self.request_id = secrets.token_hex(16)
         try:
             repo = self.repositories[tab.alias]
-            payload = await asyncio.to_thread(validate_target, repo, command)
+            payload = target or await asyncio.to_thread(validate_target, repo, command)
             if tab is not self.tab:
                 raise NavigationError("the following tab disconnected")
             if isinstance(command, Switch) and command.alias != tab.alias:
@@ -217,9 +229,14 @@ class Navigator:
 
 
 def register_navigation(
-    app: FastAPI, repositories: dict[str, ResearchRepository], configured: bool
+    app: FastAPI, repositories: dict[str, ResearchRepository], configured: bool, sessions: Sessions
 ) -> None:
     navigator = Navigator(repositories, configured)
+
+    def channel(request: Request) -> Navigator:
+        if "session" in request.query_params:
+            return sessions.get(request).navigator
+        return navigator
 
     def scope(request: Request) -> str:
         if configured and "repo" not in request.query_params:
@@ -230,12 +247,42 @@ def register_navigation(
     async def events(request: Request, resume: str | None = None) -> StreamingResponse:
         if "text/event-stream" not in request.headers.get("accept", ""):
             raise InvalidArgumentError("expected an EventSource connection")
-        return navigator.connect(scope(request), resume)
+        return channel(request).connect(scope(request), resume)
 
     @app.post("/api/explorer/commands")
     async def send(request: Request, body: Command) -> dict[str, Any]:
-        return await navigator.send(body, request.query_params.get("repo"))
+        if "session" not in request.query_params:
+            return await navigator.send(body, request.query_params.get("repo"))
+        item = sessions.get(request)
+        if isinstance(body, Switch):
+            raise InvalidArgumentError(
+                "research sessions stay in one repository; choose another session"
+            )
+        revision = item.revision
+        nav = item.navigator
+        tab = nav.tab
+        if isinstance(body, (Show, Open)) and body.commit is None:
+            for selected in item.research.experiments:
+                if selected.id == body.id:
+                    body = body.model_copy(update={"commit": selected.commit})
+                    break
+        payload = await asyncio.to_thread(validate_target, item.repo, body)
+        if sessions.get(request) is not item or tab is not nav.tab or revision != item.revision:
+            raise NavigationError("research context changed while resolving the command")
+        if tab is None:
+            result = {
+                "ok": True,
+                "action": body.action,
+                "alias": item.configured_alias,
+                "commit": payload.get("commit"),
+            }
+        else:
+            result = await nav.send(body, item.configured_alias, target=payload)
+        if revision == item.revision and request.state.order > item.view_order:
+            item.view_order = request.state.order
+            item.view = payload
+        return {**result, "displayed": tab is not None}
 
     @app.post("/api/explorer/ack")
     async def acknowledge(request: Request, body: Receipt) -> dict[str, bool]:
-        return navigator.acknowledge(scope(request), body)
+        return channel(request).acknowledge(scope(request), body)

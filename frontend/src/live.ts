@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { sessionApi } from './sessions'
 import { api, ApiClientError } from './api'
 import type { Excerpt } from './evidence'
 import type { ExplorerState } from './state'
@@ -27,7 +28,7 @@ const delays = [5000, 10000, 30000, 60000]
 
 export function useLive(
   state: ExplorerState, refresh: () => void, busy: boolean, excerpt?: Excerpt,
-  pins?: Excerpt[], navigationRequest?: string,
+  pins?: Excerpt[], navigationRequest?: string, session?: string, suspended = false,
 ) {
   const [live, setLive] = useState(true)
   const [offline, setOffline] = useState(false)
@@ -36,8 +37,9 @@ export function useLive(
   const { graph, selection, stale } = state
   const [accepted, setAccepted] = useState<string | null>(null)
   const experiments = useMemo(() => snapshot({ graph, selection }), [graph, selection])
-  const payload = useMemo(() => graph ? JSON.stringify({ experiments, excerpt, pins }) : null,
-    [graph, experiments, excerpt, pins])
+  const focus = session ? state.selectedId : undefined
+  const payload = useMemo(() => graph && !suspended ? JSON.stringify({ experiments, excerpt, pins, focus }) : null,
+    [graph, experiments, excerpt, pins, focus, suspended])
   useEffect(() => {
     setExcerptError('')
     if (!payload) return
@@ -45,11 +47,14 @@ export function useLive(
     let sequence = 0
     let retry: number | undefined
     function send() {
-      if (!active || document.hidden || !document.hasFocus()) return
+      if (!active || (!session && (document.hidden || !document.hasFocus()))) return
       window.clearTimeout(retry)
       const current = ++sequence
       const { experiments, excerpt, pins } = JSON.parse(payload!)
-      void publishSelection(experiments, excerpt, pins).then(() => {
+      const share = (value?: Excerpt) => session
+        ? sessionApi.update(session, { experiments, excerpt: value, pinned_excerpts: pins, focus: focus ?? null })
+        : publishSelection(experiments, value, pins)
+      void share(excerpt).then(() => {
         if (!active || sequence !== current) return
         setAccepted(payload)
         setExcerptError('')
@@ -58,7 +63,7 @@ export function useLive(
         if (!excerpt || !(error instanceof ApiClientError) || error.status >= 500) throw error
         // Replace an older quotation even when the new excerpt is refused.
         setExcerptError((excerpt.type ? 'Result' : 'Text') + ' not shared. ' + error.message)
-        if (!document.hidden && document.hasFocus()) return publishSelection(experiments, undefined, pins)
+        if (!document.hidden && document.hasFocus()) return share()
       }).then(() => {
         if (active && sequence === current) setSyncError(false)
       }).catch(() => {
@@ -68,15 +73,15 @@ export function useLive(
       })
     }
     send()
-    window.addEventListener('focus', send)
-    document.addEventListener('visibilitychange', send)
+    if (!session) window.addEventListener('focus', send)
+    if (!session) document.addEventListener('visibilitychange', send)
     return () => {
       active = false
       window.clearTimeout(retry)
       window.removeEventListener('focus', send)
       document.removeEventListener('visibilitychange', send)
     }
-  }, [payload])
+  }, [payload, session, focus])
 
   // A full reload temporarily disables this effect. Preserve its retry
   // interval across failed reloads, but start fresh after a successful one.

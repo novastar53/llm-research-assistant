@@ -104,20 +104,29 @@ only build and verify. They cannot publish a release.
 ### Open in Agent
 
 1. Install and sign in to the Codex CLI or Claude Code on your Mac. Check that
-   `codex` or `claude` works in Terminal. For Scientist’s research instructions,
-   enable the matching skill under **Preferences → Agent Integration**.
-2. Click the repository box on the canvas to make it active. Choose **Open in
-   Agent…** in the window title bar or **File → Open in Agent…** (⇧⌘A).
-3. Confirm the folder shown and choose **Codex** or **Claude Code**. Explorer
-   starts an interactive session in Terminal with the bundled `scientist`
-   first on PATH. This also works for a standalone repository. No global CLI
-   link is needed for sessions started here.
+   `codex` or `claude` works in Terminal.
+2. Activate a repository on the canvas. Select an experiment, several
+   experiments or leave the graph clear for a repository-wide question.
+   Pick the commit you want to inspect. Choose **Open in Agent…** in the
+   title bar or **File → Open in Agent…** (⇧⌘A).
+3. Confirm the folder and choose **Codex** or **Claude Code**. Each launch
+   creates a separate [research session](#research-sessions) and starts
+   Terminal in that folder with the bundled `scientist` first on PATH and
+   `SCIENTIST_SESSION` set. No global installation is required.
 
-Try asking “Use research-explorer to inspect my selection.” Keep Explorer
-open for live selection and navigation. The agent starts in the working
-folder on its current branch. Viewing an older commit does not check it out.
-Explorer sends no prompt, grants no permissions and starts no experiments.
-Changing the active repository later leaves the session in its original folder.
+Try asking “What’s the status of this experiment?” With **Load the bundled
+research skill** checked (the default), the launcher supplies the workflow
+as Codex's per-launch `developer_instructions` or appends it to Claude Code's
+system prompt. Uncheck it to keep an existing Codex developer instruction
+setting. The session is available either way. The workflow asks the agent
+to run `scientist context` first. Agents can still choose their own tools.
+Evidence stays out of launch arguments. No task is submitted automatically.
+
+Keep Explorer running. The agent starts on the folder's existing branch.
+Explorer never checks out a revision, changes repository instructions,
+grants permissions or starts a run. For simultaneous edits, use a separate
+Git worktree and branch for each writer. Sessions isolate selections and
+navigation. They share the files in a checkout.
 
 The launcher uses absolute directories on your Terminal PATH and common
 local install locations. If the CLI is missing, check its installation and
@@ -802,9 +811,82 @@ Pass `--revision FULL_SHA` for historical evidence and `--base-url URL` to
 override `http://127.0.0.1:8000`. Use an alias with a shared Explorer and
 a path with a single-repository Explorer. Generating a link works offline.
 
+### Research sessions
+
+Each session belongs to one repository. Open **Sessions** to see names,
+repositories and short IDs. Select a session to restore its selection and
+latest requested view. Switching sessions turns following off. Choose
+**Independent exploration** to leave the session without closing it.
+
+- `scientist context` returns the session's repository, selection revision,
+  `research` and `view`. Each entry in `research.selected` has an experiment
+  ID, branch and full commit. Use `research.focus` for “this experiment”
+  and the full set for comparisons. Ask when a single target is ambiguous.
+  A clear selection means repository scope. The selected excerpt and
+  comparison pins are resolved from Git when read.
+- A manual selection updates that session. Agent navigation updates `view`
+  independently. Enable **Follow agent** for live navigation in one tab
+  per session. **Return to selection** restores the original commits and
+  focus after a tour. Background commands retain just the latest validated
+  request and report `displayed: false`. Reopen that session to see it.
+- `show` and `open` use the selected commit if present, otherwise the branch
+  tip. An explicit `--revision FULL_SHA` wins. Use another session to work
+  in another repository. A named session rejects `explorer switch`.
+
+#### Start Codex or Claude Code independently
+
+From an authorized research checkout with Scientist on PATH, these commands
+work with Explorer closed and no `SCIENTIST_SESSION` set.
+
+```sh
+scientist context
+scientist context --experiment 01-neuron-ablation
+scientist graph
+scientist runs 01-neuron-ablation
+```
+
+The first command reports repository scope even if the working tree is
+on another experiment. Add `--revision FULL_SHA` to the second command to
+resolve a historical commit. Use `git show FULL_SHA:experiment.md` and
+`git grep PATTERN FULL_SHA` for the actual evidence. Compare the manifest,
+journal and saved results with any registered runs.
+
+For collaboration, start Explorer and run the following from the checkout
+root. You can also prefix `session create` with `scientist --repo @ALIAS`
+in place of `scientist` to address a configured repository.
+
+```sh
+scientist session create --name "Ablation review" --experiment 01-neuron-ablation
+scientist session list
+```
+
+Use the full returned ID in place of `SESSION_ID`. An agent with separate
+shell invocations can keep passing the ID explicitly.
+
+```sh
+scientist context --session SESSION_ID
+scientist selection --session SESSION_ID
+scientist explorer --session SESSION_ID open 01-neuron-ablation --file experiment.md
+```
+
+To intentionally share an existing session, use `scientist session attach SESSION_ID`.
+Both create and attach print an `environment` object. They cannot change the
+parent shell. In a dedicated terminal, `export SCIENTIST_SESSION=SESSION_ID`
+before launching an agent. An explicit `--session` overrides that variable.
+Use `unset SCIENTIST_SESSION` to detach and `scientist session close SESSION_ID`
+to remove the session for everyone. For a custom port pass `--port N` on
+each client command. Graph, run and editing commands still require the
+correct working directory or `--repo`.
+
+Sessions stay in server memory (64 maximum) until closed, idle for 24 hours
+without a follower or the server restarts. Missing sessions and invalid
+research pins fail explicitly. Session IDs route requests between local
+clients. Other local processes can list and access them. Keep the Explorer
+on loopback on a trusted single-user machine.
+
 ### Live updates and agent selection
 
-With the Explorer running, select experiments in the browser. In another
+Outside named sessions, select experiments in a focused Explorer tab. In another
 terminal on the same machine run `scientist selection` (or
 `scientist selection --port 9000` for a custom port). This reads the last
 selection published by a focused tab or by an explicit agent navigation,
@@ -964,17 +1046,17 @@ at the exact commit requested.
 - **graph** returns to the experiment graph with the selection intact.
   **clear** also clears the selection. Targeted navigation clears search
   and filters and expands branches as needed to reveal the targets.
-- **switch** requires a configured alias and browser session storage. It
+- **switch** works outside named sessions. It requires a configured alias and browser session storage. It
   continues following in the same tab once the destination loads. Commands
   normally target the following tab. Use `scientist --repo @compression
   explorer show double-q` to fail if that tab is on another repository.
 
 Following is off by default and independent of **Live updates**. Uncheck
 **Follow agent** or choose **Stop following** in the reader to disconnect.
-Ordinary reloads and connection failures also end the session. Only one
-command can be in flight. The CLI waits up to 12 seconds after dispatch for
-the app to accept the command. The viewport may still be animating. A missing
-tab, failed load or timeout returns a nonzero exit code. Commands are never
+Ordinary reloads and connection failures also stop following. Only one
+command per channel can be in flight. The CLI waits up to 12 seconds after dispatch for
+the app to accept the command. The viewport may still be animating. An unscoped command with no following tab, a failed load or a timeout
+returns a nonzero exit code. Commands are never
 replayed on reconnect.
 
 Keep the server on loopback. Any process on the same machine can request

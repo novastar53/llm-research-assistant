@@ -55,6 +55,7 @@ struct Smoke {
             let page = delegate.page.view
             let script = """
                 location.pathname === '/repos/lab' &&
+                typeof window.startResearchSession === 'function' &&
                 document.querySelector('h1')?.textContent === 'Research Explorer' &&
                 document.querySelector('.repository-name')?.textContent.trim() === 'lab' &&
                 [...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Runs')
@@ -64,19 +65,26 @@ struct Smoke {
                 guard value as? Bool == true else { return check(delegate) }
                 let window = delegate.window!
                 precondition(window.isVisible && page.window === window)
-                try! verifyAgentLaunch(delegate)
-                window.performClose(nil)
-                precondition(!window.isVisible)
-                verifyActivity(activity, delegate)
-
-                _ = delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
-                precondition(window.isVisible && page.window === window)
-                precondition(page.url?.path == "/repos/lab")
-                print("Verified WebKit, repository routing, monitoring, close and reopen")
-                delegate.openPreferences()
-                edit(delegate)
+                Task { @MainActor in
+                    let id = try! await delegate.startResearchSession(.codex, in: delegate.activeRepository!)
+                    try! verifyAgentLaunch(delegate, session: id)
+                    continueSmoke(delegate, activity, page, window)
+                }
             }
         }
+    }
+
+    static func continueSmoke(_ delegate: AppDelegate, _ activity: ActivityMenu, _ page: WKWebView, _ window: NSWindow) {
+        window.performClose(nil)
+        precondition(!window.isVisible)
+        verifyActivity(activity, delegate)
+
+        _ = delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        precondition(window.isVisible && page.window === window)
+        precondition(page.url?.path == "/repos/lab")
+        print("Verified WebKit, repository routing, monitoring, close and reopen")
+        delegate.openPreferences()
+        edit(delegate)
     }
 
     static func verifyActivity(_ activity: ActivityMenu, _ delegate: AppDelegate) {
@@ -209,7 +217,7 @@ extension Smoke {
 }
 
 extension Smoke {
-    static func verifyAgentLaunch(_ delegate: AppDelegate) throws {
+    static func verifyAgentLaunch(_ delegate: AppDelegate, session: String) throws {
         let file = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "File" })?.submenu
         precondition(file?.item(withTitle: "Open in Agent…")?.action == #selector(AppDelegate.openInAgent))
         precondition(delegate.window.titlebarAccessoryViewControllers.contains {
@@ -238,13 +246,13 @@ extension Smoke {
         let resources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")
         for agent in LocalAgent.allCases {
             let stub = tools.appendingPathComponent(agent.rawValue)
-            let script = "#!/bin/sh\n[ \"$#\" = 0 ] && [ \"$PWD\" = \"$EXPECTED\" ] && [ \"$(command -v scientist)\" = \"$CLI\" ]\n"
+            let script = "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$SCIENTIST_SESSION\" = \"$SESSION\" ] && [ \"$PWD\" = \"$EXPECTED\" ] && [ \"$(command -v scientist)\" = \"$CLI\" ]\n"
             try Data(script.utf8).write(to: stub)
             try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
-            let command = try repo.prepare(agent, resources: resources)
+            let command = try repo.prepare(agent, resources: resources, session: session, instructions: true)
             let process = Process()
             process.executableURL = command
-            process.environment = ["HOME": tools.path, "PATH": tools.path, "EXPECTED": repo.path,
+            process.environment = ["HOME": tools.path, "SESSION": session, "PATH": tools.path, "EXPECTED": repo.path,
                                    "CLI": resources.appendingPathComponent("Agent/scientist").path]
             try process.run()
             process.waitUntilExit()

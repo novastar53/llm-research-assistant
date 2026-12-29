@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import WebKit
 
 enum LocalAgent: String, CaseIterable {
     case codex, claude
@@ -40,17 +41,18 @@ struct AgentRepository: Equatable {
 
     /// Terminal opens an unmodified script from the app. Paths travel separately as
     /// data, in a private directory for this single invocation.
-    func prepare(_ agent: LocalAgent, resources: URL) throws -> URL {
+    func prepare(_ agent: LocalAgent, resources: URL, session: String, instructions: Bool) throws -> URL {
         let files = FileManager.default
         let tools = resources.appendingPathComponent("Agent")
-        guard available, !tools.path.contains(":"), tools.path.rangeOfCharacter(from: .controlCharacters) == nil,
+        guard session.wholeMatch(of: #/[0-9a-f]{32}/#) != nil,
+              available, !tools.path.contains(":"), tools.path.rangeOfCharacter(from: .controlCharacters) == nil,
               files.isExecutableFile(atPath: tools.appendingPathComponent("scientist").path)
         else { throw CocoaError(.fileReadNoPermission) }
         let folder = files.temporaryDirectory.appendingPathComponent("research-explorer-" + UUID().uuidString)
         try files.createDirectory(at: folder, withIntermediateDirectories: false,
                                   attributes: [.posixPermissions: 0o700])
         do {
-            try Data("\(path)\n\(tools.path)\n".utf8).write(to: folder.appendingPathComponent("target"))
+            try Data("\(path)\n\(tools.path)\n\(session)\n\(instructions ? 1 : 0)\n".utf8).write(to: folder.appendingPathComponent("target"))
             let command = folder.appendingPathComponent(agent.rawValue + ".command")
             try files.copyItem(at: tools.appendingPathComponent("open-agent.sh"), to: command)
             return command
@@ -91,11 +93,16 @@ extension AppDelegate {
         let alert = NSAlert()
         alert.messageText = "Open \(repo.alias.isEmpty ? URL(fileURLWithPath: repo.path).lastPathComponent : repo.alias) in Agent"
         let missing = LocalAgent.allCases.filter { !$0.hasSkill(home: FileManager.default.homeDirectoryForCurrentUser) }
-        alert.informativeText = "\(repo.path)\n\nStart a new Terminal session here with Scientist on PATH. Your agent’s usual permissions apply. No prompt will be sent."
+        alert.informativeText = "\(repo.path)\n\nStart a separate session with your research selection and Scientist on PATH. Follow Agent stays off. No question is submitted."
         if !missing.isEmpty {
-            alert.informativeText += "\n\nTo add the research instructions for " +
+            alert.informativeText += "\n\nTo also make the skill available outside Explorer for " +
                 missing.map(\.title).joined(separator: " and ") + ", choose Agent Integration."
         }
+        let instructions = NSButton(checkboxWithTitle: "Load the bundled research skill", target: nil, action: nil)
+        instructions.state = .on
+        instructions.sizeToFit()
+        alert.accessoryView = instructions
+        alert.informativeText += "\n\nIn Codex this replaces any custom developer_instructions for this launch."
         alert.addButton(withTitle: LocalAgent.codex.title)
         alert.addButton(withTitle: LocalAgent.claude.title)
         if !missing.isEmpty { alert.addButton(withTitle: "Agent Integration…") }
@@ -103,8 +110,8 @@ extension AppDelegate {
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
             switch response {
-            case .alertFirstButtonReturn: self.launch(.codex, in: repo)
-            case .alertSecondButtonReturn: self.launch(.claude, in: repo)
+            case .alertFirstButtonReturn: self.launch(.codex, in: repo, instructions: instructions.state == .on)
+            case .alertSecondButtonReturn: self.launch(.claude, in: repo, instructions: instructions.state == .on)
             case .alertThirdButtonReturn where !missing.isEmpty:
                 self.openPreferences()
                 self.preferences?.showingAgents = true
@@ -113,13 +120,34 @@ extension AppDelegate {
         }
     }
 
-    private func launch(_ agent: LocalAgent, in repo: AgentRepository) {
+    func startResearchSession(_ agent: LocalAgent, in repo: AgentRepository) async throws -> String {
+        guard repo == activeRepository else { throw CocoaError(.fileReadUnknown) }
+        let result = try await page.view.callAsyncJavaScript(
+            "return await window.startResearchSession(name, alias)",
+            arguments: ["name": agent.title, "alias": repo.alias], in: nil, in: .page)
+        guard let id = result as? String, repo == activeRepository,
+              id.wholeMatch(of: #/[0-9a-f]{32}/#) != nil else { throw CocoaError(.fileReadUnknown) }
+        return id
+    }
+
+    private func launch(_ agent: LocalAgent, in repo: AgentRepository, instructions: Bool) {
+        Task {
+            do {
+                let id = try await startResearchSession(agent, in: repo)
+                openTerminal(agent, in: repo, session: id, instructions: instructions)
+            } catch {
+                agentMessage("Couldn’t capture your research selection. Refresh the graph and check your selected commits.")
+            }
+        }
+    }
+
+    private func openTerminal(_ agent: LocalAgent, in repo: AgentRepository, session: String, instructions: Bool) {
         guard repo == activeRepository else {
             return agentMessage("The active repository changed. Choose Open in Agent again.")
         }
         do {
             let resources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")
-            let command = try repo.prepare(agent, resources: resources)
+            let command = try repo.prepare(agent, resources: resources, session: session, instructions: instructions)
             let terminal = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
             NSWorkspace.shared.open([command], withApplicationAt: terminal,
                                     configuration: NSWorkspace.OpenConfiguration()) { _, error in

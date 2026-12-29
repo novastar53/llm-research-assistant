@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { settleFeatures } from './settleFeatures'
 import App from './App'
 import { api } from './api'
+import { sessionApi } from './sessions'
 import type { Graph } from './types'
 
 const fitView = vi.hoisted(() => vi.fn())
@@ -274,4 +275,83 @@ it('rejects an agent open without changing selection if the reader module is una
   } finally {
     vi.doUnmock('./Reader')
   }
+})
+
+const session = { id: 'f'.repeat(32), name: 'Codex', alias: null, repository: 'lab', following: false }
+const target = { experiments: [{ id: 'base', commit: old }, { id: 'other', commit: current }], focus: 'base' }
+
+async function chooseSession() {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([session])
+  const picker = host.querySelector<HTMLDetailsElement>('.agent-sessions')!
+  await act(async () => {
+    picker.open = true
+    picker.dispatchEvent(new Event('toggle'))
+  })
+  await act(async () => picker.querySelector<HTMLButtonElement>('[aria-pressed]')!.click())
+  await settleFeatures(host)
+}
+
+it('separates a named agent tour from a multi-selection and restores the historical commit', async () => {
+  vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...session, research: target, view: { initiated_by: 'user' } })
+  const update = vi.spyOn(sessionApi, 'update').mockResolvedValue({})
+  const reset = vi.spyOn(sessionApi, 'reset').mockResolvedValue({})
+  const shared = stream
+  await chooseSession()
+  expect(shared.close).toHaveBeenCalled()
+  expect(toggle().checked).toBe(false)
+  expect(selected().sort()).toEqual(['base', 'other'])
+  await act(async () => toggle().click())
+  expect(stream.url).toBe('/api/explorer/events?session=' + session.id)
+  await act(async () => stream.onopen!())
+  update.mockClear()
+  await send({ action: 'show', id: 'trial', commit: current })
+  await send({ action: 'open', id: 'trial', commit: old, path: 'blog.md', line: 2 })
+  expect(ack.mock.calls.at(-1)![0]).toBe('/api/explorer/ack?session=' + session.id)
+  expect(selected()).toEqual(['trial'])
+  expect(update).not.toHaveBeenCalled()
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === 'Return to selection')!.click())
+  expect(reset).toHaveBeenCalledWith(session.id)
+  expect(selected().sort()).toEqual(['base', 'other'])
+  expect(update).toHaveBeenLastCalledWith(session.id, expect.objectContaining(target))
+  expect(host.querySelector('dialog.reader')).toBeNull()
+})
+
+it('captures research for Open in Agent even while viewing a background agent target', async () => {
+  vi.spyOn(sessionApi, 'read').mockResolvedValue({
+    ...session, research: target,
+    view: { initiated_by: 'agent', request_id: 'abc', action: 'show', id: 'trial', commit: current },
+  })
+  const update = vi.spyOn(sessionApi, 'update').mockResolvedValue({})
+  const next = { ...session, name: 'Claude Code', id: '1'.repeat(32) }
+  const create = vi.spyOn(sessionApi, 'create').mockResolvedValue(next)
+  await chooseSession()
+  expect(selected()).toEqual(['trial'])
+  expect(update).not.toHaveBeenCalled()
+  await expect(window.startResearchSession!('Claude Code', 'other')).rejects.toThrow()
+  expect(create).not.toHaveBeenCalled()
+  await act(async () => { expect(await window.startResearchSession!('Claude Code', '')).toBe(next.id) })
+  expect(create).toHaveBeenCalledWith('Claude Code', expect.objectContaining(target))
+  expect(selected().sort()).toEqual(['base', 'other'])
+  expect(toggle().checked).toBe(false)
+  await act(async () => host.querySelector<HTMLButtonElement>('.session-menu button')!.click())
+  expect(selected()).toEqual([])
+})
+
+it('creates repository scope for an empty selection and never assumes the current branch', async () => {
+  const create = vi.spyOn(sessionApi, 'create').mockResolvedValue(session)
+  vi.spyOn(sessionApi, 'update').mockResolvedValue({})
+  await act(async () => { expect(await window.startResearchSession!('Codex', '')).toBe(session.id) })
+  expect(create).toHaveBeenCalledWith('Codex', expect.objectContaining({ focus: null, experiments: [] }))
+  expect(toggle().checked).toBe(false)
+})
+
+it('does not republish a narrowed selection when a branch disappears on refresh', async () => {
+  vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...session, research: target, view: { initiated_by: 'user' } })
+  const update = vi.spyOn(sessionApi, 'update').mockResolvedValue({})
+  await chooseSession()
+  update.mockClear()
+  vi.mocked(api.graph).mockResolvedValue({ nodes: graph.nodes.slice(1), edges: [] })
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === 'Refresh')!.click())
+  expect(host.textContent).toContain('A selected experiment is missing')
+  expect(update).not.toHaveBeenCalled()
 })

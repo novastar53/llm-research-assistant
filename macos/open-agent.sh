@@ -11,6 +11,8 @@ folder=${0%/*}
 {
   IFS= read -r repo
   IFS= read -r tools
+  IFS= read -r session
+  IFS= read -r instructions
 } < "$folder/target"
 /bin/rm -f "$folder/target" "$0"
 /bin/rmdir "$folder"
@@ -37,4 +39,18 @@ case "$exe" in /*) ;; *) fail "Expected a local executable for $agent." ;; esac
 cd -P "$repo" || fail "Can’t enter the research repository."
 [ "$(pwd -P)" = "$repo" ] || fail "Repository moved. Reopen Research Explorer."
 export PATH="$tools:$PATH"
+case "$session" in *[!0-9a-f]*|'') fail "Invalid Scientist session." ;; esac
+[ "${#session}" = 32 ] || fail "Invalid Scientist session."
+export SCIENTIST_SESSION="$session"
+export SCIENTIST_SKILL_DIR="$tools/research-explorer"
+if [ "$instructions" = 1 ]; then
+  # Only the trusted bundled skill is supplied as instructions. Evidence stays
+  # in Explorer until explicitly read by the agent, never in the launch argv.
+  skill=$(/bin/cat "$SCIENTIST_SKILL_DIR/SKILL.md") || fail "Missing research skill."
+  if [ "$agent" = claude ]; then
+    exec "$exe" --append-system-prompt "$skill"
+  fi
+  # A TOML literal preserves newlines, quotes and backslashes in the fixed skill.
+  exec "$exe" -c "developer_instructions='''$skill'''"
+fi
 exec "$exe"

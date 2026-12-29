@@ -1,0 +1,134 @@
+"""Local session clients. No agent process, Git checkout or shell is controlled here."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
+from typing import Any
+
+from .errors import InvalidArgumentError
+
+
+def session_id(args: argparse.Namespace) -> str | None:
+    value = getattr(args, "session", None)
+    if value is None:
+        value = os.environ.get("SCIENTIST_SESSION")
+    if value is not None and not re.fullmatch("[a-f0-9]{32}", value):
+        raise InvalidArgumentError("invalid research session ID")
+    return value
+
+
+def scoped(url: str, args: argparse.Namespace) -> str:
+    key = session_id(args)
+    return url if key is None else url + ("&" if "?" in url else "?") + "session=" + key
+
+
+def add_commands(sub: argparse._SubParsersAction) -> None:
+    context = sub.add_parser("context", help="read session research or independent Git context")
+    context.add_argument("--session")
+    context.add_argument("--port", type=int, default=8000)
+    session = sub.add_parser("session", help="manage local Explorer research sessions")
+    session.add_argument("--port", type=int, default=8000)
+    actions = session.add_subparsers(dest="action", required=True)
+    for action in ("create", "list", "attach", "close"):
+        cmd = actions.add_parser(action)
+        cmd.add_argument("--port", type=int, default=argparse.SUPPRESS)
+        if action == "create":
+            cmd.add_argument("--name", default="Independent agent")
+        if action in ("attach", "close"):
+            cmd.add_argument("session")
+        if action == "create":
+            cmd.add_argument("--experiment")
+            cmd.add_argument("--revision", dest="commit")
+    context.add_argument("--experiment", help="resolve an explicit experiment offline")
+    context.add_argument("--revision", dest="commit")
+
+
+def request(port: int, url: str, payload: dict | None = None) -> Any:
+    if not 1 <= port <= 65535:
+        raise InvalidArgumentError("invalid Explorer port")
+    client = HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        if payload is None:
+            client.request("GET", url)
+        else:
+            client.request("POST", url, json.dumps(payload), {"Content-Type": "application/json"})
+        response = client.getresponse()
+        limit = 4 * 1024 * 1024
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
+            raise InvalidArgumentError("context exceeds 4 MiB; select fewer experiments")
+        data = json.loads(raw)
+        if response.status != 200:
+            raise InvalidArgumentError(data["error"]["message"])
+        return data
+    except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
+        raise InvalidArgumentError(
+            f"cannot reach Explorer on port {port}; check the session"
+        ) from exc
+    finally:
+        client.close()
+
+
+def independent(args: argparse.Namespace) -> dict:
+    from .cli import _target
+    from .repository import ResearchRepository
+
+    path, alias = _target(args)
+    repo = ResearchRepository(path)
+    selected = []
+    if args.experiment:
+        sha = repo.resolve_revision(args.experiment, commit=args.commit)
+        selected.append(
+            {"id": args.experiment, "branch": "experiments/" + args.experiment, "commit": sha}
+        )
+    elif args.commit:
+        raise InvalidArgumentError("--revision requires --experiment")
+    return {
+        "id": None,
+        "alias": alias,
+        "repository": alias or Path(path).resolve().name,
+        "research": {
+            "focus": args.experiment,
+            "selected": selected,
+            "mode": "single" if selected else "repository",
+        },
+        "view": None,
+    }
+
+
+def run(args: argparse.Namespace) -> None:
+    url = "/api/explorer/"
+    if args.command == "context" and session_id(args) is None:
+        result = independent(args)
+    elif args.command == "session" and args.action == "create":
+        if args.repos:
+            raise InvalidArgumentError("use the running Explorer's repository mapping")
+        payload = {"name": args.name, "experiment": args.experiment, "commit": args.commit}
+        url += "sessions"
+        if args.repo and re.fullmatch(r"@[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", args.repo):
+            url += "?repo=" + args.repo[1:]
+        else:
+            payload["directory"] = str(Path(args.repo or ".").expanduser().resolve())
+        result = request(args.port, url, payload)
+    elif args.repo or args.repos:
+        raise InvalidArgumentError("a session already identifies its repository")
+    elif args.command == "context":
+        if args.experiment or args.commit:
+            raise InvalidArgumentError(
+                "use the session selection or resolve an independent context"
+            )
+        result = request(args.port, scoped(url + "context", args))
+    elif args.action == "list":
+        result = request(args.port, url + "sessions")
+    elif args.action == "attach":
+        result = request(args.port, scoped(url + "context", args))
+    else:
+        result = request(args.port, scoped(url + "sessions/close", args), {})
+    if args.command == "session" and args.action in ("create", "attach"):
+        result["environment"] = {"SCIENTIST_SESSION": result["id"]}
+    print(json.dumps(result, indent=2))

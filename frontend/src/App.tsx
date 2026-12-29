@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 
 import { flushSync } from 'react-dom'
-import { useAgent, type GraphNavigation } from './agent'
+import { clearTransfer, pendingSession, sessionApi, SessionPicker, transfer, type Research, type Session } from './sessions'
+import { useAgent, type GraphNavigation, type Navigation } from './agent'
 import { traversalOptions } from './traversal'
 import { api, isAbortError, toApiError } from './api'
 import { defaults, Progress } from './Filters'
@@ -40,11 +41,37 @@ const MIN_SIDE_WIDTH = 280
 type Theme = 'dark' | 'light'
 type ActiveReader = ReaderSession & { requestId?: number; view?: typeof LazyReader }
 
+// Keep newly chosen tips pinned through live refreshes in a research session.
+function sessionReducer(state: Parameters<typeof reducer>[0], action: Parameters<typeof reducer>[1]) {
+  const next = reducer(state, action)
+  // A deleted branch must invalidate its pin, never silently narrow a comparison.
+  if (action.type === 'graph_loaded' && next.selection.size < state.selection.size) {
+    return { ...next, selection: state.selection, selectedId: state.selectedId, revision: state.revision }
+  }
+  if (!next.graph || ![...next.selection.values()].some(r => r.kind === 'head')) return next
+  return reducer(next, { type: 'restore', experiments: snapshot(next), focus: next.selectedId })
+}
+
 export default function App() {
   const [reader, setReader] = useState<ActiveReader | null>(null)
   const Reader = reader?.view ?? LazyReader
   const [saved] = useState(restoreSession)
-  const [state, dispatch] = useReducer(reducer, saved.state)
+  const [session, setSession] = useState<Session>()
+  const [state, apply] = useReducer(session ? sessionReducer : reducer, saved.state)
+  const [pending] = useState(pendingSession)
+  const [connecting, setConnecting] = useState(Boolean(pending))
+  const [sessionError, setSessionError] = useState('')
+  const independent = useRef<Research | null>(null)
+  // Preserve the exact pins on the first agent move, through the entire tour.
+  const [anchor, setAnchor] = useState<Research | null>(null)
+  const generation = useRef(0)
+  const dispatch = useCallback((action: Parameters<typeof reducer>[1]) => {
+    if (action.type !== 'graph_loaded' && action.type !== 'graph_failed') {
+      generation.current++
+      setAnchor(null)
+    }
+    apply(action)
+  }, [])
   const selectNode = useCallback((id: string, toggle: boolean) => {
     dispatch({ type: toggle ? 'toggle' : 'select', id })
   }, [])
@@ -198,13 +225,45 @@ export default function App() {
 
   const selected = state.graph && state.selectedId !== null ? graphIndex(state.graph).get(state.selectedId) : undefined
   const pin = state.revision.kind === 'pinned' ? state.revision.commit : selected?.commit
+  const lostPin = session && state.graph && [...state.selection.keys()].some(id => !graphIndex(state.graph!).has(id))
   const [evidence, setEvidence] = useState<Evidence | null>(null)
   const excerpt = evidence?.excerpt
   const current = excerpt && (excerpt.id !== state.selectedId || excerpt.commit !== pin) ? null : evidence
   const comparison = useComparison()
   const pins = useMemo(() => comparison.pins.map(item => item.excerpt), [comparison.pins])
   const { live, setLive, offline, syncError, excerptError, canPin } = useLive(
-    state, onRefresh, refreshing || reader !== null, current?.excerpt, pins, navigation?.request)
+    state, onRefresh, refreshing || reader !== null, current?.excerpt, pins, navigation?.request,
+    session?.id, connecting || Boolean(lostPin || (session && anchor)))
+  const reportEvidence = useCallback((value: Evidence | null) => {
+    if (value?.excerpt) {
+      generation.current++
+      setAnchor(null)
+    }
+    setEvidence(value)
+  }, [])
+  const research = useMemo<Research>(() => anchor ?? {
+    experiments: snapshot(state), focus: state.selectedId, excerpt: current?.excerpt, pinned_excerpts: pins,
+  }, [anchor, state, current, pins])
+  function restore(target: Research) {
+    apply({ type: 'restore', experiments: target.experiments, focus: target.focus ?? null })
+    setAnchor(null)
+    setReader(null)
+    const describe = (excerpt: NonNullable<Research['excerpt']>) => ({ excerpt, label: excerpt.id + ' · ' + excerpt.path })
+    setEvidence(target.excerpt ? describe(target.excerpt) : null)
+    comparison.setPins((target.pinned_excerpts ?? []).map(describe))
+    setSearch('')
+    setFilters(defaults)
+    setNavigation({ ids: target.experiments.map(item => item.id), fit: true, request: crypto.randomUUID() })
+  }
+  function returnToSelection() {
+    if (!anchor) return
+    generation.current++
+    restore(anchor)
+    if (session) void sessionApi.reset(session.id).catch(() => setSessionError('Could not reset the agent view.'))
+  }
+  const returnButton = anchor && <button onClick={returnToSelection} title="Restore the experiments and commits you selected">
+    Return to selection
+  </button>
   function read(file: ReadTarget) {
     dispatch({ type: 'select_pinned', id: file.experimentId, commit: file.listing.commit })
     // Reopen even the same file after tab or Markdown mode changes.
@@ -215,6 +274,7 @@ export default function App() {
     }))
   }
   const contextBar = <>
+    {reader && returnButton}
     <EvidenceBar evidence={current} clear={() => setEvidence(null)}
       error={syncError ? 'Agent context out of sync. Retrying…' : excerptError}>
       {current?.excerpt && <PinButton comparison={comparison}
@@ -226,7 +286,8 @@ export default function App() {
   const [filters, setFilters] = useState(saved.filters)
   const latestState = useRef({ state, pins })
   useLayoutEffect(() => { latestState.current = { state, pins } }, [state, pins])
-  const agent = useAgent(initialized && !!state.graph, async (command, signal) => {
+  const navigate = async (command: Navigation, signal: AbortSignal) => {
+    const start = generation.current
     if (command.action === 'switch') return
     const targeted = 'id' in command || 'ids' in command
     // Verify tips even with live updates off or the terminal in focus.
@@ -256,6 +317,7 @@ export default function App() {
       loadReader(),
     ]) : [null]
     if (signal.aborted) return
+    if (start !== generation.current) throw new Error('User changed selection')
     // Apply the complete target before acknowledging. A failed load leaves the old view intact.
     const actions: Parameters<typeof reducer>[1][] = []
     if (reload) {
@@ -281,7 +343,8 @@ export default function App() {
         setSearch('')
         setFilters(defaults)
       }
-      actions.forEach(dispatch)
+      setAnchor(research)
+      actions.forEach(apply)
       setReader(previous => file ? {
         ...file, view, requestId: (previous?.requestId ?? 0) + 1,
         repository: route.alias || graph.repository || 'Repository',
@@ -291,20 +354,86 @@ export default function App() {
         (command.action === 'highlight' && command.fit) })
     })
     // The user may have focus in a terminal. Publish explicit selection changes there too.
-    if (current?.excerpt || 'id' in command || command.action === 'highlight' || command.action === 'clear') {
+    if (!session && (current?.excerpt || 'id' in command || command.action === 'highlight' || command.action === 'clear')) {
       const latest = latestState.current
       await publishSelection(snapshot(latest.state), undefined, latest.pins)
     }
+  }
+  const agent = useAgent(initialized && !!state.graph && !connecting, navigate, session?.id)
+
+  function detach() {
+    generation.current++
+    agent.follow(false)
+    setSession(undefined)
+    setSessionError('')
+    if (independent.current) restore(independent.current)
+    independent.current = null
+  }
+  async function connect(item?: Session) {
+    if (!item) return detach()
+    if ((item.alias ?? '') !== route.alias) {
+      try { transfer(item.id, item.alias ?? '') }
+      catch { setSessionError('Open the repository first, then choose the session.') }
+      return
+    }
+    agent.follow(false)
+    setConnecting(true)
+    setSessionError('')
+    const start = ++generation.current
+    try {
+      const saved = await sessionApi.read(item.id)
+      if (generation.current !== start) return
+      const target = saved.research
+      if (target.experiments.some(e => !graphIndex(state.graph!).has(e.id))) {
+        throw new Error('Refresh the graph before opening this session.')
+      }
+      independent.current ??= research
+      flushSync(() => {
+        restore(target)
+        setSession(saved)
+      })
+      if (saved.view.initiated_by === 'agent') {
+        await latestNavigate.current({ ...saved.view, request_id: crypto.randomUUID() }, new AbortController().signal)
+      }
+    } catch {
+      setSessionError('Could not restore this session or view. Refresh the graph or choose another session.')
+    } finally { setConnecting(false) }
+  }
+  const latestNavigate = useRef(navigate)
+  const transferStarted = useRef(false)
+  useLayoutEffect(() => {
+    latestNavigate.current = navigate
+    if (!initialized || !state.graph) return
+    if (pending && !transferStarted.current) {
+      transferStarted.current = true
+      clearTransfer()
+      void connect({ id: pending, alias: route.alias, repository: route.alias, name: '', following: false })
+    }
+    // Native Open in Agent requests a fresh session. No native command handler is exposed to the page.
+    window.startResearchSession = async (name, alias) => {
+      if (alias !== route.alias || connecting || state.stale || linkError) throw new Error('Wait for a valid graph')
+      const start = ++generation.current
+      const created = await sessionApi.create(name, research)
+      if (generation.current !== start) throw new Error('Selection changed')
+      independent.current ??= research
+      agent.follow(false)
+      setSessionError('')
+      if (anchor) restore(research)
+      else apply({ type: 'restore', experiments: research.experiments, focus: research.focus })
+      setSession(created)
+      return created.id
+    }
+    return () => { delete window.startResearchSession }
   })
   const link = selected && pin ? experimentLink(selected.manifest.id, pin) : ''
   useEffect(() => {
-    if (!state.graph || !route.alias) return
+    if (!state.graph || !route.alias || session || anchor || connecting) return
     try {
       sessionStorage.setItem(sessionKey, JSON.stringify({
         selection: [...state.selection], selectedId: state.selectedId, search, filters,
       }))
     } catch { /* Storage is optional. */ }
-  }, [state.graph, state.selection, state.selectedId, filters, search])
+  }, [state.graph, state.selection, state.selectedId, filters, search, session, anchor, connecting])
 
   useEffect(() => {
     if (opened.current && !linkError && route.experiment && !reader) {
@@ -342,8 +471,10 @@ export default function App() {
             <input type="checkbox" checked={live} onChange={e => setLive(e.target.checked)} />
             Live updates
           </label>
+          {state.graph && <SessionPicker active={session} busy={connecting} change={connect} />}
+          {returnButton}
           {state.graph && <label title="Let a local coding agent navigate this tab. No desktop access.">
-            <input type="checkbox" checked={agent.enabled} disabled={!initialized}
+            <input type="checkbox" checked={agent.enabled} disabled={!initialized || connecting}
               onChange={event => agent.follow(event.target.checked)} />
             Follow agent{agent.enabled && !agent.connected ? ' (connecting…)' : ''}
           </label>}
@@ -365,6 +496,8 @@ export default function App() {
           </button>
         </div>
       </header>
+      {lostPin && <div role="alert" className="error">A selected experiment is missing. Restore it or clear the selection to resume sharing.</div>}
+      {sessionError && <div role="alert" className="error">{sessionError}</div>}
       {agent.message && <div role="status" className="error">{agent.message}</div>}
       {live && offline && <div role="status">Live updates unavailable. Retrying…</div>}
       {syncError && <div role="status">Agent selection out of sync. Retrying…</div>}
@@ -480,7 +613,7 @@ export default function App() {
                   onClose={() => dispatch({ type: 'deselect' })}
                 />
                 <FilePanel
-                  onEvidence={reader ? undefined : setEvidence}
+                  onEvidence={reader ? undefined : reportEvidence}
                   key={`files:${selected.manifest.id}:${pin}`}
                   experimentId={selected.manifest.id}
                   revision={{ kind: 'pinned', commit: pin! }}
@@ -543,7 +676,7 @@ export default function App() {
         }} />}
       {!reader && contextBar}
       {reader && <Reader key={reader.requestId}
-        onEvidence={setEvidence} contextBar={contextBar}
+        onEvidence={reportEvidence} contextBar={contextBar}
         stopFollowing={agent.enabled ? () => agent.follow(false) : undefined}
         session={reader} onClose={() => setReader(null)} />}
     </div></ActiveExcerpt.Provider>
