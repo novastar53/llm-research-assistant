@@ -249,6 +249,14 @@ extension Smoke {
 
 extension Smoke {
     static func verifyAgentLaunch(_ delegate: AppDelegate, session: String, revision: Int) throws {
+        let controls = AgentLaunchControls()
+        precondition(controls.options.instructions && controls.options.briefing)
+        controls.skill.state = .off
+        precondition(!controls.options.instructions && controls.options.briefing)
+        controls.skill.state = .on
+        controls.briefing.state = .off
+        precondition(controls.options.instructions && !controls.options.briefing)
+        controls.briefing.state = .on
         let menus = NSApp.mainMenu!.items.compactMap { $0.submenu }
         let menu = menus.first { $0.title == "Agent" }!
         let launch = menu.item(withTitle: "Open in Agent…")!
@@ -289,10 +297,19 @@ extension Smoke {
             ?? files.homeDirectoryForCurrentUser.appendingPathComponent(".local/state").path
         for agent in LocalAgent.allCases {
             let stub = tools.appendingPathComponent(agent.rawValue)
-            let script = "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$SCIENTIST_SESSION\" = \"$SESSION\" ] && [ \"$SCIENTIST_OWNER_SESSION\" = \"$SESSION\" ] && [ \"$PWD\" = \"$EXPECTED\" ] && [ \"$(command -v scientist)\" = \"$CLI\" ]\n"
+            let script = """
+            #!/bin/sh
+            set -eu
+            [ "$#" = 3 ]
+            case "$3" in *"scientist context"*) ;; *) exit 1 ;; esac
+            [ "$SCIENTIST_SESSION" = "$SESSION" ]
+            [ "$SCIENTIST_OWNER_SESSION" = "$SESSION" ]
+            [ "$PWD" = "$EXPECTED" ]
+            [ "$(command -v scientist)" = "$CLI" ]
+            """
             try Data(script.utf8).write(to: stub)
             try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
-            let command = try repo.prepare(agent, resources: resources, session: session, revision: revision, instructions: true)
+            let command = try repo.prepare(agent, resources: resources, session: session, revision: revision, options: controls.options)
             let process = Process()
             process.executableURL = command
             process.environment = ["HOME": tools.path, "XDG_STATE_HOME": state, "SESSION": session, "PATH": tools.path, "EXPECTED": repo.path,

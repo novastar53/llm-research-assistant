@@ -14,11 +14,13 @@ folder=${0%/*}
   IFS= read -r session
   IFS= read -r instructions
   IFS= read -r revision || revision=
+  IFS= read -r briefing || briefing=
 } < "$folder/target"
 /bin/rm -f "$folder/target" "$0"
 /bin/rmdir "$folder"
 
 case "$revision" in ''|0*|*[!0-9]*) fail "Invalid Scientist session revision." ;; esac
+case "$instructions:$briefing" in 0:0|0:1|1:0|1:1) ;; *) fail "Invalid agent launch options." ;; esac
 unset CDPATH
 case "$repo" in /*) ;; *) fail "Invalid repository folder." ;; esac
 [ -e "$repo/.git" ] && [ -x "$tools/scientist" ] || fail "Check the repository and Research Explorer installation."
@@ -46,14 +48,31 @@ case "$session" in *[!0-9a-f]*|'') fail "Invalid Scientist session." ;; esac
 export SCIENTIST_SESSION="$session"
 export SCIENTIST_SKILL_DIR="$tools/research-explorer"
 set -- session attach "$session" --agent "$exe" --expect-revision "$revision"
+# Only app-owned text travels in argv. Resolve the selection through Scientist
+# after it checks the revision and claims the session lock.
+if [ "$instructions" = 1 ] || [ "$briefing" = 1 ]; then
+  set -- "$@" --agent-args
+fi
 if [ "$instructions" = 1 ]; then
-  # Only the trusted bundled skill is supplied as instructions. Evidence stays
-  # in Explorer until explicitly read by the agent, never in the launch argv.
   skill=$(/bin/cat "$SCIENTIST_SKILL_DIR/SKILL.md") || fail "Missing research skill."
+  [ -n "$skill" ] || fail "Empty research skill."
   if [ "$agent" = claude ]; then
-    exec "$tools/scientist" "$@" --agent-args --append-system-prompt "$skill"
+    set -- "$@" --append-system-prompt "$skill"
+  else
+    # A TOML literal preserves newlines, quotes and backslashes in the fixed skill.
+    set -- "$@" -c "developer_instructions='''$skill'''"
   fi
-  # A TOML literal preserves newlines, quotes and backslashes in the fixed skill.
-  exec "$tools/scientist" "$@" --agent-args -c "developer_instructions='''$skill'''"
+fi
+if [ "$briefing" = 1 ]; then
+  prompt=$(/bin/cat "$tools/agent-briefing.md") || fail "Missing startup briefing."
+  [ -n "$prompt" ] || fail "Empty startup briefing."
+  if [ "$instructions" = 1 ]; then
+    workflow='Read the research-explorer skill at "$SCIENTIST_SKILL_DIR/SKILL.md" and its workflow at "$SCIENTIST_SKILL_DIR/references/AGENTS.md" before inspecting evidence.'
+    prompt="$workflow
+
+$prompt"
+  fi
+  # A positional first turn keeps both agents interactive.
+  set -- "$@" "$prompt"
 fi
 exec "$tools/scientist" "$@"

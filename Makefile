@@ -6,7 +6,7 @@ STEP := python3 macos/dev_build.py
 WEB_DEPS := frontend/package.json frontend/package-lock.json
 NATIVE := $(filter-out macos/Smoke.swift macos/stop-dev.swift,$(wildcard macos/*.swift)) \
 	macos/Info.plist macos/build-app.sh macos/install.sh macos/agent-cli.sh \
-	macos/open-agent.sh macos/agent-instructions.md docs/images/robot-scientist-banner.png \
+	macos/open-agent.sh macos/agent-instructions.md macos/agent-briefing.md docs/images/robot-scientist-banner.png \
 	AGENTS.md README.md docs/rex.md docs/runpod.md
 
 check-mac:

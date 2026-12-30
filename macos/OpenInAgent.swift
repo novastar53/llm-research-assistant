@@ -14,6 +14,33 @@ enum LocalAgent: String, CaseIterable {
     }
 }
 
+struct AgentLaunchOptions {
+    let instructions: Bool
+    let briefing: Bool
+}
+
+@MainActor
+final class AgentLaunchControls {
+    let skill = NSButton(checkboxWithTitle: "Load the bundled research skill", target: nil, action: nil)
+    let briefing = NSButton(checkboxWithTitle: "Start with a research briefing", target: nil, action: nil)
+    let view = NSStackView()
+
+    init() {
+        skill.state = .on
+        briefing.state = .on
+        view.addArrangedSubview(skill)
+        view.addArrangedSubview(briefing)
+        view.orientation = .vertical
+        view.alignment = .leading
+        view.spacing = 6
+        view.setFrameSize(view.fittingSize)
+    }
+
+    var options: AgentLaunchOptions {
+        AgentLaunchOptions(instructions: skill.state == .on, briefing: briefing.state == .on)
+    }
+}
+
 struct AgentRepository: Equatable {
     let alias: String
     let path: String
@@ -44,7 +71,7 @@ struct AgentRepository: Equatable {
 
     /// Terminal opens an unmodified script from the app. Paths travel separately as
     /// data, in a private directory for this single invocation.
-    func prepare(_ agent: LocalAgent, resources: URL, session: String, revision: Int, instructions: Bool) throws -> URL {
+    func prepare(_ agent: LocalAgent, resources: URL, session: String, revision: Int, options: AgentLaunchOptions) throws -> URL {
         let files = FileManager.default
         let tools = resources.appendingPathComponent("Agent")
         guard revision > 0, session.wholeMatch(of: #/[0-9a-f]{32}/#) != nil,
@@ -55,7 +82,10 @@ struct AgentRepository: Equatable {
         try files.createDirectory(at: folder, withIntermediateDirectories: false,
                                   attributes: [.posixPermissions: 0o700])
         do {
-            try Data("\(path)\n\(tools.path)\n\(session)\n\(instructions ? 1 : 0)\n\(revision)\n".utf8).write(to: folder.appendingPathComponent("target"))
+            let fields = [path, tools.path, session, options.instructions ? "1" : "0",
+                          String(revision), options.briefing ? "1" : "0"]
+            let target = fields.joined(separator: "\n") + "\n"
+            try Data(target.utf8).write(to: folder.appendingPathComponent("target"))
             let command = folder.appendingPathComponent(agent.rawValue + ".command")
             try files.copyItem(at: tools.appendingPathComponent("open-agent.sh"), to: command)
             return command
@@ -153,7 +183,7 @@ extension AppDelegate {
         let alert = NSAlert()
         alert.messageText = "Open \(repo.alias.isEmpty ? URL(fileURLWithPath: repo.path).lastPathComponent : repo.alias) in Agent"
         let missing = LocalAgent.allCases.filter { !$0.hasSkill(home: FileManager.default.homeDirectoryForCurrentUser) }
-        alert.informativeText = "\(repo.path)\n\nStart a separate session with a snapshot of your selection and Scientist on PATH. Browsing leaves the snapshot unchanged. Use Update session to share changes. No question is submitted."
+        alert.informativeText = "\(repo.path)\n\nStart a separate session with a snapshot of your selection and Scientist on PATH. Browsing leaves the snapshot unchanged. Use Update session to share changes."
         if let saved {
             alert.messageText = "Attach agent to saved session"
             alert.informativeText = "\(saved.name) · \(saved.id.prefix(8)) · Revision \(saved.revision)\n\(repo.path)\n\nStart a new agent with the saved experiments and evidence. Unsaved selections and conversation history are excluded."
@@ -162,11 +192,9 @@ extension AppDelegate {
             alert.informativeText += "\n\nTo also make the skill available outside Explorer for " +
                 missing.map(\.title).joined(separator: " and ") + ", choose Agent Integration."
         }
-        let instructions = NSButton(checkboxWithTitle: "Load the bundled research skill", target: nil, action: nil)
-        instructions.state = .on
-        instructions.sizeToFit()
-        alert.accessoryView = instructions
-        alert.informativeText += "\n\nIn Codex this replaces any custom developer_instructions for this launch."
+        let controls = AgentLaunchControls()
+        alert.accessoryView = controls.view
+        alert.informativeText += "\n\nThe briefing sends an opening prompt and may use model credits and share research with your provider. Loading the skill replaces custom Codex developer_instructions for this launch."
         alert.addButton(withTitle: LocalAgent.codex.title)
         alert.addButton(withTitle: LocalAgent.claude.title)
         if !missing.isEmpty { alert.addButton(withTitle: "Agent Integration…") }
@@ -174,8 +202,8 @@ extension AppDelegate {
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
             switch response {
-            case .alertFirstButtonReturn: self.launch(.codex, in: repo, instructions: instructions.state == .on, saved: saved)
-            case .alertSecondButtonReturn: self.launch(.claude, in: repo, instructions: instructions.state == .on, saved: saved)
+            case .alertFirstButtonReturn: self.launch(.codex, in: repo, options: controls.options, saved: saved)
+            case .alertSecondButtonReturn: self.launch(.claude, in: repo, options: controls.options, saved: saved)
             case .alertThirdButtonReturn where !missing.isEmpty:
                 self.openPreferences()
                 self.preferences?.showingAgents = true
@@ -209,7 +237,7 @@ extension AppDelegate {
         return id
     }
 
-    private func launch(_ agent: LocalAgent, in repo: AgentRepository, instructions: Bool,
+    private func launch(_ agent: LocalAgent, in repo: AgentRepository, options: AgentLaunchOptions,
                         saved: SavedAgentSession?) {
         Task {
             if let saved {
@@ -218,25 +246,25 @@ extension AppDelegate {
                     return agentMessage("Session changed or is already attached. Refresh Sessions and try again.")
                 }
                 // The Terminal launcher performs the final atomic claim.
-                openTerminal(agent, in: repo, session: saved.id, revision: saved.revision, instructions: instructions)
+                openTerminal(agent, in: repo, session: saved.id, revision: saved.revision, options: options)
                 return
             }
             do {
                 let id = try await startResearchSession(agent, in: repo)
-                openTerminal(agent, in: repo, session: id, revision: 1, instructions: instructions)
+                openTerminal(agent, in: repo, session: id, revision: 1, options: options)
             } catch {
                 agentMessage("Couldn’t capture your research selection. Refresh the graph and check your selected commits.")
             }
         }
     }
 
-    private func openTerminal(_ agent: LocalAgent, in repo: AgentRepository, session: String, revision: Int, instructions: Bool) {
+    private func openTerminal(_ agent: LocalAgent, in repo: AgentRepository, session: String, revision: Int, options: AgentLaunchOptions) {
         guard server.phase == .ready, server.repositories[repo.alias] == repo.path else {
             return agentMessage("The repository changed. Refresh Explorer and try again.")
         }
         do {
             let resources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")
-            let command = try repo.prepare(agent, resources: resources, session: session, revision: revision, instructions: instructions)
+            let command = try repo.prepare(agent, resources: resources, session: session, revision: revision, options: options)
             let terminal = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
             NSWorkspace.shared.open([command], withApplicationAt: terminal,
                                     configuration: NSWorkspace.OpenConfiguration()) { _, error in

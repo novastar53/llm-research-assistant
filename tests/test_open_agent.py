@@ -1,5 +1,6 @@
 """Exercise the exact Terminal launcher with disposable stand-in CLIs."""
 
+import json
 import os
 import shlex
 import shutil
@@ -9,7 +10,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from conftest import init_repo
+from conftest import add_experiment, advance_branch, init_repo, run_git
 
 from scientist.session_store import Research, Session, SessionStore
 
@@ -48,12 +49,14 @@ def test_open_agent(tmp_path, name, shell):
     skill = tools / "research-explorer/SKILL.md"
     skill.parent.mkdir()
     shutil.copyfile(Path(__file__).parents[1] / "macos/agent-instructions.md", skill)
+    briefing = tools / "agent-briefing.md"
+    shutil.copyfile(Path(__file__).parents[1] / "macos/agent-briefing.md", briefing)
     cli = root / "Local bin"
     cli.mkdir()
     executable(
         cli / name,
         'pwd -P; echo "$0"; echo "$#"; scientist; echo "$SCIENTIST_SESSION"; '
-        'printf "%s\\n%s" "$1" "$2"',
+        'for arg do printf "%s\\000" "$arg"; done',
     )
     # Never run an agent, interpreter or Scientist from the research directory.
     executable(repo / name, "exit 82")
@@ -62,11 +65,13 @@ def test_open_agent(tmp_path, name, shell):
     (root / "alias").symlink_to(repo, target_is_directory=True)
     launch = root / "research-explorer-test"
 
-    def run(instructions=1, session="a" * 32, revision="1"):
+    def run(instructions=1, session="a" * 32, revision="1", initialize=1):
         launch.mkdir(mode=0o700)
         command = launch / f"{name}.command"
         shutil.copyfile(Path(__file__).parents[1] / "macos/open-agent.sh", command)
-        (launch / "target").write_text(f"{repo}\n{tools}\n{session}\n{instructions}\n{revision}\n")
+        (launch / "target").write_text(
+            f"{repo}\n{tools}\n{session}\n{instructions}\n{revision}\n{initialize}\n"
+        )
         return subprocess.run(
             [shell, command],
             env={
@@ -81,30 +86,70 @@ def test_open_agent(tmp_path, name, shell):
             timeout=5,
         )
 
-    result = run()
-    assert result.returncode == 0, result.stderr
-    lines = result.stdout.splitlines()
-    assert lines[:5] == [str(repo), str(cli / name), "2", "bundled", "a" * 32]
-    prompt = "\n".join(lines[6:])
-    if name == "codex":
-        assert lines[5] == "-c"
-        prompt = tomllib.loads(prompt)["developer_instructions"]
-    else:
-        assert lines[5] == "--append-system-prompt"
-    assert prompt == skill.read_text().strip()
-    assert "scientist context" in prompt and str(repo) not in prompt
-    assert run(instructions=0).stdout.splitlines()[2] == "0"
+    for instructions in (0, 1):
+        for initialize in (0, 1):
+            result = run(instructions=instructions, initialize=initialize)
+            assert result.returncode == 0, result.stderr
+            *lines, raw = result.stdout.split("\n", 5)
+            count = 2 * instructions + initialize
+            assert lines == [str(repo), str(cli / name), str(count), "bundled", "a" * 32]
+            args = raw.split("\0")
+            assert args.pop() == "" and len(args) == count
+            if instructions:
+                flag, content = args[:2]
+                if name == "codex":
+                    assert flag == "-c"
+                    content = tomllib.loads(content)["developer_instructions"]
+                else:
+                    assert flag == "--append-system-prompt"
+                assert content == skill.read_text().strip()
+            if initialize:
+                prompt = args[-1]
+                assert prompt.endswith(briefing.read_text().strip())
+                assert "scientist context" in prompt and "git show" in prompt
+                assert "scientist runs" in prompt and "read-only" in prompt
+                assert ("$SCIENTIST_SKILL_DIR/references/AGENTS.md" in prompt) == bool(instructions)
+            assert str(repo) not in raw and "a" * 32 not in raw
+
+    for invalid in ("", "2", "1 --bad"):
+        assert "Invalid agent launch options" in run(initialize=invalid).stderr
+        assert "Invalid agent launch options" in run(instructions=invalid).stderr
+        assert not launch.exists()
+    text = briefing.read_text()
+    briefing.unlink()
+    assert "Missing startup briefing" in run().stderr
+    assert run(initialize=0).returncode == 0
+    briefing.write_text("")
+    assert "Empty startup briefing" in run().stderr
+    briefing.write_text(text)
     assert run(session="bad id").returncode != 0
     for invalid in ("", "0", "1 --bad"):
         assert "Invalid Scientist session revision" in run(revision=invalid).stderr
+    # Keep an older experiment pin even when the branch and local checkout differ.
+    pinned = add_experiment(repo, "private-target")
+    advance_branch(repo, "experiments/private-target", "blog.md", "Later findings")
+    run_git(repo, "checkout", "--quiet", "main")
+    (cli / "git").symlink_to(shutil.which("git"))
+    executable(cli / name, 'case "$*" in *private-target*) exit 85 ;; esac\nscientist context')
     # Another window saved a selection after confirmation but before Terminal started.
     with store.locked():
         item = store.read("a" * 32)
+        item.research = Research.model_validate(
+            {
+                "experiments": [{"id": "private-target", "commit": pinned}],
+                "focus": "private-target",
+            }
+        )
         item.revision += 1
         store.save(item)
     stale = run()
     assert stale.returncode != 0 and not stale.stdout and "Session changed" in stale.stderr
-    assert run(revision="2").returncode == 0
+    launched = run(revision="2")
+    assert launched.returncode == 0, launched.stderr
+    context = json.loads(launched.stdout)
+    assert context["revision"] == 2
+    assert context["research"]["focus"] == "private-target"
+    assert context["research"]["selected"][0]["commit"] == pinned
     assert not launch.exists()
     assert not (root / "unexpected").exists() and not (repo / "unexpected").exists()
 
