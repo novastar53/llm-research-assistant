@@ -96,11 +96,16 @@ def require_workspace_access(store: SessionStore, item: Session) -> None:
         raise SessionConflict("No matching live agent attachment. Reattach to this session.")
 
 
-def _workspace_warning(store: SessionStore, item: Session, repo: Path) -> str | None:
+def workspace_warning(
+    store: SessionStore, item: Session, repo: Path, *, sessions: list[Session] | None = None
+) -> str | None:
+    """Use the same ownership rules for launches and read-only dashboard scans."""
     try:
         info = repo.stat()
         identity = info.st_dev, info.st_ino
-        for other in store.list(strict=True):
+        if sessions is None:
+            sessions = store.list(strict=True)
+        for other in sessions:
             claim = other.existing_workspace
             if (
                 other.id != item.id
@@ -201,7 +206,7 @@ def launch(
             fd = _open(store.root / item.id, create=True)
             if not _try_lock(fd, fcntl.LOCK_EX):
                 raise SessionConflict("An agent is attached. Exit that agent first.")
-            warning = _workspace_warning(store, item, target)
+            warning = workspace_warning(store, item, target)
             if workspace == "review":
                 warning = warning or "review only, no worktree reserved"
             if warning:

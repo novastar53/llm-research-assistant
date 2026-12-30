@@ -922,6 +922,22 @@ unchanged. Launching an agent can prepare a workspace automatically.
   **Agent → Attach to Session…** opens it with **Detached only** checked.
   Clear that filter to see all sessions. Press Escape or click × to dismiss
   the panel without changing your selection.
+- Each row shows the assigned checkout, its current Git branch or detached
+  HEAD, short commit and **Clean** or **Modified** status. **Managed** means
+  session storage, **Existing** means an in-place worktree, and **Snapshot**
+  means a detached revision. **Repository** shows the original checkout when
+  no separate workspace is assigned. These are saved assignments. An agent
+  can change directories or launch in repository mode without changing them.
+  **Detached** next to a session name means no agent is attached.
+- Git status runs on open and **Refresh status**, once per distinct checkout
+  in a repository. Modified includes staged, unstaged and untracked files
+  (including unignored `.DS_Store` files). Ignored files are excluded.
+  **Copy path** copies the local folder. The Mac app also offers **Reveal in
+  Finder** and **Open in VS Code**. It rechecks the checkout on click.
+  If the directory moves, the saved branch or snapshot changes, or another
+  session claims the same worktree, Explorer shows a warning and withholds
+  the path and shortcuts. Review the checkout with `scientist workspace list
+  --audit`. Refreshing never creates, moves or removes a worktree.
 - Click the session name to inspect its saved experiments, commits and evidence.
   Explorer switches repositories when needed. Changes while browsing stay
   local to the tab.

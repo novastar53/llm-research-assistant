@@ -39,8 +39,8 @@ function toApiError(error: unknown): ApiError {
   return { code: 'unknown_error', message: String(error) }
 }
 
-export async function getJson<T>(url: string, signal?: AbortSignal, headers?: HeadersInit): Promise<T> {
-  const response = await fetch(scoped(url), { signal, headers })
+export async function getJson<T>(url: string, signal?: AbortSignal, headers?: HeadersInit, alias?: string): Promise<T> {
+  const response = await fetch(scoped(url, alias), { signal, headers })
   if (!response.ok) {
     let body: ApiError = { code: 'http_error', message: response.statusText }
     try {

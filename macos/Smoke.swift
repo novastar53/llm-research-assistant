@@ -56,6 +56,7 @@ struct Smoke {
             let script = """
                 location.pathname === '/repos/lab' &&
                 window.explorerNativeAttach === true &&
+                window.explorerNativeWorkspace === true &&
                 typeof window.startResearchSession === 'function' &&
                 document.querySelector('h1')?.textContent === 'Research Explorer' &&
                 document.querySelector('.repository-name')?.textContent.trim() === 'lab' &&
@@ -89,14 +90,32 @@ struct Smoke {
               const panel = document.querySelector('dialog.sessions[open]')
               if (!panel?.querySelector('input[type=checkbox]')?.checked ||
                   !panel.querySelector('a[href="/attach-session/\(id)"]')) return false
+              const reveal = panel.querySelector('a[href^="/session-workspace/reveal/\(id)/"]')
+              const code = panel.querySelector('a[href^="/session-workspace/code/\(id)/"]')
+              if (!reveal || !code || code.href !== reveal.href.replace('/reveal/', '/code/')) return false
               panel.querySelector('[aria-label="Dismiss sessions"]').click()
-              return true
+              return reveal.href
             })()
             """
         page.evaluateJavaScript(script) { value, error in
             precondition(error == nil)
-            if value as? Bool == true {
-                continueSmoke(delegate, activity, page, window)
+            if let href = value as? String {
+                let url = URL(string: href)!
+                let link = ExplorerPage.workspaceLink(url)!
+                precondition(link.id == id && link.action == .reveal)
+                let code = URL(string: href.replacingOccurrences(of: "/reveal/", with: "/code/"))!
+                precondition(ExplorerPage.workspaceLink(code)?.action == .code)
+                precondition(ExplorerPage.workspaceLink(URL(string: "https://example.com" + url.path)!) == nil)
+                precondition(ExplorerPage.workspaceLink(URL(string: href + "?path=/tmp")!) == nil)
+                precondition(ExplorerPage.workspaceLink(url.appendingPathComponent("extra")) == nil)
+                Task { @MainActor in
+                    let folder = try! await delegate.verifiedWorkspace(link)
+                    precondition(folder.path == delegate.activeRepository?.path)
+                    let stale = WorkspaceLink(action: .code, id: id, token: String(repeating: "0", count: 64))
+                    let rejected = try? await delegate.verifiedWorkspace(stale)
+                    precondition(rejected == nil)
+                    continueSmoke(delegate, activity, page, window)
+                }
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     checkSessions(delegate, activity, page, window, id)

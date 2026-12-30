@@ -137,6 +137,56 @@ struct SavedAgentSession: Decodable, Equatable {
 }
 
 extension AppDelegate {
+    // Never accept a path from the web page. Ask the running server to validate
+    // the current Git registration and compare it with the displayed checkout.
+    func verifiedWorkspace(_ link: WorkspaceLink) async throws -> URL {
+        struct Checkout: Decodable {
+            let alias: String?
+            let path: String
+            let token: String
+        }
+        guard server.phase == .ready, link.id.wholeMatch(of: #/[0-9a-f]{32}/#) != nil
+        else { throw CocoaError(.fileReadUnknown) }
+        let url = ExplorerPage.origin.appendingPathComponent("api/explorer/workspaces")
+            .appending(queryItems: [URLQueryItem(name: "session", value: link.id)])
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard response.url == url, (response as? HTTPURLResponse)?.statusCode == 200,
+              server.phase == .ready,
+              let checkout = try JSONDecoder().decode([String: Checkout].self, from: data)[link.id],
+              checkout.token == link.token,
+              AgentRepository(alias: checkout.alias ?? "", repositories: server.repositories)?.available == true,
+              AgentRepository(alias: "", repositories: ["": checkout.path])?.available == true
+        else { throw CocoaError(.fileReadUnknown) }
+        return URL(fileURLWithPath: checkout.path, isDirectory: true)
+    }
+
+    func openWorkspace(_ link: WorkspaceLink) {
+        guard window.attachedSheet == nil else { return }
+        let source = page
+        Task {
+            let folder = try? await verifiedWorkspace(link)
+            guard source === page, window.attachedSheet == nil else { return }
+            guard let folder else {
+                return agentMessage("The workspace changed or is unavailable. Refresh status in Sessions.", title: "Workspace")
+            }
+            let workspace = NSWorkspace.shared
+            switch link.action {
+            case .reveal:
+                workspace.activateFileViewerSelecting([folder])
+            case .code:
+                guard let app = workspace.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode") else {
+                    return agentMessage("Visual Studio Code is unavailable. Use Copy path or Reveal in Finder.", title: "Workspace")
+                }
+                do {
+                    _ = try await workspace.open([folder], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+                } catch {
+                    agentMessage("Couldn’t open the workspace in Visual Studio Code.", title: "Workspace")
+                }
+            }
+        }
+    }
+
     // The page supplies only an ID. Fetch the current binding and status from
     // the app's server, and resolve the checkout from its startup allowlist.
     func detachedSession(_ id: String) async throws -> (SavedAgentSession, AgentRepository) {

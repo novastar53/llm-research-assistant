@@ -15,6 +15,7 @@ from .models import HEX_PATTERN
 from .repository import ResearchRepository
 from .session_owner import SessionConflict, ownership, require_detached
 from .session_store import ExperimentId, Research, Session, SessionName, SessionStore
+from .workspace_status import workspace_summaries
 
 MAX_SESSIONS = 64
 Commit = Annotated[str, Field(pattern=HEX_PATTERN.pattern)]
@@ -67,6 +68,24 @@ class Sessions:
     def index(self):
         with self.store.locked():
             return [self.describe(item) for item in self.store.list() if self.matches(item)]
+
+    def workspaces(self, request: Request):
+        with self.store.locked():
+            alias = request.state.alias
+            if "session" in request.query_params:
+                item = self.get(request)
+                alias = item.alias or "default"
+                items = [item]
+            else:
+                items = None
+            sessions = self.store.list(strict=True)
+            if items is None:
+                items = [
+                    item
+                    for item in sessions
+                    if (item.alias or "default") == alias and self.matches(item)
+                ]
+        return workspace_summaries(self.store, self.repos[alias], items, sessions)
 
     def get(self, request: Request) -> Session:
         key = request.query_params.get("session", "")
@@ -165,6 +184,13 @@ class Sessions:
 
 
 def register_sessions(app: FastAPI, sessions: Sessions) -> None:
+    scans = asyncio.Semaphore(2)
+
+    @app.get("/api/explorer/workspaces")
+    async def workspaces(request: Request) -> dict[str, Any]:
+        async with scans:
+            return await asyncio.to_thread(sessions.workspaces, request)
+
     @app.get("/api/explorer/sessions")
     async def index() -> list[dict[str, Any]]:
         return await asyncio.to_thread(sessions.index)

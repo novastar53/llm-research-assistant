@@ -125,7 +125,7 @@ def _linked_checkout(git: Git, path: Path, row: dict[str, Any]) -> Git:
         or not marker.is_file()
     ):
         raise SessionConflict("workspace is missing or invalid; inspect Git worktrees")
-    linked = Git(resolve_git_dir(path), use_replace_refs=False)
+    linked = Git(resolve_git_dir(path), timeout=git.timeout, use_replace_refs=False)
     common = _common(git)
     if _common(linked) != common or linked.git_dir.parent != common / "worktrees":
         raise SessionConflict("workspace no longer matches its Git registration")

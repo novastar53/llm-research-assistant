@@ -49,6 +49,7 @@ beforeEach(async () => {
   HTMLDialogElement.prototype.showModal = function () { this.open = true }
   HTMLDialogElement.prototype.close = function () { this.open = false }
   vi.spyOn(api, 'repositories').mockResolvedValue([])
+  vi.spyOn(sessionApi, 'workspaces').mockResolvedValue({})
   vi.spyOn(api, 'graph').mockResolvedValue(graph)
   vi.spyOn(api, 'heads').mockResolvedValue({ base: current, trial: current, other: current })
   vi.spyOn(api, 'share').mockResolvedValue({})
@@ -446,4 +447,73 @@ it('uses the session repository for edits from a different dashboard route', asy
   await sessionApi.rename(item, 'Different')
   expect(post).toHaveBeenCalledWith('/api/explorer/sessions/rename?session=' + item.id + '&repo=other',
     expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: 'Different', expected_update: 'now' }) }))
+})
+
+const checkout = {
+  kind: 'managed' as const, branch: 'experiments/study', commit: current,
+  path: '/a local folder/雪', dirty: false, token: 'e'.repeat(64),
+}
+
+it('loads workspaces on demand once per alias and copies a full path in the browser', async () => {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([
+    { ...detachedSession, alias: 'lab' },
+    { ...detachedSession, id: '1'.repeat(32), alias: 'lab' },
+    { ...detachedSession, id: '2'.repeat(32), alias: 'other' },
+  ])
+  const workspaces = vi.mocked(sessionApi.workspaces)
+  workspaces.mockResolvedValueOnce({ [session.id]: checkout }).mockRejectedValueOnce(new Error())
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  try {
+    expect(workspaces).not.toHaveBeenCalled()
+    const menu = await openSessions()
+    expect(workspaces.mock.calls.map(([alias]) => alias)).toEqual(['lab', 'other'])
+    expect(menu.querySelectorAll('.workspace-warning')).toHaveLength(2)
+    expect(menu.querySelector('.workspace-facts')?.textContent).toContain('study')
+    expect(menu.querySelector('.workspace-state')?.textContent).toBe('Clean')
+    expect(menu.querySelector('.workspace-tools a')).toBeNull()
+    await click('Copy path')
+    expect(writeText).toHaveBeenCalledWith(checkout.path)
+    expect(menu.textContent).toContain('Copied')
+    await dismissSessions()
+    expect(workspaces.mock.calls.every(([, signal]) => signal.aborted)).toBe(true)
+  } finally {
+    Reflect.deleteProperty(navigator, 'clipboard')
+  }
+})
+
+it('offers native actions for verified snapshots and removes them on a warning', async () => {
+  vi.stubGlobal('explorerNativeWorkspace', true)
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession])
+  const workspaces = vi.mocked(sessionApi.workspaces)
+  workspaces.mockResolvedValueOnce({
+    [session.id]: { ...checkout, kind: 'snapshot', branch: null, dirty: true },
+  }).mockResolvedValueOnce({
+    [session.id]: { kind: 'unknown', dirty: null, warning: 'Workspace branch changed.' },
+  })
+  const menu = await openSessions()
+  expect(menu.textContent).toContain('Detached HEAD')
+  expect(menu.querySelector('.workspace-state')?.textContent).toBe('Modified')
+  expect([...menu.querySelectorAll('.workspace-tools a')].map(link => link.getAttribute('href')))
+    .toEqual(['reveal', 'code'].map(action => '/session-workspace/' + action + '/' + session.id + '/' + checkout.token))
+  await click('Refresh status')
+  expect(menu.textContent).toContain('Workspace branch changed.')
+  expect(menu.querySelector('.workspace-tools')).toBeNull()
+  expect(menu.textContent).not.toContain(checkout.path)
+})
+
+it('keeps controls usable while scanning and ignores results superseded by refresh', async () => {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession])
+  const workspaces = vi.mocked(sessionApi.workspaces)
+  let finish!: (value: Record<string, typeof checkout>) => void
+  workspaces.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ [session.id]: { ...checkout, kind: 'existing', dirty: true } })
+  const menu = await openSessions()
+  expect(menu.textContent).toContain('Checking workspace')
+  expect(button('Rename').disabled).toBe(false)
+  await click('Refresh status')
+  expect(workspaces.mock.calls[0][1].aborted).toBe(true)
+  await act(async () => finish({ [session.id]: checkout }))
+  expect(menu.querySelector('.workspace-kind')?.textContent).toBe('Existing')
+  expect(menu.querySelector('.workspace-state')?.textContent).toBe('Modified')
 })

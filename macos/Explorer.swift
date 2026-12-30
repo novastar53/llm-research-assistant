@@ -2,11 +2,27 @@ import AppKit
 import SwiftUI
 import WebKit
 
+struct WorkspaceLink {
+    enum Action: String { case reveal, code }
+    let action: Action
+    let id: String
+    let token: String
+}
+
 @MainActor
 final class ExplorerPage: NSObject, WKNavigationDelegate {
     static let origin = URL(string: "http://127.0.0.1:8000/")!
     let view = WKWebView()
     var onAttach: ((String) -> Void)?
+    var onWorkspace: ((WorkspaceLink) -> Void)?
+
+    static func workspaceLink(_ url: URL) -> WorkspaceLink? {
+        guard isLocal(url), url.query == nil, url.fragment == nil,
+              let match = url.path(percentEncoded: true).wholeMatch(of: #/^\/session-workspace\/(reveal|code)\/([0-9a-f]{32})\/([0-9a-f]{64})$/#),
+              let action = WorkspaceLink.Action(rawValue: String(match.1))
+        else { return nil }
+        return WorkspaceLink(action: action, id: String(match.2), token: String(match.3))
+    }
 
     static func attachmentID(_ url: URL) -> String? {
         guard isLocal(url), url.query == nil, url.fragment == nil,
@@ -18,7 +34,8 @@ final class ExplorerPage: NSObject, WKNavigationDelegate {
     override init() {
         super.init()
         view.configuration.userContentController.addUserScript(WKUserScript(
-            source: "window.explorerNativeAttach = true", injectionTime: .atDocumentStart,
+            source: "window.explorerNativeAttach = true; window.explorerNativeWorkspace = true",
+            injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         view.navigationDelegate = self
         view.allowsBackForwardNavigationGestures = true
@@ -32,13 +49,16 @@ final class ExplorerPage: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { return decisionHandler(.cancel) }
-        // Only a top-level local link can request a native confirmation sheet.
-        if let id = Self.attachmentID(url) {
+        // Only a top-level local link can request a native action.
+        let id = Self.attachmentID(url)
+        let workspace = Self.workspaceLink(url)
+        if id != nil || workspace != nil {
             decisionHandler(.cancel)
             guard action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
                   action.targetFrame?.isMainFrame == true, let current = webView.url,
                   Self.isLocal(current) else { return }
-            onAttach?(id)
+            if let id { onAttach?(id) }
+            if let workspace { onWorkspace?(workspace) }
             return
         }
         if Self.isLocal(url), action.targetFrame?.isMainFrame == true {
@@ -160,6 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func installContent() {
         page.onAttach = { [weak self] id in self?.attachSession(id) }
+        page.onWorkspace = { [weak self] link in self?.openWorkspace(link) }
         let view = ExplorerView(server: server, page: page) { [weak self] in self?.openPreferences() }
         let content = NSHostingView(rootView: view)
         content.sizingOptions = []
