@@ -2,6 +2,7 @@
 
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,12 @@ from scientist.session_store import SessionStore
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
-    for key in ("SCIENTIST_SESSION", "SCIENTIST_OWNER_SESSION", "SCIENTIST_REPOS"):
+    for key in (
+        "SCIENTIST_SESSION",
+        "SCIENTIST_OWNER_SESSION",
+        "SCIENTIST_ATTACHMENT_ID",
+        "SCIENTIST_REPOS",
+    ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path.resolve() / "state ' 雪"))
 
@@ -127,6 +133,7 @@ def test_bindings_and_storage(repo, tmp_path, cli, monkeypatch):
     monkeypatch.setenv("SCIENTIST_SESSION", key)
     monkeypatch.setenv("SCIENTIST_OWNER_SESSION", key)
     cli(*create, "--session", "b" * 32, error="different research session")
+    monkeypatch.delenv("SCIENTIST_OWNER_SESSION")
     cli("--repo", str(other), *create, error="already identifies")
     config.write_text(f'[repositories]\nlab="{other}"\n')
     cli(*create, error="no longer matches")
@@ -216,3 +223,146 @@ def test_workspace_storage_cannot_be_under_primary(repo, monkeypatch, cli):
         key = session(client)
     cli("workspace", "create", "--session", key, "--experiment", "study", error="outside existing")
     assert not (SessionStore().root.parent / "workspaces").exists()
+
+
+def test_handoff_requires_current_live_attachment(repo, cli, monkeypatch, tmp_path):
+    add_experiment(repo, "study")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        key = session(client)
+        agent = tmp_path / "codex"
+        agent.write_text('#!/bin/sh\necho "$SCIENTIST_ATTACHMENT_ID"\nread -r done\n')
+        agent.chmod(0o755)
+        launch = [
+            sys.executable,
+            "-m",
+            "scientist.cli",
+            "session",
+            "attach",
+            key,
+            "--agent",
+            str(agent),
+        ]
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+        first = subprocess.run(
+            launch,
+            cwd=repo,
+            env=env,
+            input="done\n",
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+        old = first.stdout.strip()
+        assert old
+        # A background worker inherits the first agent's environment after it exits.
+        monkeypatch.setenv("SCIENTIST_SESSION", key)
+        monkeypatch.setenv("SCIENTIST_OWNER_SESSION", key)
+        monkeypatch.setenv("SCIENTIST_ATTACHMENT_ID", old)
+        create = ("workspace", "create", "--experiment", "study")
+        cli(*create, error="live agent attachment")
+        with subprocess.Popen(
+            launch, cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        ) as second:
+            try:
+                assert select.select([second.stdout], [], [], 15)[0]
+                current = second.stdout.readline().strip()
+                assert current and current != old
+                assert client.get(CREATE).json()[0]["ownership"] == {
+                    "agent": "codex",
+                    "state": "attached",
+                }
+                cli(*create, error="live agent attachment")
+                monkeypatch.delenv("SCIENTIST_ATTACHMENT_ID")
+                cli(*create, error="live agent attachment")
+                with monkeypatch.context() as m:
+                    m.delenv("SCIENTIST_OWNER_SESSION")
+                    cli(*create, error="agent is attached")
+                assert len(cli("--repo", str(repo), "workspace", "list")) == 1
+                monkeypatch.setenv("SCIENTIST_ATTACHMENT_ID", current)
+                assert cli(*create)["created"]
+                assert not cli(*create)["created"]
+            finally:
+                second.kill()
+
+
+def test_interrupted_checkout_preserved_until_recovery(repo, cli, monkeypatch):
+    add_experiment(repo, "study")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        key = session(client)
+    monkeypatch.setenv("SCIENTIST_SESSION", key)
+    path = SessionStore().root.parent / "workspaces" / key
+    # Reproduce Git's registration and partial files after an interrupted add.
+    run_git(
+        repo,
+        "worktree",
+        "add",
+        "--no-checkout",
+        "--lock",
+        "--reason",
+        "initializing",
+        str(path),
+        "experiments/study",
+    )
+    (path / "notes").write_text("keep this")
+    row = cli("--repo", str(repo), "workspace", "list")[1]
+    assert row["initializing"] and row["locked"]
+    create = ("workspace", "create", "--experiment", "study")
+    cli(*create, error="initializing")
+    cli("workspace", "inspect", error="initializing")
+    assert (path / "notes").read_text() == "keep this"
+    assert not (path / "experiment.json").exists()
+    assert "locked initializing" in run_git(repo, "worktree", "list", "--porcelain")
+    # A deliberate retention lock is different from an incomplete checkout.
+    run_git(repo, "worktree", "unlock", str(path))
+    cli(*create, error="missing Git index")
+    run_git(path, "restore", "--source=HEAD", "--staged", "--worktree", ".")
+    run_git(repo, "worktree", "lock", "--reason", "retain", str(path))
+    row = cli(*create)
+    assert row["dirty"] and row["locked"] and not row["created"] and not row["initializing"]
+
+
+def test_replacement_at_same_path_is_rejected_even_without_selection(repo, tmp_path, cli):
+    add_experiment(repo, "study")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        empty = session(client)
+        pinned = session(client, experiment="study")
+    original = repo.rename(tmp_path / "original")
+    shutil.copytree(original, repo)
+    for key in (empty, pinned):
+        cli("workspace", "inspect", "--session", key, error="saved Git directory changed")
+        cli(
+            "workspace",
+            "create",
+            "--experiment",
+            "study",
+            "--session",
+            key,
+            error="saved Git directory changed",
+        )
+    assert len(cli("--repo", str(repo), "workspace", "list")) == 1
+
+
+def test_revalidate_saved_evidence_for_new_and_legacy_sessions(repo, cli):
+    add_experiment(repo, "source")
+    add_experiment(repo, "study")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        current = session(client, experiment="source")
+        legacy = session(client, experiment="source")
+        empty = session(client)
+    for key in (legacy, empty):
+        record = SessionStore().root / key / "context.json"
+        data = json.loads(record.read_text())
+        del data["git_directory_id"]
+        record.write_text(json.dumps(data))
+    create = ("workspace", "create", "--experiment", "study", "--session")
+    cli(*create, empty, error="older session")
+    assert cli(*create, legacy)["created"]
+    run_git(repo, "branch", "-D", "experiments/source")
+    for key in (current, legacy):
+        cli(*create, key, error="source")
+    assert cli("workspace", "inspect", "--session", legacy)["branch"] == "experiments/study"

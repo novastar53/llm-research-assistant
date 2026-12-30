@@ -73,6 +73,12 @@ class ResearchRepository:
     ) -> None:
         self.path = Path(path)
         git_dir = resolve_git_dir(self.path)
+        # A saved path can later point to a different checkout, even at the same SHA.
+        try:
+            info = git_dir.stat()
+        except OSError as exc:
+            raise RepositoryError(f"cannot identify Git directory at {git_dir}") from exc
+        self.git_directory_id = (info.st_dev, info.st_ino)
         self._git = Git(git_dir, use_replace_refs=use_replace_refs)
         self._object_format = self._git.object_format()
         if not self._git.has_any_commit():

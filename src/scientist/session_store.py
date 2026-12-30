@@ -38,6 +38,7 @@ class Session(BaseModel):
     name: SessionName
     alias: str | None
     directory: str
+    git_directory_id: tuple[int, int] | None = None
     research: Research
     revision: int = Field(default=1, ge=1)
     updated: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())

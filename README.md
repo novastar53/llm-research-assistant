@@ -999,6 +999,7 @@ scientist workspace inspect --session SESSION_ID
 - **List** reads Git's registrations for the current repository or
   `scientist --repo @ALIAS workspace list`. It includes the primary checkout,
   ordinary linked worktrees, branch, commit, Git lock and prunable flags.
+  The `initializing` flag identifies a checkout Git has yet to finish.
   The `session_id` identifies the managed path even after session closure.
   Listing does not scan working files or test agent ownership.
 - **Create** checks out the named experiment's current local branch tip,
@@ -1009,6 +1010,24 @@ scientist workspace inspect --session SESSION_ID
 - **Inspect** verifies the worktree registration and reports current branch,
   commit and `dirty` status including untracked files. Ignored files and
   unpublished commits can exist even when `dirty` is false.
+
+Before creating or reusing a workspace, Scientist verifies the saved evidence
+and checks the current agent attachment against the live lock. Background
+workers lose workspace creation access when their agent exits. If the
+agent was running before this upgrade, exit and reattach it first.
+
+New sessions also remember the local Git directory's device and inode.
+Replacing a checkout, even with a copy at the same path, can invalidate
+that binding. Verify the replacement and start a new session. For older
+sessions without a saved Git directory identity, Scientist uses the saved
+experiments or pinned excerpts. If both are empty, verify the checkout and
+use **Update session** to save a selection or start a new session.
+
+If checkout times out, run `git worktree list --porcelain` in the research
+repository. Wait for any ongoing checkout to finish. Scientist refuses to
+reuse a worktree marked `locked initializing` or missing its Git index.
+Preserve any edits before manual recovery. Unlocking alone cannot restore
+missing files. Scientist leaves partial files and Git locks in place.
 
 For a historical checkout, supply the exact full SHA in a separate session.
 Scientist verifies the commit belongs to this experiment and creates a

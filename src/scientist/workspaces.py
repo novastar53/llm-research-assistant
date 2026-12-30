@@ -9,11 +9,11 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .errors import GitError, InvalidArgumentError
+from .errors import GitError, GitTimeoutError, InvalidArgumentError
 from .git import _SAFE_ENV, Git, resolve_git_dir
 from .repository import ResearchRepository
 from .session_cli import session_id, verify_alias
-from .session_owner import SessionConflict, require_detached
+from .session_owner import SessionConflict, require_workspace_access
 from .session_store import Session, SessionStore
 
 # A checkout must never inherit a caller's alternative index or working tree.
@@ -54,6 +54,7 @@ def _inventory(git: Git, root: Path) -> list[dict[str, Any]]:
                 "commit": fields.get(b"HEAD"),
                 "detached": b"detached" in fields,
                 "locked": b"locked" in fields,
+                "initializing": fields.get(b"locked") == "initializing",
                 "prunable": b"prunable" in fields,
                 "session_id": path.name if managed else None,
             }
@@ -72,6 +73,12 @@ def _inspect(git: Git, path: Path, rows: list[dict[str, Any]]) -> dict[str, Any]
         if os.path.lexists(path):
             raise SessionConflict("unregistered workspace path exists; inspect it manually")
         raise InvalidArgumentError("no workspace for this session")
+    if row["initializing"]:
+        raise SessionConflict(
+            f"Git is still initializing {path}. Wait for checkout to finish. "
+            "If interrupted, inspect git worktree list --porcelain and preserve any edits "
+            "before manual recovery."
+        )
     marker = path / ".git"
     if (
         row["primary"]
@@ -89,6 +96,8 @@ def _inspect(git: Git, path: Path, rows: list[dict[str, Any]]) -> dict[str, Any]
     back = (linked.git_dir / "gitdir").read_bytes().removesuffix(b"\n")
     if (linked.git_dir / os.fsdecode(back)).resolve() != marker:
         raise SessionConflict("workspace no longer matches its Git registration")
+    if not (linked.git_dir / "index").is_file():
+        raise SessionConflict(f"missing Git index at {path}; inspect the incomplete checkout")
     status = linked.run_checked(
         f"--work-tree={path}",
         *_CONFIG,
@@ -100,8 +109,20 @@ def _inspect(git: Git, path: Path, rows: list[dict[str, Any]]) -> dict[str, Any]
     return {**row, "dirty": bool(status)}
 
 
+def _verify_directory(item: Session, identity: tuple[int, int]) -> None:
+    if item.git_directory_id is not None and item.git_directory_id != identity:
+        raise SessionConflict("saved Git directory changed; verify the repository and session")
+
+
 def _create(item: Session, git: Git, path: Path, experiment: str, revision: str | None):
     repo = ResearchRepository(item.directory, use_replace_refs=False)
+    _verify_directory(item, repo.git_directory_id)
+    if not (item.git_directory_id or item.research.experiments or item.research.pinned_excerpts):
+        raise SessionConflict(
+            "older session has no repository identity or saved evidence; "
+            "verify the repository and save a selection or start a new session"
+        )
+    item.research.resolve(repo)
     commit = repo.resolve_revision(experiment, commit=revision)
     branch = None if revision else f"experiments/{experiment}"
     rows = _inventory(git, path.parent)
@@ -119,7 +140,14 @@ def _create(item: Session, git: Git, path: Path, experiment: str, revision: str 
             raise SessionConflict(f"{branch} is already checked out at {row['path']}")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = [str(path), branch] if branch else ["--detach", str(path), commit]
-    git.run_checked(*_CONFIG, "worktree", "add", "--no-guess-remote", *target)
+    try:
+        git.run_checked(*_CONFIG, "worktree", "add", "--no-guess-remote", *target)
+    except GitTimeoutError as exc:
+        raise GitTimeoutError(
+            f"Checkout timed out at {path}. Check git worktree list --porcelain "
+            "and preserve any partial files before recovery.",
+            command=exc.command,
+        ) from exc
     current = _inspect(git, path, _inventory(git, path.parent))
     if current["branch"] != branch or current["commit"] != commit:
         raise SessionConflict(f"target changed during checkout; inspect preserved workspace {path}")
@@ -164,6 +192,8 @@ def workspace_command(args: argparse.Namespace) -> Any:
         git = _session_repo(item, args.repos)
         path = root / key
         if args.action == "inspect":
+            info = git.git_dir.stat()
+            _verify_directory(item, (info.st_dev, info.st_ino))
             return _inspect(git, path, _inventory(git, root))
         # Serialize competing Scientist checkouts even across different sessions.
         # Git itself checks occupied branches too. Never force, switch or prune.
@@ -174,8 +204,7 @@ def workspace_command(args: argparse.Namespace) -> Any:
                 with store.locked():
                     if store.read(key) != item:
                         raise SessionConflict("session changed; retry workspace creation")
-                    if not os.environ.get("SCIENTIST_OWNER_SESSION"):
-                        require_detached(store, item)
+                    require_workspace_access(store, item)
                 return _create(item, git, path, args.experiment, args.revision)
         finally:
             os.close(fd)
