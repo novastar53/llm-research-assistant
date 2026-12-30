@@ -3,6 +3,7 @@
 import errno
 import fcntl
 import os
+import secrets
 import shutil
 import stat
 from pathlib import Path
@@ -38,27 +39,31 @@ def _open(folder: Path, *, create: bool) -> int:
 
 def ownership(store: SessionStore, item: Session) -> dict:
     try:
-        return _probe(store, item)
+        record = _probe(store, item)
     except (InvalidArgumentError, OSError):
         # A damaged lock cannot hide healthy sessions or authorize a takeover.
         return {"state": "unknown"}
+    if record is None:
+        return {"state": "detached"}
+    # Older launchers wrote only the name. Keep private attachment IDs out of the API.
+    name = record.partition(b"\n")[0]
+    return {
+        "state": "attached",
+        "agent": name.decode() if name in (b"codex", b"claude") else None,
+    }
 
 
-def _probe(store: SessionStore, item: Session) -> dict:
+def _probe(store: SessionStore, item: Session) -> bytes | None:
     """Call under the store lock so probes cannot race acquisition or removal."""
     try:
         fd = _open(store.root / item.id, create=False)
     except FileNotFoundError:
-        return {"state": "detached"}
+        return None
     try:
         if _try_lock(fd, fcntl.LOCK_SH):
-            return {"state": "detached"}
+            return None
         # A stale label is never proof of liveness.
-        name = os.read(fd, 16)
-        return {
-            "state": "attached",
-            "agent": name.decode() if name in (b"codex", b"claude") else None,
-        }
+        return os.read(fd, 64)
     finally:
         os.close(fd)
 
@@ -69,6 +74,25 @@ def require_detached(store: SessionStore, item: Session) -> None:
         raise SessionConflict("Cannot verify agent ownership. Check session storage.")
     if state == "attached":
         raise SessionConflict("An agent is attached. Exit that agent first.")
+
+
+def require_workspace_access(store: SessionStore, item: Session) -> None:
+    """Under the store lock, admit a detached caller or the current attachment."""
+    owner = os.environ.get("SCIENTIST_OWNER_SESSION")
+    attachment = os.environ.get("SCIENTIST_ATTACHMENT_ID")
+    if owner is None and attachment is None:
+        require_detached(store, item)
+        return
+    record = _probe(store, item)
+    name, _, current = (record or b"").partition(b"\n")
+    if (
+        owner != item.id
+        or not attachment
+        or name not in (b"codex", b"claude")
+        or len(current) != 32
+        or current != os.fsencode(attachment)
+    ):
+        raise SessionConflict("No matching live agent attachment. Reattach to this session.")
 
 
 def launch(
@@ -105,14 +129,17 @@ def launch(
         env["SCIENTIST_REPOS"] = str(config.expanduser().absolute())
     fd = None
     try:
-        with store.locked():
+        with store.locked(), store.workspace_guard(item.id):
             if store.read(item.id) != item:
                 raise SessionConflict("Session changed during launch. Try again.")
             fd = _open(store.root / item.id, create=True)
             if not _try_lock(fd, fcntl.LOCK_EX):
                 raise SessionConflict("An agent is attached. Exit that agent first.")
+            # A child may outlive its agent and retain the original environment.
+            attachment = secrets.token_hex(16)
+            env["SCIENTIST_ATTACHMENT_ID"] = attachment
             os.ftruncate(fd, 0)
-            os.write(fd, name.encode())
+            os.write(fd, f"{name}\n{attachment}".encode())
             # POSIX record locks survive exec but aren't inherited by forked workers.
             os.set_inheritable(fd, True)
         os.execve(exe, [exe, *arguments], env)

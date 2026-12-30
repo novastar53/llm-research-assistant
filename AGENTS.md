@@ -228,9 +228,17 @@ a direct continuation, and use multiple parents only when the experiment
 really synthesizes multiple research lines. A `merge` creates scientific
 lineage; it does not merge code automatically.
 
-Use an existing experiment branch and worktree when available. When isolation
-is needed, add a worktree for the existing branch. After creating an authorized
-new branch, use an independent worktree for the child:
+For an authorized edit in a named session, check `scientist workspace inspect`
+and `scientist --repo <research-repo> workspace list`. When the session has
+no workspace, use `scientist workspace create --experiment <id>` for the
+explicit working branch. Pass `--session SESSION_ID` if needed. Work in the
+returned path, verify the branch and preserve existing edits. The research
+selection does not choose the working branch. For historical work use
+`--revision FULL_SHA` for a detached checkout or read with Git directly.
+Never take over another session's checkout.
+
+Outside a named session, use an independent Git worktree for the authorized
+experiment branch:
 
 ```bash
 git -C <research-repo> worktree add <worktree-path> experiments/<id>

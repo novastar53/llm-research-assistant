@@ -157,6 +157,7 @@ class Sessions:
             name=body.name,
             alias=alias if self.configured else None,
             directory=str(repo.path.resolve()),
+            git_directory_id=repo.git_directory_id,
             research=research,
         )
         await asyncio.to_thread(self.insert, item)
