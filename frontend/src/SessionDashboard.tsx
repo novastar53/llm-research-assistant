@@ -72,6 +72,7 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
   const available = items.filter(item => item.ownership?.state === 'detached')
   const visible = filter ? available : items
   return <dialog className="sessions" ref={panel} aria-labelledby="sessions-title"
+    onKeyDown={event => event.stopPropagation()}
     onCancel={e => { e.preventDefault(); if (!working) onClose() }}>
     <header>
       <div>

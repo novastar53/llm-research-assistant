@@ -357,6 +357,21 @@ it('opens the detached list or full dashboard from the Mac menu without selectin
   expect(read).not.toHaveBeenCalled()
 })
 
+it.each(['metaKey', 'ctrlKey'] as const)('keeps %s+K inside Sessions while renaming', async modifier => {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession])
+  const panel = await openSessions()
+  await click('Rename')
+  const input = panel.querySelector<HTMLInputElement>('[aria-label="Session name"]')!
+  const shortcut = () => new KeyboardEvent('keydown', {
+    key: 'k', [modifier]: true, bubbles: true, cancelable: true,
+  })
+  await act(async () => { input.dispatchEvent(shortcut()) })
+  expect(host.querySelector('.search-dropdown')).toBeNull()
+  await dismissSessions()
+  await act(async () => { window.dispatchEvent(shortcut()) })
+  expect(host.querySelector('.search-dropdown')).not.toBeNull()
+})
+
 it('renames an inspected session without changing research, then confirms closure and restores browsing', async () => {
   await select('base')
   vi.spyOn(sessionApi, 'read').mockResolvedValue({ ...detachedSession, research: target })
