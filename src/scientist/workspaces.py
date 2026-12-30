@@ -585,9 +585,14 @@ def workspace_command(args: argparse.Namespace) -> Any:
     try:
         root = _storage(store)
         if args.action == "cleanup":
+            from .cli import _configured_paths
             from .workspace_cleanup import cleanup_command
 
-            return cleanup_command(args, store, _target(args)[0])
+            # Resolve aliases and protect configured roots from the same snapshot,
+            # even when cleanup targets the current directory or an explicit path.
+            paths = _configured_paths(args.repos)
+            directory, _ = _target(args, paths=paths)
+            return cleanup_command(args, store, directory, tuple(paths.values()))
         if args.action == "list":
             directory, _ = _target(args)
             git = Git(resolve_git_dir(directory), use_replace_refs=False)

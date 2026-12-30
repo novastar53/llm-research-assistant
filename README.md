@@ -1153,6 +1153,9 @@ carry an earlier owner's name. The CLI requires an explicit closed ID for
 removal and ignores the ambient session as a target. A dry run reports
 the reason in `blocked` for protected entries. Open sessions, primary
 checkouts and legacy worktrees outside Scientist storage are excluded.
+Cleanup protects every repository in the active configuration, including
+when the CLI targets a path or the current directory. If Explorer uses a
+custom configuration, pass `--repos PATH --repo @ALIAS` before `workspace`.
 
 After a normal close, Scientist keeps the last managed assignment under
 `$XDG_STATE_HOME/scientist/closed-workspaces` (default state home
@@ -1165,9 +1168,11 @@ Cleanup rechecks ownership, Git registration, the branch or detached
 revision and the working tree before invoking Git's non-forced worktree
 removal. A **Clean** badge alone is insufficient. Ignored results,
 untracked files (including `.DS_Store`), local edits, unfinished Git
-operations and commits reachable only through the worktree can all block
-cleanup. Inspect the reported checkout with `git worktree list --porcelain`
-and `git -C PATH status --ignored`. Preserve any wanted commits on a
+operations and worktree-specific Git references can all block cleanup.
+Inspect the reported checkout with `git worktree list --porcelain` and
+`git -C PATH status --ignored`. To inspect private references, run
+`git -C PATH for-each-ref refs/worktree/ refs/bisect/ refs/rewritten/`.
+Finish any Git operation first. Preserve any wanted commits on a
 branch and move valuable local results to safety before refreshing.
 Stop independent editors and jobs writing to the folder first. Scientist's
 locks coordinate its own sessions only. Cleanup leaves branches and runs

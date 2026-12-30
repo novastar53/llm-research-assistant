@@ -321,7 +321,9 @@ def _serve_paths(args: argparse.Namespace) -> str | dict[str, Path]:
     return _configured_paths(args.repos) or "."
 
 
-def _target(args: argparse.Namespace) -> tuple[str | Path, str | None]:
+def _target(
+    args: argparse.Namespace, *, paths: dict[str, Path] | None = None
+) -> tuple[str | Path, str | None]:
     name = args.repo
     if not name:
         if args.repos is not None:
@@ -330,7 +332,8 @@ def _target(args: argparse.Namespace) -> tuple[str | Path, str | None]:
     explicit = name.startswith("@")
     alias = name[1:] if explicit else name
     if explicit or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name):
-        paths = _configured_paths(args.repos)
+        if paths is None:
+            paths = _configured_paths(args.repos)
         if alias in paths:
             if not explicit and os.path.lexists(name):
                 raise InvalidArgumentError(f"ambiguous repository: use @{name} or ./{name}")

@@ -82,9 +82,25 @@ def _strict(git: Git, *args: str, data: bytes | None = None) -> bytes:
     return result.stdout
 
 
-def _check_files(linked: Git, path: Path) -> None:
+def _check_private_state(linked: Git) -> None:
     if _operation_in_progress(linked):
         raise SessionConflict("Git operation in progress.")
+    # These refs disappear with the linked Git directory. They can point to
+    # objects that have never appeared in HEAD or its reflog.
+    if _strict(
+        linked,
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname)",
+        "refs/worktree/",
+        "refs/bisect/",
+        "refs/rewritten/",
+    ):
+        raise SessionConflict("Preserve and clear worktree-specific Git refs before removal.")
+
+
+def _check_files(linked: Git, path: Path) -> None:
+    _check_private_state(linked)
     # git worktree remove can discard ignored files. Do not use the ordinary
     # dashboard dirty flag, or the more permissive metadata rules for reuse.
     tree = f"--work-tree={path}"
@@ -121,9 +137,7 @@ def _check_files(linked: Git, path: Path) -> None:
 
 
 class Cleanup:
-    def __init__(
-        self, store: SessionStore, repo: ResearchRepository, protected: tuple[Path, ...] = ()
-    ):
+    def __init__(self, store: SessionStore, repo: ResearchRepository, protected: tuple[Path, ...]):
         self.store = store
         self.repo = repo
         self.protected = protected
@@ -289,22 +303,8 @@ class Cleanup:
             linked = self._verify_checkout(record, row, rows)
             if self._token(record, row, linked, closing) != token:
                 raise SessionConflict("Workspace changed. Refresh before removing.")
-            # Git checks tracked changes itself, but permits removal of ignored
-            # output. Do one final pass without any ignore rules or caches.
-            if _operation_in_progress(linked) or _strict(
-                linked,
-                f"--work-tree={path}",
-                "-c",
-                "core.untrackedCache=false",
-                "ls-files",
-                "--others",
-                "--directory",
-                "--no-empty-directory",
-                "-z",
-            ):
-                raise SessionConflict("Workspace changed. Inspect local files and refresh.")
-            # Keep Git scans outside the global session lock. Serialize the
-            # final ownership check and removal with attach, updates and close.
+            # Keep the history scan outside the lock. Recheck private state and
+            # ignored output after waiting for other session operations.
             with self.store.locked():
                 if closing:
                     if self.store.read(key) != closing:
@@ -316,6 +316,20 @@ class Cleanup:
                 self._check_repo()
                 if path.resolve() != path or _identity(path) != record.claim.directory_id:
                     raise SessionConflict("Workspace directory changed. Refresh before removing.")
+                _check_private_state(linked)
+                # Git checks tracked changes itself but can discard ignored files.
+                if _strict(
+                    linked,
+                    f"--work-tree={path}",
+                    "-c",
+                    "core.untrackedCache=false",
+                    "ls-files",
+                    "--others",
+                    "--directory",
+                    "--no-empty-directory",
+                    "-z",
+                ):
+                    raise SessionConflict("Workspace changed. Inspect local files and refresh.")
                 result = self.git.run(*_CONFIG, "worktree", "remove", "--", str(path))
                 if result.returncode or os.path.lexists(path):
                     raise SessionConflict(
@@ -328,10 +342,10 @@ class Cleanup:
                 return {"removed": True, "session": key, "closed": closing is not None}
 
 
-def cleanup_command(args, store: SessionStore, directory: str | Path):
+def cleanup_command(args, store: SessionStore, directory: str | Path, protected: tuple[Path, ...]):
     if not args.dry_run and not args.session:
         raise InvalidArgumentError("cleanup requires --dry-run or an explicit --session ID")
-    service = Cleanup(store, ResearchRepository(directory, use_replace_refs=False))
+    service = Cleanup(store, ResearchRepository(directory, use_replace_refs=False), protected)
     if not args.session:
         return service.preview()
     key = session_id(args)

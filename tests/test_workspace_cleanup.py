@@ -294,6 +294,73 @@ def test_configured_checkout_and_moved_workspace_are_protected(repo, lab, tmp_pa
     assert moved.is_dir()
 
 
+@pytest.mark.parametrize("source", ["explicit", "environment", "default"])
+def test_cli_protects_all_configured_checkouts(repo, lab, tmp_path, monkeypatch, capsys, source):
+    client, key, path, _ = lab
+    assert close(client, key).is_success
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = tmp_path / "repos.toml"
+    flags = []
+    if source == "explicit":
+        flags = ["--repos", str(config), "--repo", "@lab"]
+    elif source == "environment":
+        monkeypatch.setenv("SCIENTIST_REPOS", str(config))
+        flags = ["--repo", str(repo)]
+    else:
+        config = tmp_path / ".config/scientist/repos.toml"
+        config.parent.mkdir(parents=True)
+    config.write_text(f'[repositories]\nlab = "{repo}"\nother = "{path}"\n')
+    args = [*flags, "workspace", "cleanup", "--session", key]
+    assert main([*args, "--dry-run"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert "configured" in plan.get("blocked", "") and "token" not in plan
+    assert main(args) == 1 and "configured" in capsys.readouterr().err
+    assert path.is_dir()
+
+
+@pytest.mark.parametrize("namespace", ["worktree", "bisect", "rewritten"])
+def test_private_ref_protects_commit_outside_head_history(lab, cli, namespace):
+    client, key, path, _ = lab
+    plan = proposal(client, key)
+    commit = run_git(path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "private").strip()
+    ref = f"refs/{namespace}/unsaved"
+    run_git(path, "update-ref", ref, commit)
+    assert close(client, key, plan["token"]).status_code == 409
+    assert close(client, key).is_success
+    cli("cleanup", "--session", key, error="worktree-specific")
+    assert run_git(path, "rev-parse", ref).strip() == commit
+    run_git(path, "branch", "saved", ref)
+    run_git(path, "update-ref", "-d", ref)
+    assert cli("cleanup", "--session", key)["removed"]
+
+
+@pytest.mark.parametrize("change", ["ignored", "private_ref"])
+def test_final_checks_follow_session_lock_and_ownership_check(repo, lab, monkeypatch, change):
+    client, key, path, _ = lab
+    (repo / ".git/info/exclude").write_text("late.local\n")
+    plan = proposal(client, key)
+    original = SessionStore.list
+    scans = 0
+
+    def on_ownership_check(store, **kwargs):
+        nonlocal scans
+        sessions = original(store, **kwargs)
+        if kwargs.get("strict"):
+            scans += 1
+            if scans == 2:  # First scan previews, second holds the final store lock.
+                if change == "ignored":
+                    (path / "late.local").write_text("keep")
+                else:
+                    run_git(path, "update-ref", "refs/worktree/late", "HEAD")
+        return sessions
+
+    monkeypatch.setattr(SessionStore, "list", on_ownership_check)
+    assert close(client, key, plan["token"]).status_code == 409
+    assert scans == 2 and path.is_dir() and SessionStore().read(key).existing_workspace
+    if change == "ignored":
+        assert (path / "late.local").read_text() == "keep"
+
+
 def test_warning_and_missing_proof_block_a_previously_reviewed_plan(lab, monkeypatch):
     client, key, path, _ = lab
     assert close(client, key).is_success

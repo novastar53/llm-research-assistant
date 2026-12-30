@@ -112,7 +112,8 @@ class SessionStore:
 
     @contextmanager
     def locked(self):
-        # Only serialize short read/modify/write operations, never Git reads.
+        # Keep long scans outside this lock. Cleanup holds it through the
+        # final worktree checks and removal to prevent concurrent adoption.
         try:
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
             with (self.root / ".lock").open("a") as lock:
