@@ -936,8 +936,13 @@ unchanged. Launching an agent can prepare a workspace automatically.
   Finder** and **Open in VS Code**. It rechecks the checkout on click.
   If the directory moves, the saved branch or snapshot changes, or another
   session claims the same worktree, Explorer shows a warning and withholds
-  the path and shortcuts. Review the checkout with `scientist workspace list
-  --audit`. Refreshing never creates, moves or removes a worktree.
+  the path and shortcuts. An older managed worktree without a saved assignment
+  must match the sole selected experiment and commit. A detached snapshot
+  must match that exact commit. Viewing it never claims the worktree.
+  If Git reports a warning, such as an unreadable directory, the panel shows
+  **Git status unknown** and withholds shortcuts until a successful refresh.
+  Review the checkout with `scientist workspace list --audit`. Refreshing
+  never creates, moves or removes a worktree.
 - Click the session name to inspect its saved experiments, commits and evidence.
   Explorer switches repositories when needed. Changes while browsing stay
   local to the tab.

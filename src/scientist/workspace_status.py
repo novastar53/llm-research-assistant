@@ -19,8 +19,10 @@ from .workspaces import (
     _inventory,
     _linked_checkout,
     _managed,
+    _matches_legacy_target,
     _owners,
     _storage,
+    _verified_repo,
 )
 
 Summary = dict[str, Any]
@@ -33,9 +35,9 @@ def unavailable(message: str) -> Summary:
     return {"kind": "unknown", "dirty": None, "warning": message}
 
 
-def _status(git: Git, path: Path, row: dict[str, Any]) -> bool:
+def _status(git: Git, path: Path, row: dict[str, Any]) -> bool | None:
     # Porcelain headers let us reject a branch switch between inventory and status.
-    data = git.run_checked(
+    result = git.run(
         f"--work-tree={path}",
         *_CONFIG,
         "status",
@@ -46,7 +48,11 @@ def _status(git: Git, path: Path, row: dict[str, Any]) -> bool:
         "--untracked-files=normal",
         "--ignore-submodules=none",
     )
-    oid, _, rest = data.partition(b"\0")
+    # Git can skip unreadable directories with a warning and still exit zero.
+    # Never expose stderr, which may contain local paths.
+    if result.returncode or result.stderr.strip():
+        return None
+    oid, _, rest = result.stdout.partition(b"\0")
     head, _, changes = rest.partition(b"\0")
     expected = row["branch"] or "(detached)"
     commit = row["commit"]
@@ -102,6 +108,14 @@ def _checkout(
             return unavailable("Workspace branch changed. Check the checkout before using it.")
         if claim.snapshot and claim.snapshot != row["commit"]:
             return unavailable("Detached snapshot changed commit.")
+    elif path == managed:
+        # Apply automatic launch's checks without binding the worktree on read.
+        if not _matches_legacy_target(item, row):
+            return unavailable("Workspace target unverified. Check the saved selection.")
+        try:
+            _verified_repo(item)
+        except ScientistError:
+            return unavailable("Workspace target unverified. Check the saved evidence.")
     if path != repo and row["primary"]:
         return unavailable("Workspace points to the primary checkout.")
 
@@ -111,9 +125,13 @@ def _checkout(
     if path not in scanned:
         scanned[path] = None
         linked = git if path == repo else _linked_checkout(git, path, row)
-        scanned[path] = (identity, _status(linked, path, row))
+        dirty = _status(linked, path, row)
+        if dirty is not None:
+            scanned[path] = (identity, dirty)
     scan = scanned[path]
-    if scan is None or scan[0] != identity or _identity(path) != identity:
+    if scan is None:
+        return unavailable("Git status unknown. Check workspace permissions and refresh.")
+    if scan[0] != identity or _identity(path) != identity:
         return unavailable("Cannot verify Git status. Refresh and try again.")
     # A stale link cannot silently open a newly assigned checkout. The token
     # identifies this snapshot only and never authorizes a filesystem path.

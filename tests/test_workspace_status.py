@@ -16,6 +16,82 @@ from scientist.session_store import SessionStore
 STATUS = "/api/explorer/workspaces"
 
 
+def assert_unavailable(client, key, reason):
+    for url in (STATUS, STATUS + "?session=" + key):
+        item = client.get(url).json()[key]
+        assert item["kind"] == "unknown" and item["dirty"] is None
+        assert reason in item["warning"]
+        assert "path" not in item and "token" not in item
+
+
+def test_unclaimed_worktree_requires_the_saved_branch_and_commit(repo):
+    pin = add_experiment(repo, "study")
+    run_git(repo, "switch", "main")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study")
+        store = SessionStore()
+        path = store.root.parent.resolve() / "workspaces" / key
+        run_git(repo, "worktree", "add", str(path), "experiments/study")
+        valid = client.get(STATUS).json()[key]
+        assert valid["kind"] == "managed" and valid["token"]
+        # A sibling at the same commit still belongs to a different branch.
+        run_git(path, "switch", "-c", "experiments/other")
+        assert_unavailable(client, key, "unverified")
+        run_git(path, "switch", "experiments/study")
+        tip = advance_branch(path, "experiments/study", "journal", "newer")
+        assert_unavailable(client, key, "unverified")
+        run_git(path, "switch", "--detach", tip)
+        assert_unavailable(client, key, "unverified")
+        run_git(path, "switch", "--detach", pin)
+        snapshot = client.get(STATUS + "?session=" + key).json()[key]
+        assert snapshot["kind"] == "snapshot" and snapshot["commit"] == pin
+        assert snapshot["token"] != valid["token"]
+        run_git(repo, "branch", "-D", "experiments/study")
+        assert_unavailable(client, key, "unverified")
+        assert store.read(key).existing_workspace is None
+        assert not (store.root / key / "workspace.json").exists()
+
+
+def test_unclaimed_worktree_requires_unambiguous_selection(repo):
+    one = add_experiment(repo, "one")
+    two = add_experiment(repo, "two")
+    with serve(repo) as (client, _):
+        selected = [{"id": "one", "commit": one}, {"id": "two", "commit": two}]
+        for key in (session(client), session(client, research={"experiments": selected})):
+            path = SessionStore().root.parent.resolve() / "workspaces" / key
+            run_git(repo, "worktree", "add", "--detach", str(path), one)
+            assert_unavailable(client, key, "unverified")
+
+
+def test_zero_exit_status_with_warning_is_unknown_for_all_sharing_sessions(repo, monkeypatch):
+    # Simulate an unreadable untracked directory even on CI workers running as root.
+    run = workspace_status.Git.run
+    calls = 0
+
+    def incomplete(git, *args, **kwargs):
+        nonlocal calls
+        result = run(git, *args, **kwargs)
+        if "status" in args:
+            assert result.returncode == 0
+            calls += 1
+            result.stderr = (
+                b"warning: could not open directory 'private-data/': Permission denied\n"
+            )
+        return result
+
+    with serve(repo) as (client, _):
+        first, second = session(client), session(client)
+        with monkeypatch.context() as patch:
+            patch.setattr(workspace_status.Git, "run", incomplete)
+            rows = client.get(STATUS).json()
+            assert calls == 1
+            for key in (first, second):
+                assert rows[key]["dirty"] is None and "token" not in rows[key]
+                assert "private-data" not in rows[key]["warning"]
+            assert_unavailable(client, first, "Git status")
+        assert client.get(STATUS).json()[first]["dirty"] is False
+
+
 @pytest.fixture
 def create(repo, monkeypatch, capsys):
     monkeypatch.chdir(repo)
