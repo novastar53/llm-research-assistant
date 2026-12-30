@@ -240,6 +240,9 @@ selection does not choose the working branch. For historical work use
 `--revision FULL_SHA` for a detached checkout or read with Git directly.
 Never take over another session's checkout.
 
+If `SCIENTIST_WORKSPACE_CONFLICT=1`, report the warning and treat the
+launch checkout as read-only. Check ownership before editing elsewhere.
+
 Use the exact returned path. A result with `storage: "existing"` means
 Scientist reserved the existing linked checkout in place. Only new
 worktrees go into session storage. Check for independent editors and agents

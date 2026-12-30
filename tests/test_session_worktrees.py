@@ -488,7 +488,10 @@ def test_concurrent_claim_release_and_reclaim(legacy, repo, cli):
     loser = next(key for key in keys if key != winner)
     with serve(repo) as (client, _):
         cli(*create, "--session", loser, error="claimed by another session")
+        unrelated = SessionStore().root / winner / ".DS_Store"
+        unrelated.write_bytes(b"finder")
         assert client.post(CREATE + "/close?session=" + winner, json={}).is_success
+        assert unrelated.read_bytes() == b"finder"
         assert not cli("workspace", "list")[1]["session_id"]
         assert cli(*create, "--session", loser)["path"] == str(source)
         assert len(cli("workspace", "list")) == 2
@@ -510,3 +513,137 @@ def test_stale_claim_does_not_create_replacement(legacy, repo, cli, tmp_path):
     with serve(repo) as (client, _):
         cli(*create, "--session", session(client), error="claimed by another session")
     assert not (SessionStore().root.parent / "workspaces").exists()
+    for audit in (False, True):
+        row = cli("workspace", "list", *(["--audit"] if audit else []))[1]
+        assert row["session_id"] == os.environ["SCIENTIST_SESSION"]
+        assert row["storage"] == "existing"
+        if audit:
+            assert "moved" in row["reuse"]["blocked"]
+
+
+@pytest.mark.parametrize("filename", ["context.json", "workspace.json", "missing-context"])
+def test_unreadable_record_cannot_free_checkout(legacy, repo, cli, filename):
+    source, create = legacy
+    owner = cli(*create)["session_id"]
+    with serve(repo) as (client, _):
+        second = session(client)
+    store = SessionStore()
+    missing = filename == "missing-context"
+    record = store.root / owner / ("context.json" if missing else filename)
+    original = record.read_bytes()
+    if missing:
+        record.unlink()
+    else:
+        record.write_bytes(b"{")
+    assert [s.id for s in store.list()] == [second]
+    cli(*create, "--session", second, error="cannot verify workspace ownership")
+    cli("workspace", "list", "--audit", error="cannot verify workspace ownership")
+    record.write_bytes(original)
+    assert cli("workspace", "inspect")["path"] == str(source)
+    assert store.read(second).existing_workspace is None
+    cli(*create, "--session", second, error="claimed by another session")
+
+
+def test_conflicting_claims_are_not_valid_owners(legacy, repo, cli):
+    _, create = legacy
+    owner = cli(*create)["session_id"]
+    with serve(repo) as (client, _):
+        second = session(client)
+    root = SessionStore().root
+    shutil.copy(root / owner / "workspace.json", root / second / "workspace.json")
+    for key in (owner, second):
+        cli("workspace", "inspect", "--session", key, error="conflicting workspace claims")
+        cli(*create, "--session", key, error="conflicting workspace claims")
+    cli("workspace", "list", "--audit", error="conflicting workspace claims")
+
+
+@pytest.mark.parametrize("change", ["README.md", "draft", "ignored", "lock", ".DS_Store"])
+def test_claim_rechecks_local_changes(legacy, repo, cli, monkeypatch, change):
+    from scientist import workspaces
+
+    source, create = legacy
+    (repo / ".git/info/exclude").write_text("ignored\n")
+    assess = workspaces._assess
+
+    def interleave(*args):
+        result = assess(*args)
+        if not result["blocked"]:
+            if change == "lock":
+                run_git(repo, "worktree", "lock", str(source))
+            else:
+                (source / change).write_text("in progress")
+        return result
+
+    monkeypatch.setattr(workspaces, "_assess", interleave)
+    if change == ".DS_Store":
+        assert cli(*create)["dirty"]
+    else:
+        cli(*create, error="locked" if change == "lock" else "review tracked")
+        assert SessionStore().read(os.environ["SCIENTIST_SESSION"]).existing_workspace is None
+    if change != "lock":
+        assert (source / change).read_text() == "in progress"
+
+
+def test_claim_keeps_phase_one_context_readable(legacy, cli):
+    source, create = legacy
+    store = SessionStore()
+    key = os.environ["SCIENTIST_SESSION"]
+    record = store.root / key / "context.json"
+    before = record.read_bytes()
+    assert "existing_workspace" not in json.loads(before)
+    cli(*create)
+    assert record.read_bytes() == before
+    # Upgrade an inline pre-release record during a normal metadata edit.
+    data = json.loads(before)
+    claim = record.with_name("workspace.json")
+    data["existing_workspace"] = json.loads(claim.read_bytes())
+    record.write_text(json.dumps(data))
+    claim.unlink()
+    with store.locked():
+        item = store.read(key)
+        item.name = "Renamed"
+        store.save(item)
+    assert "existing_workspace" not in json.loads(record.read_bytes())
+    assert cli("workspace", "inspect")["path"] == str(source)
+
+
+def test_agent_launch_warns_for_checkout_claimed_elsewhere(legacy, repo, cli, tmp_path):
+    source, create = legacy
+    owner = cli(*create)["session_id"]
+    with serve(source) as (client, _):
+        second = session(client)
+    agent = tmp_path / "codex"
+    agent.write_text('#!/bin/sh\necho "${SCIENTIST_WORKSPACE_CONFLICT:-unset}"\n')
+    agent.chmod(0o755)
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(sys.path),
+        "SCIENTIST_WORKSPACE_CONFLICT": "stale",
+    }
+    env.pop("SCIENTIST_SESSION")
+
+    def launch(directory, key):
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scientist.cli",
+                "session",
+                "attach",
+                key,
+                "--agent",
+                str(agent),
+            ],
+            cwd=directory,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+
+    warned = launch(source, second)
+    assert "claimed by another session" in warned.stderr and "read-only" in warned.stderr
+    assert warned.stdout.strip() == "1"
+    clean = launch(repo, owner)
+    assert not clean.stderr and clean.stdout.strip() == "unset"

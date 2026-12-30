@@ -1091,8 +1091,18 @@ directories), active Git operations and locked worktrees require review.
 Check for independent editors or agents before writing. Scientist coordinates
 sessions sharing a local state directory. It cannot prevent direct Git edits.
 
-The session records the existing path, branch and directory identity. The
-claim survives agent exit and Explorer restart, so reattaching can resume
+Scientist records the existing path, branch and directory identity in
+`workspace.json` beside the session's `context.json`. Older clients can
+still read the research context. Use the updated CLI and Explorer for
+workspace operations and closing sessions. If a saved session is unreadable,
+Scientist stops existing checkout claims and audits until ownership can be
+verified. The Explorer still lists healthy sessions.
+
+An agent launched in another session's checkout sees a warning and receives
+`SCIENTIST_WORKSPACE_CONFLICT=1`. Treat that checkout as read-only. This is
+advisory. Independent writers can still change files during or after a check.
+
+The claim survives agent exit and Explorer restart, so reattaching can resume
 unfinished work. Closing the session releases that claim and leaves all files
 in place. A new session checks the checkout again before claiming it. A
 missing, moved or switched checkout is reported instead of silently selecting
