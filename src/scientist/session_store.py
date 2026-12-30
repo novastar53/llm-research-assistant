@@ -31,6 +31,15 @@ class Research(Selection):
             raise InvalidArgumentError("focus must be in the selection")
 
 
+class ExistingWorkspace(BaseModel):
+    """Exclusive claim on a linked checkout outside Scientist's own workspace directory."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    path: str
+    branch: str
+    directory_id: tuple[int, int]
+
+
 class Session(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     version: Literal[1]
@@ -40,6 +49,7 @@ class Session(BaseModel):
     directory: str
     git_directory_id: tuple[int, int] | None = None
     research: Research
+    existing_workspace: ExistingWorkspace | None = None
     revision: int = Field(default=1, ge=1)
     updated: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 

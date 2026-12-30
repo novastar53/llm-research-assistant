@@ -378,150 +378,135 @@ def legacy(repo, tmp_path, monkeypatch):
         key = session(client, experiment="study")
     monkeypatch.chdir(repo)
     monkeypatch.setenv("SCIENTIST_SESSION", key)
-    return source, ("workspace", "migrate", "--experiment", "study")
+    return source, ("workspace", "create", "--experiment", "study")
 
 
-def test_migrate_in_place_history_and_metadata(legacy, repo, cli):
-    source, migrate = legacy
+def test_reuse_keeps_paths_history_and_metadata(legacy, repo, cli):
+    source, create = legacy
     (source / ".DS_Store").write_bytes(b"finder")
     (source / "__pycache__").mkdir()
     (source / "__pycache__/cache.pyc").write_bytes(b"cache")
     (repo / "README.md").write_text("local changes")
     before = cli("context")
+    inventory = run_git(repo, "worktree", "list", "--porcelain")
     tip = run_git(source, "rev-parse", "HEAD").strip()
-    plain = cli("workspace", "list")
-    assert "migration" not in plain[1]
+    assert "reuse" not in cli("workspace", "list")[1]
     report = cli("workspace", "list", "--audit")
-    assert report[0]["migration"]["blocked"] == "primary checkout"
-    check = report[1]["migration"]
+    assert report[0]["reuse"]["blocked"] == "primary checkout"
+    check = report[1]["reuse"]
     assert not check["blocked"]
     assert check["counts"]["metadata"] == check["counts"]["bytecode"] == 1
-    cli("workspace", "create", "--experiment", "study", error="already checked out")
-    preview = cli(*migrate)
-    plan = preview["plan"]
-    dest = Path(plan["destination"])
-    assert plan["commit"] == tip and plan["source"] == str(source)
-    assert not preview["moved"] and not dest.exists() and source.is_dir()
-    assert cli("workspace", "list") == plain
-    cli(*migrate, "--approve", "bad", error="approval mismatch")
-    assert not dest.exists() and source.exists()
-    moved = cli(*migrate, "--approve", preview["plan_sha256"])
-    assert moved["moved"] and moved["previous_path"] == str(source)
-    assert not source.exists() and moved["path"] == str(dest)
-    assert not moved["detached"] and moved["branch"] == "experiments/study"
-    assert (dest / ".DS_Store").read_bytes() == b"finder"
-    assert (dest / "__pycache__/cache.pyc").read_bytes() == b"cache"
+    assert not cli("workspace", "list")[1]["session_id"]
+    claimed = cli(*create)
+    assert claimed["storage"] == "existing" and not claimed["created"]
+    assert claimed["path"] == str(source) and claimed["commit"] == tip
+    assert not claimed["detached"] and claimed["branch"] == "experiments/study"
+    assert run_git(repo, "worktree", "list", "--porcelain") == inventory
+    assert not (SessionStore().root.parent / "workspaces").exists()
+    assert (source / ".DS_Store").read_bytes() == b"finder"
+    assert (source / "__pycache__/cache.pyc").read_bytes() == b"cache"
     assert cli("workspace", "inspect")["commit"] == tip
-    assert not cli("workspace", "create", "--experiment", "study")["created"]
-    assert cli("workspace", "list", "--audit")[1]["migration"]["blocked"] == "managed workspace"
-    cli(*migrate, "--approve", preview["plan_sha256"], error="already exists")
-    new = advance_branch(dest, "experiments/study", "results.md", "result")
-    assert run_git(repo, "rev-parse", "experiments/study").strip() == new != tip
+    assert cli("workspace", "list")[1]["session_id"] == before["id"]
+    (source / "draft").write_text("uncommitted")
+    assert cli(*create)["dirty"]
+    cli(*create, "--revision", tip, error="different workspace")
+    new = advance_branch(source, "experiments/study", "results.md", "result")
+    assert cli(*create)["commit"] == new != tip
     assert (repo / "README.md").read_text() == "local changes" and cli("context") == before
 
 
-def test_migration_rechecks_plan_and_blocks_local_files(legacy, repo, cli):
-    source, migrate = legacy
-    plan = cli(*migrate)["plan_sha256"]
-    (source / ".DS_Store").touch()
-    cli(*migrate, "--approve", plan, error="plan changed")
-    plan = cli(*migrate)["plan_sha256"]
-    advance_branch(source, "experiments/study", "journal", "update")
-    cli(*migrate, "--approve", plan, error="plan changed")
-    plan = cli(*migrate)["plan_sha256"]
+def test_claim_blocks_local_work(legacy, repo, cli):
+    source, create = legacy
     (repo / ".git/info/exclude").write_text("ignored-output/\n")
     (source / "ignored-output").mkdir()
     (source / "ignored-output/data").write_text("important")
+    cli(*create, error="review tracked")
     (source / "untracked\nnotes").write_text("untracked")
     (source / "README.md").write_text("staged")
     run_git(source, "add", "README.md")
     (source / "README.md").write_text("unstaged")
-    check = cli("workspace", "list", "--audit")[1]["migration"]
+    check = cli("workspace", "list", "--audit")[1]["reuse"]
     assert check["counts"]["ignored"] == 1
     assert check["counts"]["other_untracked"] == 1
     assert check["counts"]["tracked"] == 1
-    cli(*migrate, "--approve", plan, error="review tracked")
+    cli(*create, error="review tracked")
     assert (source / "ignored-output/data").read_text() == "important"
     assert run_git(source, "show", ":README.md") == "staged"
     assert (source / "README.md").read_text() == "unstaged"
 
 
-def test_migration_protects_existing_checkouts(legacy, repo, cli, monkeypatch):
-    source, migrate = legacy
-    plan = cli(*migrate)["plan_sha256"]
-    with monkeypatch.context() as m:
-        m.chdir(source)
-        cli(*migrate, error="outside the source")
+def test_claim_protects_other_checkouts(legacy, repo, cli):
+    source, create = legacy
     run_git(repo, "worktree", "lock", str(source))
-    cli(*migrate, "--approve", plan, error="locked")
+    cli(*create, error="locked")
     run_git(repo, "worktree", "unlock", str(source))
     with serve(source) as (client, _):
         session(client)
-    cli(*migrate, "--approve", plan, error="saved session")
-    assert source.is_dir()
+    cli(*create, error="saved session")
     add_experiment(repo, "primary")
-    cli("workspace", "migrate", "--experiment", "primary", error="primary checkout")
+    cli("workspace", "create", "--experiment", "primary", error="primary checkout")
 
 
-def test_migration_cannot_take_another_workspace(legacy, repo, cli):
-    source, migrate = legacy
-    with serve(repo) as (client, _):
-        other = session(client)
-    plan = cli(*migrate)["plan_sha256"]
-    cli(*migrate, "--session", other, "--approve", plan, error="plan changed")
-    assert source.exists()
-    moved = cli(*migrate, "--approve", plan)
-    cli(*migrate, "--session", other, error="managed workspace")
-    assert Path(moved["path"]).is_dir()
-
-
-def test_migration_keeps_detached_session_and_rejects_stale_owner(legacy, repo, cli, monkeypatch):
-    source, migrate = legacy
+def test_claim_keeps_detached_workspace_and_rejects_stale_owner(legacy, repo, cli, monkeypatch):
+    source, create = legacy
     pin = run_git(source, "rev-parse", "HEAD").strip()
-    snap = cli("workspace", "create", "--experiment", "study", "--revision", pin)
+    snap = cli(*create, "--revision", pin)
+    assert snap["storage"] == "session"
     note = Path(snap["path"]) / "workspace-test.txt"
     note.write_text("Hello from Agent 1")
-    cli(*migrate, error="workspace already exists")
+    cli(*create, error="different workspace")
     with serve(repo) as (client, _):
         fresh = session(client, experiment="study")
     monkeypatch.setenv("SCIENTIST_SESSION", fresh)
-    plan = cli(*migrate)["plan_sha256"]
     with monkeypatch.context() as m:
         m.setenv("SCIENTIST_OWNER_SESSION", fresh)
         m.setenv("SCIENTIST_ATTACHMENT_ID", "a" * 32)
-        cli(*migrate, "--approve", plan, error="live agent attachment")
-    assert source.exists()
-    assert cli(*migrate, "--approve", plan)["moved"]
+        cli(*create, error="live agent attachment")
+    assert cli(*create)["path"] == str(source)
     assert note.read_text() == "Hello from Agent 1"
     assert cli("workspace", "inspect", "--session", snap["session_id"])["detached"]
 
 
-def test_concurrent_migration_one_winner(legacy, repo, cli):
-    source, migrate = legacy
+def test_concurrent_claim_release_and_reclaim(legacy, repo, cli):
+    source, create = legacy
     with serve(repo) as (client, _):
         keys = [os.environ["SCIENTIST_SESSION"], session(client)]
-    plans = [cli(*migrate, "--session", key)["plan_sha256"] for key in keys]
     jobs = [
         subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "scientist.cli",
-                *migrate,
-                "--session",
-                key,
-                "--approve",
-                digest,
-            ],
+            [sys.executable, "-m", "scientist.cli", *create, "--session", key],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
         )
-        for key, digest in zip(keys, plans, strict=True)
+        for key in keys
     ]
     results = [job.communicate(timeout=30) for job in jobs]
     assert sorted(job.returncode for job in jobs) == [0, 1], results
-    assert sum("managed workspace" in err for _, err in results) == 1
-    assert not source.exists()
-    assert len(cli("workspace", "list")) == 2
+    assert sum("claimed by another session" in err for _, err in results) == 1
+    winner = next(json.loads(out)["session_id"] for out, err in results if out)
+    loser = next(key for key in keys if key != winner)
+    with serve(repo) as (client, _):
+        cli(*create, "--session", loser, error="claimed by another session")
+        assert client.post(CREATE + "/close?session=" + winner, json={}).is_success
+        assert not cli("workspace", "list")[1]["session_id"]
+        assert cli(*create, "--session", loser)["path"] == str(source)
+        assert len(cli("workspace", "list")) == 2
+        (source / "draft").write_text("keep")
+        assert client.post(CREATE + "/close?session=" + loser, json={}).is_success
+        assert (source / "draft").read_text() == "keep"
+        cli(*create, "--session", session(client), error="review tracked")
+
+
+def test_stale_claim_does_not_create_replacement(legacy, repo, cli, tmp_path):
+    source, create = legacy
+    cli(*create)
+    run_git(source, "switch", "--detach")
+    cli(*create, error="changed branch")
+    cli("workspace", "inspect", error="changed branch")
+    run_git(source, "switch", "experiments/study")
+    run_git(repo, "worktree", "move", str(source), str(tmp_path / "renamed"))
+    cli(*create, error="missing or moved")
+    with serve(repo) as (client, _):
+        cli(*create, "--session", session(client), error="claimed by another session")
+    assert not (SessionStore().root.parent / "workspaces").exists()

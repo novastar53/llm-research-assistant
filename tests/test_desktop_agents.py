@@ -101,7 +101,7 @@ def test_custom_files_are_never_overwritten_or_removed(tools, key, existing):
 def test_verification_detects_stale_linked_cli(tools):
     tools.run({"action": "install", "target": "cli"})
     script(tools.links["cli"][1], 'if [ "$1" = repos ]; then echo "{}"; else exit 2; fi')
-    assert any("lacks workspace migration" in s for s in tools.run({"action": "verify"})["checks"])
+    assert any("lacks workspace support" in s for s in tools.run({"action": "verify"})["checks"])
 
 
 def test_fixed_destinations_only(tools, tmp_path):

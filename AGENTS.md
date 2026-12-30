@@ -240,14 +240,13 @@ selection does not choose the working branch. For historical work use
 `--revision FULL_SHA` for a detached checkout or read with Git directly.
 Never take over another session's checkout.
 
-If the requested branch is occupied, report its path. Never substitute a
-detached checkout for a writable branch. For an old linked worktree, use
-`scientist workspace list --audit` and preview `scientist workspace migrate
---experiment <id>` from a session with no workspace. Present the source,
-destination, branch, commit, local file counts and warning to the researcher.
-Only pass `--approve <plan_sha256>` after explicit approval of the exact
-move and confirmation that the original path is idle. Do not relocate the
-primary checkout, force a move, delete files or unlock a worktree to proceed.
+Use the exact returned path. A result with `storage: "existing"` means
+Scientist reserved the existing linked checkout in place. Only new
+worktrees go into session storage. Check for independent editors and agents
+before writing. A conflict requires inspection with `scientist workspace
+list --audit`. Report the path and reason. Never substitute detached HEAD
+for a writable branch, move a checkout, unlock it or clean up files to pass
+the check. Reattach to the original session to continue its work.
 
 Outside a named session, use an independent Git worktree for the authorized
 experiment branch:

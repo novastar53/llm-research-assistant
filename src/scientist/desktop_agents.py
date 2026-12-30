@@ -122,9 +122,9 @@ class AgentTools:
             if linked:
                 args = [str(self.links["cli"][0])]
                 try:
-                    _check([*args, "workspace", "migrate", "--help"])
+                    _check([*args, "workspace", "list", "--help"])
                 except (OSError, subprocess.SubprocessError):
-                    return "Linked Scientist lacks workspace migration. Check the app and link."
+                    return "Linked Scientist lacks workspace support. Check the app and link."
                 if self.config.exists():
                     args.extend(["--repos", str(self.config)])
                 listed = json.loads(_check([*args, "repos"], timeout=10))

@@ -1,11 +1,9 @@
-"""Session worktrees. Git owns the inventory, the session ID determines the path."""
+"""Session worktrees. Reuse eligible linked checkouts and isolate new worktrees."""
 
 from __future__ import annotations
 
 import argparse
 import fcntl
-import hashlib
-import json
 import os
 import re
 from pathlib import Path
@@ -17,7 +15,7 @@ from .models import ID_PATTERN
 from .repository import ResearchRepository
 from .session_cli import session_id, verify_alias
 from .session_owner import SessionConflict, require_workspace_access
-from .session_store import Session, SessionStore
+from .session_store import ExistingWorkspace, Session, SessionStore
 
 # A checkout must never inherit a caller's alternative index or working tree.
 _REDIRECT = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")
@@ -50,6 +48,7 @@ def _inventory(git: Git, root: Path) -> list[dict[str, Any]]:
             {
                 "path": str(path),
                 "primary": not rows,
+                "storage": "session" if managed else None,
                 "bare": b"bare" in fields,
                 "branch": fields[b"branch"].removeprefix("refs/heads/")
                 if b"branch" in fields
@@ -134,12 +133,14 @@ def _target_commit(item: Session, experiment: str, revision: str | None) -> str:
     return repo.resolve_revision(experiment, commit=revision)
 
 
-def _create(item: Session, git: Git, path: Path, experiment: str, revision: str | None):
+def _create(
+    store: SessionStore, item: Session, git: Git, path: Path, experiment: str, revision: str | None
+):
     commit = _target_commit(item, experiment, revision)
     branch = None if revision else f"experiments/{experiment}"
     rows = _inventory(git, path.parent)
-    if any(r["path"] == str(path) for r in rows):
-        current = _inspect(git, path, rows)
+    if item.existing_workspace or any(r["path"] == str(path) for r in rows):
+        current = _inspect_session(item, git, path, rows)
         if current["branch"] != branch or current["commit"] != commit:
             raise SessionConflict("session already has a different workspace; use another session")
         return {**current, "created": False}
@@ -149,10 +150,7 @@ def _create(item: Session, git: Git, path: Path, experiment: str, revision: str 
         if path.is_relative_to(row["path"]):
             raise InvalidArgumentError("workspace storage must be outside existing checkouts")
         if branch and row["branch"] == branch:
-            raise SessionConflict(
-                f"{branch} is already checked out at {row['path']}. "
-                "Check workspace list --audit. Do not substitute a detached revision."
-            )
+            return _claim(store, item, git, path.parent, rows, row, commit)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = [str(path), branch] if branch else ["--detach", str(path), commit]
     try:
@@ -172,13 +170,15 @@ def _create(item: Session, git: Git, path: Path, experiment: str, revision: str 
 def _assess(
     git: Git, row: dict[str, Any], rows: list[dict[str, Any]], root: Path, bound: set[Path]
 ) -> dict[str, Any]:
-    """Candidate screening only. A preview also verifies the session and manifest."""
+    """Screen for initial reuse. The owning session can keep its own later edits."""
     path = Path(row["path"])
     branch = row["branch"] or ""
     if row["primary"]:
         return {"blocked": "primary checkout"}
-    if path.is_relative_to(root) or row["session_id"]:
+    if path.is_relative_to(root):
         return {"blocked": "managed workspace"}
+    if row["session_id"]:
+        return {"blocked": "claimed by another session"}
     if row["locked"] or row["prunable"] or not path.is_dir():
         return {"blocked": "locked, missing or prunable worktree"}
     if not branch.startswith("experiments/") or not ID_PATTERN.fullmatch(branch.split("/", 1)[1]):
@@ -217,7 +217,7 @@ def _assess(
         "--ignored=matching",
         "--ignore-submodules=none",
     )
-    # Never discard noise. Move these files with their checkout. Ignored directories
+    # Keep metadata in place. Ignored directories
     # are opaque and may contain expensive results, so require manual review.
     counts = {"metadata": 0, "bytecode": 0, "other_untracked": 0, "ignored": 0, "tracked": 0}
     records = iter(status.split(b"\0"))
@@ -238,83 +238,85 @@ def _assess(
     reason = None
     if counts["tracked"] or counts["other_untracked"] or counts["ignored"]:
         reason = "review tracked, untracked or ignored files"
-    return {
-        "blocked": reason,
-        "counts": counts,
-        "status_sha256": hashlib.sha256(status).hexdigest(),
-    }
+    return {"blocked": reason, "counts": counts}
 
 
-def _audit(git: Git, rows: list[dict[str, Any]], root: Path, store: SessionStore):
-    bound = {Path(session.directory) for session in store.list()}
-    report = []
+def _list(git: Git, root: Path, store: SessionStore, audit: bool):
+    rows = _inventory(git, root)
+    sessions = store.list()
+    claims = {s.existing_workspace.path: s.id for s in sessions if s.existing_workspace}
+    bound = {Path(s.directory) for s in sessions}
     for row in rows:
-        try:
-            check = _assess(git, row, rows, root, bound)
-        except (ScientistError, OSError) as exc:
-            check = {"blocked": str(exc)}
-        report.append({**row, "migration": check})
-    return report
+        if row["path"] in claims:
+            row.update(session_id=claims[row["path"]], storage="existing")
+        if audit:
+            try:
+                row["reuse"] = _assess(git, row, rows, root, bound)
+            except (ScientistError, OSError) as exc:
+                row["reuse"] = {"blocked": str(exc)}
+    return rows
 
 
-def _migrate(
-    item: Session, git: Git, path: Path, store: SessionStore, experiment: str, approve: str | None
+def _identity(path: Path) -> tuple[int, int]:
+    info = path.stat()
+    return info.st_dev, info.st_ino
+
+
+def _inspect_session(item: Session, git: Git, path: Path, rows: list[dict[str, Any]]):
+    claim = item.existing_workspace
+    if claim is None:
+        return _inspect(git, path, rows)
+    source = Path(claim.path)
+    if not source.is_absolute() or source.resolve() != source or not source.is_dir():
+        raise SessionConflict("claimed worktree is missing or moved; inspect Git worktrees")
+    if _identity(source) != claim.directory_id:
+        raise SessionConflict("claimed worktree directory changed")
+    current = _inspect(git, source, rows)
+    if current["branch"] != claim.branch or current["locked"]:
+        raise SessionConflict("claimed worktree changed branch or was locked")
+    return {**current, "session_id": item.id, "storage": "existing"}
+
+
+def _claim(
+    store: SessionStore,
+    item: Session,
+    git: Git,
+    root: Path,
+    rows: list[dict[str, Any]],
+    row: dict[str, Any],
+    commit: str,
 ):
-    """Move one linked checkout with Git. Never detach, copy, discard or force."""
-    commit = _target_commit(item, experiment, None)
-    branch = f"experiments/{experiment}"
-    rows = _inventory(git, path.parent)
-    if os.path.lexists(path) or any(str(path) == row["path"] for row in rows):
-        raise SessionConflict("session workspace already exists; use an empty session")
-    if any(path.is_relative_to(row["path"]) for row in rows):
-        raise InvalidArgumentError("workspace storage must be outside existing checkouts")
-    matches = [row for row in rows if row["branch"] == branch]
-    if len(matches) != 1 or matches[0]["commit"] != commit:
-        raise SessionConflict(f"expected one checkout at the current tip of {branch}")
-    row = matches[0]
+    """Reserve a pre-existing checkout without changing the working tree or Git locks."""
     source = Path(row["path"])
-    check = _assess(git, row, rows, path.parent, {Path(s.directory) for s in store.list()})
+    error = f"{row['branch']} is already checked out at {source}"
+    check = _assess(git, row, rows, root, {Path(s.directory) for s in store.list()})
     if check["blocked"]:
-        raise SessionConflict(f"cannot migrate {source}: {check['blocked']}")
-    if Path.cwd().is_relative_to(source):
-        raise SessionConflict("run migration outside the source checkout")
-    info = source.stat()
-    plan = {
-        "action": "git worktree move",
-        "session_id": item.id,
-        "revision": item.revision,
-        "repository": item.directory,
-        "branch": branch,
-        "commit": commit,
-        "source": str(source),
-        "destination": str(path),
-        "source_identity": [info.st_dev, info.st_ino],
-        "audit": check,
-    }
-    digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
-    if approve is None:
-        return {
-            "plan": plan,
-            "plan_sha256": digest,
-            "moved": False,
-            "warning": "Confirm the old path is idle and no tools rely on it before approval.",
-        }
-    if approve != digest:
-        raise SessionConflict("migration plan changed or approval mismatch; preview again")
+        raise SessionConflict(
+            f"{error}: {check['blocked']}. Do not substitute a detached revision."
+        )
+    claim = ExistingWorkspace(
+        path=str(source), branch=row["branch"], directory_id=_identity(source)
+    )
+    updated = item.model_copy(update={"existing_workspace": claim})
+    current = _inspect_session(updated, git, root / item.id, _inventory(git, root))
+    if current["commit"] != commit:
+        raise SessionConflict("branch tip changed while claiming worktree; retry")
+    # The common Git lock serializes checkouts. Publish the claim under the session
+    # lock too, so renames, research updates and competing claims cannot be lost.
     with store.locked():
         if store.read(item.id) != item:
-            raise SessionConflict("session changed; preview again")
+            raise SessionConflict("session changed; retry workspace creation")
         require_workspace_access(store, item)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.parent.stat().st_dev != info.st_dev:
-        raise SessionConflict("worktree move requires the same filesystem")
-    if path.parent.is_symlink() or os.path.lexists(path):
-        raise SessionConflict("workspace destination changed; preview again")
-    git.run_checked(*_CONFIG, "worktree", "move", "--", str(source), str(path))
-    current = _inspect(git, path, _inventory(git, path.parent))
-    if current["branch"] != branch or current["commit"] != commit:
-        raise SessionConflict(f"checkout changed during move; inspect preserved workspace {path}")
-    return {**current, "moved": True, "previous_path": str(source)}
+        for other in store.list():
+            existing = other.existing_workspace
+            if existing and (
+                existing.path == claim.path or existing.directory_id == claim.directory_id
+            ):
+                raise SessionConflict(f"{error}: claimed by another session")
+            if Path(other.directory).is_relative_to(source):
+                raise SessionConflict(f"{error}: saved session uses this checkout")
+        store.save(updated)
+    return {**current, "created": False}
 
 
 def _session_repo(item: Session, config: Path | None) -> Git:
@@ -346,10 +348,7 @@ def workspace_command(args: argparse.Namespace) -> Any:
         if args.action == "list":
             directory, _ = _target(args)
             git = Git(resolve_git_dir(directory), use_replace_refs=False)
-            rows = _inventory(git, root)
-            if args.audit:
-                return _audit(git, rows, root, store)
-            return rows
+            return _list(git, root, store, args.audit)
         if args.repo is not None:
             raise InvalidArgumentError("a session already identifies its repository")
         key = session_id(args)
@@ -361,7 +360,7 @@ def workspace_command(args: argparse.Namespace) -> Any:
         if args.action == "inspect":
             info = git.git_dir.stat()
             _verify_directory(item, (info.st_dev, info.st_ino))
-            return _inspect(git, path, _inventory(git, root))
+            return _inspect_session(item, git, path, _inventory(git, root))
         # Serialize competing Scientist checkouts even across different sessions.
         # Git itself checks occupied branches too. Never force, switch or prune.
         fd = os.open(_common(git), os.O_RDONLY | os.O_DIRECTORY)
@@ -372,9 +371,7 @@ def workspace_command(args: argparse.Namespace) -> Any:
                     if store.read(key) != item:
                         raise SessionConflict("session changed; retry workspace creation")
                     require_workspace_access(store, item)
-                if args.action == "migrate":
-                    return _migrate(item, git, path, store, args.experiment, args.approve)
-                return _create(item, git, path, args.experiment, args.revision)
+                return _create(store, item, git, path, args.experiment, args.revision)
         finally:
             os.close(fd)
     except OSError as exc:

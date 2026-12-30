@@ -144,7 +144,7 @@ For **Open in Agent** and **Attach to Session**, use `"$SCIENTIST_CLI"`
 in place of `scientist` in the examples below. The launcher exports this
 absolute path for each session. It keeps working when a login shell puts
 an older installation first on PATH. For example, run
-`"$SCIENTIST_CLI" workspace migrate --help`. If the variable is missing
+`"$SCIENTIST_CLI" workspace list --help`. If the variable is missing
 in an older agent, exit and reattach it from the updated app. Independent
 terminals continue to use their own CLI installation.
 
@@ -200,7 +200,8 @@ available in the native macOS window only.
    applies immediately for this Mac user. The standalone app supplies the
    runtime, launcher, research workflow, CLI guide and runner references.
 2. Click **Verify Installation**. This checks the links, runs the linked CLI
-   to check workspace migration support and list saved aliases, checks local Git commits and queries the optional
+   to check workspace support and list saved aliases, checks local Git
+   commits and queries the optional
    runner version. It never contacts workers or starts jobs. Agent discovery
    and the agent's shell PATH are separate from these local checks.
 3. Restart your local agent with access to the research folders. Ask it to
@@ -1008,14 +1009,13 @@ scientist workspace inspect --session SESSION_ID
   `scientist --repo @ALIAS workspace list`. It includes the primary checkout,
   ordinary linked worktrees, branch, commit, Git lock and prunable flags.
   The `initializing` flag identifies a checkout Git has yet to finish.
-  The `session_id` identifies the managed path even after session closure.
+  For a worktree in session storage, `session_id` identifies the managed
+  path even after session closure.
   Listing does not scan working files or test agent ownership.
-- **Create** checks out the named experiment's current local branch tip,
-  independently of the selection. If the branch is occupied, use a different
-  experiment or [preview migration](#migrate-a-legacy-worktree). Ask for a
-  detached revision only when you intend to work off the branch. Repeating the same request
-  reuses a matching checkout with its edits intact. A different target
-  requires a different session.
+- **Create** reuses an eligible linked worktree on the requested experiment
+  branch. If no checkout exists, it creates one in session storage. The
+  selection and its commit pins stay unchanged. Repeating the same request
+  preserves your edits. A different target requires a different session.
 - **Inspect** verifies the worktree registration and reports current branch,
   commit and `dirty` status including untracked files. Ignored files and
   unpublished commits can exist even when `dirty` is false.
@@ -1055,7 +1055,7 @@ repository configuration. Use only trusted local repositories.
 
 Create and inspect read the saved repository binding with Explorer open or
 closed. For custom aliases pass the original `--repos PATH` before
-`workspace`. Scientist places each workspace at
+`workspace`. Scientist places each newly created worktree at
 `${XDG_STATE_HOME:-~/.local/state}/scientist/workspaces/SESSION_ID`. Git's
 worktree list and the session ID supply the association. Keep this path
 outside research checkouts. Moving it manually breaks the association.
@@ -1063,56 +1063,41 @@ Closing a session preserves its working directory, including unsaved work.
 Use `workspace list` to find the checkout afterwards. Scientist never
 automatically removes, force-checks out or pushes a workspace.
 
-#### Migrate a legacy worktree
+#### Reuse existing worktrees
 
-If a previous workflow left one checkout per experiment, move a linked
-checkout into a session when you need to edit that branch. This is optional.
-The move changes its directory and preserves the branch, commit and files.
-You can leave all other checkouts alone. An existing detached workspace
-stays in its own session. Use a different session with no workspace for
-the writable branch.
-
-From the primary checkout, inspect the inventory and preview one move.
-In an Explorer-launched agent use `"$SCIENTIST_CLI"` and omit
-`--session SESSION_ID` to use the bound session.
+Keep the directories from your previous workflow. A single command chooses
+the workspace for an explicitly requested branch. There is no migration step.
+In a fresh agent launched from Explorer, try the following.
 
 ```sh
-scientist workspace list --audit
-scientist workspace migrate --experiment 01-neuron-ablation --session SESSION_ID
+"$SCIENTIST_CLI" workspace list --audit
+"$SCIENTIST_CLI" workspace create --experiment 01-neuron-ablation
+"$SCIENTIST_CLI" workspace inspect
 ```
 
-Plain `list` stays fast. The optional audit scans candidate worktrees and
-reports counts and a reason for each blocked move. A null `migration.blocked`
-means the checkout passed this initial screen. The preview also checks the
-session, evidence, branch tip and destination. It returns `moved: false`,
-the source, destination and `plan_sha256`. Neither command moves files.
+| Situation | Result |
+|---|---|
+| Eligible linked checkout already exists | `storage: "existing"`, `created: false`, with its original path |
+| Experiment branch has no checkout | `storage: "session"`, `created: true`, with a new path |
+| Primary checkout, protected workspace, conflicting session or unsafe local changes | The command stops and reports the conflict |
+| Explicit `--revision FULL_SHA` | A detached snapshot in session storage |
 
-- Primary, detached, locked, missing, already managed and nested worktrees
-  containing another checkout cannot be migrated. A checkout used as the
-  repository root of a saved session is protected.
-- Untracked or ignored `.DS_Store` and `.pyc` files travel with the directory.
-  Tracked edits, other untracked files and other ignored entries, including
-  opaque ignored directories, block migration. Inspect them manually. Do
-  not remove research files to satisfy the audit.
-- Check that nobody is using the old location. Scientist cannot detect
-  independent shells, editors or scripts relying on that path. Review
-  the exact plan with the researcher before applying it.
+The optional audit screens candidates without claiming them. It reports
+`reuse.blocked` and file counts for checked candidates. Plain `list` skips
+file scans. Neither browsing nor opening an agent claims a worktree.
+For a first claim, loose `.DS_Store` and `.pyc` files can stay in place.
+Tracked edits, other untracked or ignored entries (including entire ignored
+directories), active Git operations and locked worktrees require review.
+Check for independent editors or agents before writing. Scientist coordinates
+sessions sharing a local state directory. It cannot prevent direct Git edits.
 
-Only after approval, substitute the preview's full digest and repeat the
-command with the same session and experiment.
-
-```sh
-scientist workspace migrate --experiment 01-neuron-ablation --session SESSION_ID --approve PLAN_SHA256
-scientist workspace inspect --session SESSION_ID
-```
-
-Scientist rechecks the plan and session ownership under the same locks as
-workspace creation. A changed plan requires another preview. The move uses
-`git worktree move` on one filesystem. Git can reject unsupported layouts
-such as checkouts with submodules. On interruption check the registrations
-and both paths before continuing. After success the old path is gone.
-Work in the returned `path` and reattach to this session for future edits.
-Closing the session preserves the checkout as described above.
+The session records the existing path, branch and directory identity. The
+claim survives agent exit and Explorer restart, so reattaching can resume
+unfinished work. Closing the session releases that claim and leaves all files
+in place. A new session checks the checkout again before claiming it. A
+missing, moved or switched checkout is reported instead of silently selecting
+another branch. If your session already has a detached snapshot, use a fresh
+session to work on the branch and keep the snapshot intact.
 
 #### Attach an agent to a saved session
 
