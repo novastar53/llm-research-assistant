@@ -58,12 +58,20 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
 
     workspace = sub.add_parser("workspace", help="manage local session worktrees")
     actions = workspace.add_subparsers(dest="action", required=True)
-    actions.add_parser("list", help="list Git worktrees in the selected repository")
-    for action in ("create", "inspect"):
+    inventory = actions.add_parser("list", help="list Git worktrees in the selected repository")
+    inventory.add_argument(
+        "--audit", action="store_true", help="check legacy migration eligibility"
+    )
+    for action in ("create", "inspect", "migrate"):
         cmd = actions.add_parser(action, help=f"{action} a research session's worktree")
         cmd.add_argument("--session", help="saved session ID (default: SCIENTIST_SESSION)")
-        if action == "create":
+        if action in ("create", "migrate"):
             cmd.add_argument("--experiment", required=True, help="existing experiment to check out")
+        if action == "migrate":
+            cmd.add_argument(
+                "--approve", help="move only the previewed checkout matching plan_sha256"
+            )
+        if action == "create":
             cmd.add_argument("--revision", help="detach at this experiment's full commit SHA")
 
     from .audit import DEFAULT_INACTIVE_DAYS

@@ -76,6 +76,7 @@ def test_open_agent(tmp_path, name, shell):
             [shell, command],
             env={
                 "HOME": str(root),
+                "SCIENTIST_CLI": str(repo / "scientist"),
                 "XDG_STATE_HOME": os.environ["XDG_STATE_HOME"],
                 "PYTHONPATH": os.pathsep.join(sys.path),
                 "PATH": os.pathsep.join([".", "", repo.name, str(root / "alias"), str(cli)]),
@@ -102,11 +103,13 @@ def test_open_agent(tmp_path, name, shell):
                     content = tomllib.loads(content)["developer_instructions"]
                 else:
                     assert flag == "--append-system-prompt"
+                assert '"$SCIENTIST_CLI" context' in content
                 assert content == skill.read_text().strip()
             if initialize:
                 prompt = args[-1]
                 assert prompt.endswith(briefing.read_text().strip())
                 assert "scientist context" in prompt and "git show" in prompt
+                assert '"$SCIENTIST_CLI" context' in prompt
                 # Both skill modes must keep the first turn local. An exact source
                 # revision can miss runs recorded by a later journal commit.
                 assert "scientist runs" not in prompt and "rex " not in prompt
@@ -137,7 +140,19 @@ def test_open_agent(tmp_path, name, shell):
     advance_branch(repo, "experiments/private-target", "blog.md", "Later findings")
     run_git(repo, "checkout", "--quiet", "main")
     (cli / "git").symlink_to(shutil.which("git"))
-    executable(cli / name, 'case "$*" in *private-target*) exit 85 ;; esac\nscientist context')
+    # Simulate a login profile moving a stale binary ahead of the app after attach.
+    executable(cli / "scientist", "exit 86")
+    executable(
+        cli / name,
+        """
+set -eu
+case "$*" in *private-target*) exit 85 ;; esac
+export PATH="$HOME/Local bin:$PATH"
+test "$(command -v scientist)" = "$HOME/Local bin/scientist"
+"$SCIENTIST_CLI" workspace --help >/dev/null
+"$SCIENTIST_CLI" context
+""",
+    )
     # Another window saved a selection after confirmation but before Terminal started.
     with store.locked():
         item = store.read("a" * 32)

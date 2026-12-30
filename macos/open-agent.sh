@@ -23,6 +23,7 @@ case "$revision" in ''|0*|*[!0-9]*) fail "Invalid Scientist session revision." ;
 case "$instructions:$briefing" in 0:0|0:1|1:0|1:1) ;; *) fail "Invalid agent launch options." ;; esac
 unset CDPATH
 case "$repo" in /*) ;; *) fail "Invalid repository folder." ;; esac
+case "$tools" in /*) ;; *) fail "Invalid Explorer tools folder." ;; esac
 [ -e "$repo/.git" ] && [ -x "$tools/scientist" ] || fail "Check the repository and Research Explorer installation."
 
 # Keep absolute login PATH entries (including Node version managers), never
@@ -43,6 +44,9 @@ case "$exe" in /*) ;; *) fail "Expected a local executable for $agent." ;; esac
 cd -P "$repo" || fail "Can’t enter the research repository."
 [ "$(pwd -P)" = "$repo" ] || fail "Repository moved. Reopen Research Explorer."
 export PATH="$tools:$PATH"
+# Agent subprocesses may rebuild PATH (login profiles, environment managers).
+# Keep a quoted absolute invocation available across those changes.
+export SCIENTIST_CLI="$tools/scientist"
 case "$session" in *[!0-9a-f]*|'') fail "Invalid Scientist session." ;; esac
 [ "${#session}" = 32 ] || fail "Invalid Scientist session."
 export SCIENTIST_SESSION="$session"
@@ -75,4 +79,4 @@ $prompt"
   # A positional first turn keeps both agents interactive.
   set -- "$@" "$prompt"
 fi
-exec "$tools/scientist" "$@"
+exec "$SCIENTIST_CLI" "$@"

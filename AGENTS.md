@@ -12,7 +12,10 @@ not expose secrets or make external changes without the user's approval.
 ## Start a research session
 
 For research questions start with `scientist context` in the authorized
-research checkout. Open in Agent sets `SCIENTIST_SESSION`. A direct session
+research checkout. Open in Agent sets `SCIENTIST_SESSION` and `SCIENTIST_CLI`.
+When launched from Explorer use `"$SCIENTIST_CLI" context` and substitute
+`"$SCIENTIST_CLI"` for `scientist` throughout, even after shell changes.
+Report a missing bundled launcher. A direct session
 without that variable works offline. Resolve an explicit experiment with
 `scientist context --experiment ID` there. For collaboration create a separate
 `scientist session create --name NAME --experiment ID` or attach only to a
@@ -236,6 +239,15 @@ returned path, verify the branch and preserve existing edits. The research
 selection does not choose the working branch. For historical work use
 `--revision FULL_SHA` for a detached checkout or read with Git directly.
 Never take over another session's checkout.
+
+If the requested branch is occupied, report its path. Never substitute a
+detached checkout for a writable branch. For an old linked worktree, use
+`scientist workspace list --audit` and preview `scientist workspace migrate
+--experiment <id>` from a session with no workspace. Present the source,
+destination, branch, commit, local file counts and warning to the researcher.
+Only pass `--approve <plan_sha256>` after explicit approval of the exact
+move and confirmation that the original path is idle. Do not relocate the
+primary checkout, force a move, delete files or unlock a worktree to proceed.
 
 Outside a named session, use an independent Git worktree for the authorized
 experiment branch:
