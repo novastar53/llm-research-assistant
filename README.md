@@ -156,8 +156,14 @@ run `scientist context` and prioritize pinned evidence. For one experiment
 it reviews the journal, blog, supporting results, code and lineage at the saved
 commit. For several, it compares them, starting with the focus and limiting
 detailed reads to three. With no selection it surveys the graph and asks what
-to explore. It should separate later branch changes from pinned findings,
-check runs only where authorized, give a short briefing and wait for you.
+to explore. The briefing separates later branch changes from pinned findings.
+
+Startup uses local research evidence only. A journal or result can describe
+a run launched from an earlier source commit. The agent should cite that
+commit when recorded and state that live status was not checked. To check
+workers, ask a follow-up such as “Check live runs for this experiment,
+including earlier source commits.” This can contact remote workers even
+when you ask about one experiment.
 
 These are instructions to the agent. They do not enforce a sandbox or change
 its permissions. Only fixed app text is sent as instructions and prompt

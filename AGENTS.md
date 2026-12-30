@@ -34,6 +34,11 @@ a stale session or pin. For status check the manifest, journal, saved results
 and Scientist run records separately. Use Git directly at the resolved SHA.
 Isolate concurrent edits in separate worktrees and branches.
 
+For an automatic startup briefing, use only local Git and saved evidence.
+Skip live run checks, even if monitoring is enabled. State that live status
+was not checked. Wait for an explicit follow-up request before querying
+workers. A saved result can refer to an earlier source commit.
+
 1. From this checkout, run `scientist repos` to discover the Explorer's local
    alias-to-path mapping. For a custom TOML file put `--repos PATH` before
    the command on every invocation. An empty mapping means use an explicit

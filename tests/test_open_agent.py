@@ -107,7 +107,14 @@ def test_open_agent(tmp_path, name, shell):
                 prompt = args[-1]
                 assert prompt.endswith(briefing.read_text().strip())
                 assert "scientist context" in prompt and "git show" in prompt
-                assert "scientist runs" in prompt and "read-only" in prompt
+                # Both skill modes must keep the first turn local. An exact source
+                # revision can miss runs recorded by a later journal commit.
+                assert "scientist runs" not in prompt and "rex " not in prompt
+                assert "read-only" in prompt and "local evidence only" in prompt
+                assert "Live run status was not checked" in prompt
+                assert "earlier commit" in prompt and "explicitly requests" in prompt
+                if instructions:
+                    assert "local evidence only" in content
                 assert ("$SCIENTIST_SKILL_DIR/references/AGENTS.md" in prompt) == bool(instructions)
             assert str(repo) not in raw and "a" * 32 not in raw
 
