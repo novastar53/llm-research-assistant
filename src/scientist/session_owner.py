@@ -6,6 +6,7 @@ import os
 import secrets
 import shutil
 import stat
+import sys
 from pathlib import Path
 from typing import NoReturn
 
@@ -95,6 +96,28 @@ def require_workspace_access(store: SessionStore, item: Session) -> None:
         raise SessionConflict("No matching live agent attachment. Reattach to this session.")
 
 
+def _workspace_warning(store: SessionStore, item: Session, repo: Path) -> str | None:
+    try:
+        info = repo.stat()
+        identity = info.st_dev, info.st_ino
+        for other in store.list(strict=True):
+            claim = other.existing_workspace
+            if (
+                other.id != item.id
+                and claim
+                and (claim.matches(repo, identity) or repo.is_relative_to(claim.path))
+            ):
+                return f"checkout claimed by another session ({other.id})"
+        root = store.root.parent.resolve() / "workspaces"
+        if repo.is_relative_to(root) and repo != root:
+            owner = repo.relative_to(root).parts[0]
+            if owner != item.id:
+                return "checkout inside another session's workspace storage"
+    except (InvalidArgumentError, OSError):
+        return "cannot verify workspace ownership"
+    return None
+
+
 def launch(
     store: SessionStore,
     item: Session,
@@ -124,6 +147,7 @@ def launch(
             f"cannot find a trusted {name} executable outside the repository"
         )
     env = dict(os.environ, PATH=search, SCIENTIST_SESSION=item.id, SCIENTIST_OWNER_SESSION=item.id)
+    env.pop("SCIENTIST_WORKSPACE_CONFLICT", None)
     if config is not None:
         # Keep symlink-relative TOML entries anchored at the same directory.
         env["SCIENTIST_REPOS"] = str(config.expanduser().absolute())
@@ -135,6 +159,14 @@ def launch(
             fd = _open(store.root / item.id, create=True)
             if not _try_lock(fd, fcntl.LOCK_EX):
                 raise SessionConflict("An agent is attached. Exit that agent first.")
+            warning = _workspace_warning(store, item, repo)
+            if warning:
+                env["SCIENTIST_WORKSPACE_CONFLICT"] = "1"
+                print(
+                    f"Warning: {warning}. Treat this checkout as read-only.",
+                    file=sys.stderr,
+                    flush=True,
+                )
             # A child may outlive its agent and retain the original environment.
             attachment = secrets.token_hex(16)
             env["SCIENTIST_ATTACHMENT_ID"] = attachment

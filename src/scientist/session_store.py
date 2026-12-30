@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import tempfile
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
@@ -31,6 +32,18 @@ class Research(Selection):
             raise InvalidArgumentError("focus must be in the selection")
 
 
+class ExistingWorkspace(BaseModel):
+    """Exclusive claim on a linked checkout outside Scientist's own workspace directory."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    path: str
+    branch: str
+    directory_id: tuple[int, int]
+
+    def matches(self, path: Path, identity: tuple[int, int] | None) -> bool:
+        return self.path == str(path) or self.directory_id == identity
+
+
 class Session(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     version: Literal[1]
@@ -40,6 +53,8 @@ class Session(BaseModel):
     directory: str
     git_directory_id: tuple[int, int] | None = None
     research: Research
+    # Older clients reject unknown context fields. Read early inline claims too.
+    existing_workspace: ExistingWorkspace | None = Field(default=None, exclude=True)
     revision: int = Field(default=1, ge=1)
     updated: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
@@ -97,17 +112,44 @@ class SessionStore:
             if item.id != key or not Path(item.directory).is_absolute():
                 raise ValueError
             item.research.validate_targets()
+            path = self.root / key / "workspace.json"
+            if path.is_symlink():
+                raise ValueError
+            try:
+                data = path.read_bytes()
+            except FileNotFoundError:
+                pass
+            else:
+                claim = ExistingWorkspace.model_validate_json(data)
+                if item.existing_workspace not in (None, claim):
+                    raise ValueError
+                item.existing_workspace = claim
             return item
         except (OSError, ValidationError, ValueError) as exc:
             raise InvalidArgumentError("cannot read saved research session") from exc
 
-    def list(self) -> list[Session]:
+    def list(self, *, strict: bool = False) -> list[Session]:
         items = []
         try:
-            for folder in self.root.glob("?" * 32):
+            try:
+                folders = list(self.root.iterdir())
+            except FileNotFoundError:
+                return []
+            for folder in folders:
+                if not re.fullmatch("[a-f0-9]{32}", folder.name):
+                    continue
                 try:
                     items.append(self.read(folder.name))
-                except InvalidArgumentError:
+                except InvalidArgumentError as exc:
+                    if strict:
+                        # Closing leaves unrelated files alone. A leftover folder
+                        # without any session records has no ownership to verify.
+                        records = {"context.json", "workspace.json", "agent.lock"}
+                        if not folder.is_symlink() and records.isdisjoint(os.listdir(folder)):
+                            continue
+                        raise InvalidArgumentError(
+                            f"cannot verify workspace ownership; check saved session {folder.name}"
+                        ) from exc
                     # One damaged or concurrently removed session cannot hide the rest.
                     continue
         except OSError as exc:
@@ -118,13 +160,23 @@ class SessionStore:
         folder = self.root / item.id
         if create:
             folder.mkdir(mode=0o700)
-        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+        if item.existing_workspace and not (folder / "workspace.json").exists():
+            # Preserve an early inline claim before rewriting its context.
+            self.save_claim(item.id, item.existing_workspace)
+        self._write(folder / "context.json", item)
+
+    def save_claim(self, key: str, claim: ExistingWorkspace):
+        self._write(self.root / key / "workspace.json", claim)
+
+    @staticmethod
+    def _write(path: Path, record: BaseModel):
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
             temp = Path(tmp.name)
             try:
-                tmp.write(item.model_dump_json().encode())
+                tmp.write(record.model_dump_json().encode())
                 tmp.flush()
                 os.fsync(tmp.fileno())
-                os.replace(temp, folder / "context.json")
+                os.replace(temp, path)
             finally:
                 temp.unlink(missing_ok=True)
 
@@ -149,5 +201,6 @@ class SessionStore:
         with self.workspace_guard(key):
             (folder / "agent.lock").unlink(missing_ok=True)
             (folder / "context.json").unlink()
+            (folder / "workspace.json").unlink(missing_ok=True)
             with suppress(OSError):  # Leave unexpected files alone.
                 folder.rmdir()

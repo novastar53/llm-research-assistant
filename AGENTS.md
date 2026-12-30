@@ -12,7 +12,10 @@ not expose secrets or make external changes without the user's approval.
 ## Start a research session
 
 For research questions start with `scientist context` in the authorized
-research checkout. Open in Agent sets `SCIENTIST_SESSION`. A direct session
+research checkout. Open in Agent sets `SCIENTIST_SESSION` and `SCIENTIST_CLI`.
+When launched from Explorer use `"$SCIENTIST_CLI" context` and substitute
+`"$SCIENTIST_CLI"` for `scientist` throughout, even after shell changes.
+Report a missing bundled launcher. A direct session
 without that variable works offline. Resolve an explicit experiment with
 `scientist context --experiment ID` there. For collaboration create a separate
 `scientist session create --name NAME --experiment ID` or attach only to a
@@ -236,6 +239,17 @@ returned path, verify the branch and preserve existing edits. The research
 selection does not choose the working branch. For historical work use
 `--revision FULL_SHA` for a detached checkout or read with Git directly.
 Never take over another session's checkout.
+
+If `SCIENTIST_WORKSPACE_CONFLICT=1`, report the warning and treat the
+launch checkout as read-only. Check ownership before editing elsewhere.
+
+Use the exact returned path. A result with `storage: "existing"` means
+Scientist reserved the existing linked checkout in place. Only new
+worktrees go into session storage. Check for independent editors and agents
+before writing. A conflict requires inspection with `scientist workspace
+list --audit`. Report the path and reason. Never substitute detached HEAD
+for a writable branch, move a checkout, unlock it or clean up files to pass
+the check. Reattach to the original session to continue its work.
 
 Outside a named session, use an independent Git worktree for the authorized
 experiment branch:

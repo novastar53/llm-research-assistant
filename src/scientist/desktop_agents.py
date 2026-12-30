@@ -121,6 +121,10 @@ class AgentTools:
             paths = _configured_paths(self.config) if self.config.exists() else {}
             if linked:
                 args = [str(self.links["cli"][0])]
+                try:
+                    _check([*args, "workspace", "list", "--help"])
+                except (OSError, subprocess.SubprocessError):
+                    return "Linked Scientist lacks workspace support. Check the app and link."
                 if self.config.exists():
                     args.extend(["--repos", str(self.config)])
                 listed = json.loads(_check([*args, "repos"], timeout=10))

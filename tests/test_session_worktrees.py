@@ -366,3 +366,284 @@ def test_revalidate_saved_evidence_for_new_and_legacy_sessions(repo, cli):
     for key in (current, legacy):
         cli(*create, key, error="source")
     assert cli("workspace", "inspect", "--session", legacy)["branch"] == "experiments/study"
+
+
+@pytest.fixture
+def legacy(repo, tmp_path, monkeypatch):
+    add_experiment(repo, "study")
+    run_git(repo, "checkout", "main")
+    source = tmp_path.resolve() / "old checkout ' 雪"
+    run_git(repo, "worktree", "add", str(source), "experiments/study")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("SCIENTIST_SESSION", key)
+    return source, ("workspace", "create", "--experiment", "study")
+
+
+def test_reuse_keeps_paths_history_and_metadata(legacy, repo, cli):
+    source, create = legacy
+    (source / ".DS_Store").write_bytes(b"finder")
+    (source / "__pycache__").mkdir()
+    (source / "__pycache__/cache.pyc").write_bytes(b"cache")
+    (repo / "README.md").write_text("local changes")
+    before = cli("context")
+    inventory = run_git(repo, "worktree", "list", "--porcelain")
+    tip = run_git(source, "rev-parse", "HEAD").strip()
+    assert "reuse" not in cli("workspace", "list")[1]
+    report = cli("workspace", "list", "--audit")
+    assert report[0]["reuse"]["blocked"] == "primary checkout"
+    check = report[1]["reuse"]
+    assert not check["blocked"]
+    assert check["counts"]["metadata"] == check["counts"]["bytecode"] == 1
+    assert not cli("workspace", "list")[1]["session_id"]
+    claimed = cli(*create)
+    assert claimed["storage"] == "existing" and not claimed["created"]
+    assert claimed["path"] == str(source) and claimed["commit"] == tip
+    assert not claimed["detached"] and claimed["branch"] == "experiments/study"
+    assert run_git(repo, "worktree", "list", "--porcelain") == inventory
+    assert not (SessionStore().root.parent / "workspaces").exists()
+    assert (source / ".DS_Store").read_bytes() == b"finder"
+    assert (source / "__pycache__/cache.pyc").read_bytes() == b"cache"
+    assert cli("workspace", "inspect")["commit"] == tip
+    assert cli("workspace", "list")[1]["session_id"] == before["id"]
+    (source / "draft").write_text("uncommitted")
+    assert cli(*create)["dirty"]
+    cli(*create, "--revision", tip, error="different workspace")
+    new = advance_branch(source, "experiments/study", "results.md", "result")
+    assert cli(*create)["commit"] == new != tip
+    assert (repo / "README.md").read_text() == "local changes" and cli("context") == before
+
+
+def test_claim_blocks_local_work(legacy, repo, cli):
+    source, create = legacy
+    (repo / ".git/info/exclude").write_text("ignored-output/\n")
+    (source / "ignored-output").mkdir()
+    (source / "ignored-output/data").write_text("important")
+    cli(*create, error="review tracked")
+    (source / "untracked\nnotes").write_text("untracked")
+    (source / "README.md").write_text("staged")
+    run_git(source, "add", "README.md")
+    (source / "README.md").write_text("unstaged")
+    check = cli("workspace", "list", "--audit")[1]["reuse"]
+    assert check["counts"]["ignored"] == 1
+    assert check["counts"]["other_untracked"] == 1
+    assert check["counts"]["tracked"] == 1
+    cli(*create, error="review tracked")
+    assert (source / "ignored-output/data").read_text() == "important"
+    assert run_git(source, "show", ":README.md") == "staged"
+    assert (source / "README.md").read_text() == "unstaged"
+
+
+def test_claim_protects_other_checkouts(legacy, repo, cli):
+    source, create = legacy
+    run_git(repo, "worktree", "lock", str(source))
+    cli(*create, error="locked")
+    run_git(repo, "worktree", "unlock", str(source))
+    with serve(source) as (client, _):
+        session(client)
+    cli(*create, error="saved session")
+    add_experiment(repo, "primary")
+    cli("workspace", "create", "--experiment", "primary", error="primary checkout")
+
+
+def test_claim_keeps_detached_workspace_and_rejects_stale_owner(legacy, repo, cli, monkeypatch):
+    source, create = legacy
+    pin = run_git(source, "rev-parse", "HEAD").strip()
+    snap = cli(*create, "--revision", pin)
+    assert snap["storage"] == "session"
+    note = Path(snap["path"]) / "workspace-test.txt"
+    note.write_text("Hello from Agent 1")
+    cli(*create, error="different workspace")
+    with serve(repo) as (client, _):
+        fresh = session(client, experiment="study")
+    monkeypatch.setenv("SCIENTIST_SESSION", fresh)
+    with monkeypatch.context() as m:
+        m.setenv("SCIENTIST_OWNER_SESSION", fresh)
+        m.setenv("SCIENTIST_ATTACHMENT_ID", "a" * 32)
+        cli(*create, error="live agent attachment")
+    assert cli(*create)["path"] == str(source)
+    assert note.read_text() == "Hello from Agent 1"
+    assert cli("workspace", "inspect", "--session", snap["session_id"])["detached"]
+
+
+def test_concurrent_claim_release_and_reclaim(legacy, repo, cli):
+    source, create = legacy
+    with serve(repo) as (client, _):
+        keys = [os.environ["SCIENTIST_SESSION"], session(client)]
+    jobs = [
+        subprocess.Popen(
+            [sys.executable, "-m", "scientist.cli", *create, "--session", key],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        )
+        for key in keys
+    ]
+    results = [job.communicate(timeout=30) for job in jobs]
+    assert sorted(job.returncode for job in jobs) == [0, 1], results
+    assert sum("claimed by another session" in err for _, err in results) == 1
+    winner = next(json.loads(out)["session_id"] for out, err in results if out)
+    loser = next(key for key in keys if key != winner)
+    with serve(repo) as (client, _):
+        cli(*create, "--session", loser, error="claimed by another session")
+        unrelated = SessionStore().root / winner / ".DS_Store"
+        unrelated.write_bytes(b"finder")
+        assert client.post(CREATE + "/close?session=" + winner, json={}).is_success
+        assert unrelated.read_bytes() == b"finder"
+        assert not cli("workspace", "list")[1]["session_id"]
+        assert cli(*create, "--session", loser)["path"] == str(source)
+        assert len(cli("workspace", "list")) == 2
+        (source / "draft").write_text("keep")
+        assert client.post(CREATE + "/close?session=" + loser, json={}).is_success
+        assert (source / "draft").read_text() == "keep"
+        cli(*create, "--session", session(client), error="review tracked")
+
+
+def test_stale_claim_does_not_create_replacement(legacy, repo, cli, tmp_path):
+    source, create = legacy
+    cli(*create)
+    run_git(source, "switch", "--detach")
+    cli(*create, error="changed branch")
+    cli("workspace", "inspect", error="changed branch")
+    run_git(source, "switch", "experiments/study")
+    run_git(repo, "worktree", "move", str(source), str(tmp_path / "renamed"))
+    cli(*create, error="missing or moved")
+    with serve(repo) as (client, _):
+        cli(*create, "--session", session(client), error="claimed by another session")
+    assert not (SessionStore().root.parent / "workspaces").exists()
+    for audit in (False, True):
+        row = cli("workspace", "list", *(["--audit"] if audit else []))[1]
+        assert row["session_id"] == os.environ["SCIENTIST_SESSION"]
+        assert row["storage"] == "existing"
+        if audit:
+            assert "moved" in row["reuse"]["blocked"]
+
+
+@pytest.mark.parametrize("filename", ["context.json", "workspace.json", "missing-context"])
+def test_unreadable_record_cannot_free_checkout(legacy, repo, cli, filename):
+    source, create = legacy
+    owner = cli(*create)["session_id"]
+    with serve(repo) as (client, _):
+        second = session(client)
+    store = SessionStore()
+    missing = filename == "missing-context"
+    record = store.root / owner / ("context.json" if missing else filename)
+    original = record.read_bytes()
+    if missing:
+        record.unlink()
+    else:
+        record.write_bytes(b"{")
+    assert [s.id for s in store.list()] == [second]
+    cli(*create, "--session", second, error="cannot verify workspace ownership")
+    cli("workspace", "list", "--audit", error="cannot verify workspace ownership")
+    record.write_bytes(original)
+    assert cli("workspace", "inspect")["path"] == str(source)
+    assert store.read(second).existing_workspace is None
+    cli(*create, "--session", second, error="claimed by another session")
+
+
+def test_conflicting_claims_are_not_valid_owners(legacy, repo, cli):
+    _, create = legacy
+    owner = cli(*create)["session_id"]
+    with serve(repo) as (client, _):
+        second = session(client)
+    root = SessionStore().root
+    shutil.copy(root / owner / "workspace.json", root / second / "workspace.json")
+    for key in (owner, second):
+        cli("workspace", "inspect", "--session", key, error="conflicting workspace claims")
+        cli(*create, "--session", key, error="conflicting workspace claims")
+    cli("workspace", "list", "--audit", error="conflicting workspace claims")
+
+
+@pytest.mark.parametrize("change", ["README.md", "draft", "ignored", "lock", ".DS_Store"])
+def test_claim_rechecks_local_changes(legacy, repo, cli, monkeypatch, change):
+    from scientist import workspaces
+
+    source, create = legacy
+    (repo / ".git/info/exclude").write_text("ignored\n")
+    assess = workspaces._assess
+
+    def interleave(*args):
+        result = assess(*args)
+        if not result["blocked"]:
+            if change == "lock":
+                run_git(repo, "worktree", "lock", str(source))
+            else:
+                (source / change).write_text("in progress")
+        return result
+
+    monkeypatch.setattr(workspaces, "_assess", interleave)
+    if change == ".DS_Store":
+        assert cli(*create)["dirty"]
+    else:
+        cli(*create, error="locked" if change == "lock" else "review tracked")
+        assert SessionStore().read(os.environ["SCIENTIST_SESSION"]).existing_workspace is None
+    if change != "lock":
+        assert (source / change).read_text() == "in progress"
+
+
+def test_claim_keeps_phase_one_context_readable(legacy, cli):
+    source, create = legacy
+    store = SessionStore()
+    key = os.environ["SCIENTIST_SESSION"]
+    record = store.root / key / "context.json"
+    before = record.read_bytes()
+    assert "existing_workspace" not in json.loads(before)
+    cli(*create)
+    assert record.read_bytes() == before
+    # Upgrade an inline pre-release record during a normal metadata edit.
+    data = json.loads(before)
+    claim = record.with_name("workspace.json")
+    data["existing_workspace"] = json.loads(claim.read_bytes())
+    record.write_text(json.dumps(data))
+    claim.unlink()
+    with store.locked():
+        item = store.read(key)
+        item.name = "Renamed"
+        store.save(item)
+    assert "existing_workspace" not in json.loads(record.read_bytes())
+    assert cli("workspace", "inspect")["path"] == str(source)
+
+
+def test_agent_launch_warns_for_checkout_claimed_elsewhere(legacy, repo, cli, tmp_path):
+    source, create = legacy
+    owner = cli(*create)["session_id"]
+    with serve(source) as (client, _):
+        second = session(client)
+    agent = tmp_path / "codex"
+    agent.write_text('#!/bin/sh\necho "${SCIENTIST_WORKSPACE_CONFLICT:-unset}"\n')
+    agent.chmod(0o755)
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(sys.path),
+        "SCIENTIST_WORKSPACE_CONFLICT": "stale",
+    }
+    env.pop("SCIENTIST_SESSION")
+
+    def launch(directory, key):
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scientist.cli",
+                "session",
+                "attach",
+                key,
+                "--agent",
+                str(agent),
+            ],
+            cwd=directory,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+
+    warned = launch(source, second)
+    assert "claimed by another session" in warned.stderr and "read-only" in warned.stderr
+    assert warned.stdout.strip() == "1"
+    clean = launch(repo, owner)
+    assert not clean.stderr and clean.stdout.strip() == "unset"

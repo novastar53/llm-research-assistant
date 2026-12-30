@@ -58,7 +58,10 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
 
     workspace = sub.add_parser("workspace", help="manage local session worktrees")
     actions = workspace.add_subparsers(dest="action", required=True)
-    actions.add_parser("list", help="list Git worktrees in the selected repository")
+    inventory = actions.add_parser("list", help="list Git worktrees in the selected repository")
+    inventory.add_argument(
+        "--audit", action="store_true", help="check which existing worktrees can be reused"
+    )
     for action in ("create", "inspect"):
         cmd = actions.add_parser(action, help=f"{action} a research session's worktree")
         cmd.add_argument("--session", help="saved session ID (default: SCIENTIST_SESSION)")

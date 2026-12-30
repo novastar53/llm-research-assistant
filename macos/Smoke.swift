@@ -306,6 +306,8 @@ extension Smoke {
             [ "$SCIENTIST_OWNER_SESSION" = "$SESSION" ]
             [ "$PWD" = "$EXPECTED" ]
             [ "$(command -v scientist)" = "$CLI" ]
+            [ "$SCIENTIST_CLI" = "$CLI" ]
+            "$SCIENTIST_CLI" workspace --help >/dev/null
             """
             try Data(script.utf8).write(to: stub)
             try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)

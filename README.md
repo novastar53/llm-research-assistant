@@ -140,6 +140,14 @@ both images. Only release tags trigger publication from this workflow.
    another experiment and launch a second agent without changing the first
    agent’s context.
 
+For **Open in Agent** and **Attach to Session**, use `"$SCIENTIST_CLI"`
+in place of `scientist` in the examples below. The launcher exports this
+absolute path for each session. It keeps working when a login shell puts
+an older installation first on PATH. For example, run
+`"$SCIENTIST_CLI" workspace list --help`. If the variable is missing
+in an older agent, exit and reattach it from the updated app. Independent
+terminals continue to use their own CLI installation.
+
 The Mac confirmation sheet has two independent options. Both start checked
 for each new launch and each attachment to a saved session.
 
@@ -192,7 +200,8 @@ available in the native macOS window only.
    applies immediately for this Mac user. The standalone app supplies the
    runtime, launcher, research workflow, CLI guide and runner references.
 2. Click **Verify Installation**. This checks the links, runs the linked CLI
-   to list saved aliases, checks local Git commits and queries the optional
+   to check workspace support and list saved aliases, checks local Git
+   commits and queries the optional
    runner version. It never contacts workers or starts jobs. Agent discovery
    and the agent's shell PATH are separate from these local checks.
 3. Restart your local agent with access to the research folders. Ask it to
@@ -1000,13 +1009,13 @@ scientist workspace inspect --session SESSION_ID
   `scientist --repo @ALIAS workspace list`. It includes the primary checkout,
   ordinary linked worktrees, branch, commit, Git lock and prunable flags.
   The `initializing` flag identifies a checkout Git has yet to finish.
-  The `session_id` identifies the managed path even after session closure.
+  For a worktree in session storage, `session_id` identifies the managed
+  path even after session closure.
   Listing does not scan working files or test agent ownership.
-- **Create** checks out the named experiment's current local branch tip,
-  independently of the selection. If the branch is occupied, use a different
-  experiment or inspect a detached revision. Repeating the same request
-  reuses a matching checkout with its edits intact. A different target
-  requires a different session.
+- **Create** reuses an eligible linked worktree on the requested experiment
+  branch. If no checkout exists, it creates one in session storage. The
+  selection and its commit pins stay unchanged. Repeating the same request
+  preserves your edits. A different target requires a different session.
 - **Inspect** verifies the worktree registration and reports current branch,
   commit and `dirty` status including untracked files. Ignored files and
   unpublished commits can exist even when `dirty` is false.
@@ -1046,13 +1055,59 @@ repository configuration. Use only trusted local repositories.
 
 Create and inspect read the saved repository binding with Explorer open or
 closed. For custom aliases pass the original `--repos PATH` before
-`workspace`. Scientist places each workspace at
+`workspace`. Scientist places each newly created worktree at
 `${XDG_STATE_HOME:-~/.local/state}/scientist/workspaces/SESSION_ID`. Git's
 worktree list and the session ID supply the association. Keep this path
 outside research checkouts. Moving it manually breaks the association.
 Closing a session preserves its working directory, including unsaved work.
 Use `workspace list` to find the checkout afterwards. Scientist never
 automatically removes, force-checks out or pushes a workspace.
+
+#### Reuse existing worktrees
+
+Keep the directories from your previous workflow. A single command chooses
+the workspace for an explicitly requested branch. There is no migration step.
+In a fresh agent launched from Explorer, try the following.
+
+```sh
+"$SCIENTIST_CLI" workspace list --audit
+"$SCIENTIST_CLI" workspace create --experiment 01-neuron-ablation
+"$SCIENTIST_CLI" workspace inspect
+```
+
+| Situation | Result |
+|---|---|
+| Eligible linked checkout already exists | `storage: "existing"`, `created: false`, with its original path |
+| Experiment branch has no checkout | `storage: "session"`, `created: true`, with a new path |
+| Primary checkout, protected workspace, conflicting session or unsafe local changes | The command stops and reports the conflict |
+| Explicit `--revision FULL_SHA` | A detached snapshot in session storage |
+
+The optional audit screens candidates without claiming them. It reports
+`reuse.blocked` and file counts for checked candidates. Plain `list` skips
+file scans. Neither browsing nor opening an agent claims a worktree.
+For a first claim, loose `.DS_Store` and `.pyc` files can stay in place.
+Tracked edits, other untracked or ignored entries (including entire ignored
+directories), active Git operations and locked worktrees require review.
+Check for independent editors or agents before writing. Scientist coordinates
+sessions sharing a local state directory. It cannot prevent direct Git edits.
+
+Scientist records the existing path, branch and directory identity in
+`workspace.json` beside the session's `context.json`. Older clients can
+still read the research context. Use the updated CLI and Explorer for
+workspace operations and closing sessions. If a saved session is unreadable,
+Scientist stops existing checkout claims and audits until ownership can be
+verified. The Explorer still lists healthy sessions.
+
+An agent launched in another session's checkout sees a warning and receives
+`SCIENTIST_WORKSPACE_CONFLICT=1`. Treat that checkout as read-only. This is
+advisory. Independent writers can still change files during or after a check.
+
+The claim survives agent exit and Explorer restart, so reattaching can resume
+unfinished work. Closing the session releases that claim and leaves all files
+in place. A new session checks the checkout again before claiming it. A
+missing, moved or switched checkout is reported instead of silently selecting
+another branch. If your session already has a detached snapshot, use a fresh
+session to work on the branch and keep the snapshot intact.
 
 #### Attach an agent to a saved session
 
