@@ -65,7 +65,7 @@ def test_open_agent(tmp_path, name, shell):
     (root / "alias").symlink_to(repo, target_is_directory=True)
     launch = root / "research-explorer-test"
 
-    def run(instructions=1, session="a" * 32, revision="1", initialize=1):
+    def run(instructions=1, session="a" * 32, revision="1", initialize=1, *, timeout=5):
         launch.mkdir(mode=0o700)
         command = launch / f"{name}.command"
         shutil.copyfile(Path(__file__).parents[1] / "macos/open-agent.sh", command)
@@ -84,7 +84,7 @@ def test_open_agent(tmp_path, name, shell):
             cwd=root,
             text=True,
             capture_output=True,
-            timeout=5,
+            timeout=timeout,
         )
 
     for instructions in (0, 1):
@@ -166,7 +166,9 @@ test "$(command -v scientist)" = "$HOME/Local bin/scientist"
         store.save(item)
     stale = run()
     assert stale.returncode != 0 and not stale.stdout and "Session changed" in stale.stderr
-    launched = run(revision="2")
+    # This path starts three Python CLIs (attach, workspace help and context)
+    # and resolves the pin twice. Allow for cold starts on shared macOS runners.
+    launched = run(revision="2", timeout=20)
     assert launched.returncode == 0, launched.stderr
     context = json.loads(launched.stdout)
     assert context["revision"] == 2
