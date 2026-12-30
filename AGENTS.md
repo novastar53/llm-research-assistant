@@ -231,6 +231,20 @@ a direct continuation, and use multiple parents only when the experiment
 really synthesizes multiple research lines. A `merge` creates scientific
 lineage; it does not merge code automatically.
 
+When the researcher wants isolated workspaces for new experiments, add
+`--workspace` to `create`, `extend`, `split` or `merge`. For example,
+`scientist --repo @lab extend base trial --title "Trial" --workspace`.
+Each branch gets its own saved session pinned to its initial commit.
+Report the returned `session_id`, `workspace.path`, branch and commit for
+each child. Stay in the current session. Attach separately to work in a
+child session. Use the original command without this flag for branch-only
+requests. No agents or experiments start automatically.
+
+If a result includes `workspace_error`, the branch already exists. Preserve
+all checkouts and inspect `workspace list --audit`. Report any partial
+checkout or missing session. Retry only the failed checkout after verifying
+the branch and owner, never the entire split.
+
 For an authorized edit in a named session, check `scientist workspace inspect`
 and `scientist --repo <research-repo> workspace list`. When the session has
 no workspace, use `scientist workspace create --experiment <id>` for the

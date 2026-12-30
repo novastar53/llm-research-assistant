@@ -14,11 +14,10 @@ from .errors import InvalidArgumentError
 from .models import HEX_PATTERN
 from .repository import ResearchRepository
 from .session_owner import SessionConflict, ownership, require_detached
-from .session_store import ExperimentId, Research, Session, SessionName, SessionStore
+from .session_store import MAX_SESSIONS, ExperimentId, Research, Session, SessionName, SessionStore
 from .workspace_cleanup import Cleanup, remember_assignment
 from .workspace_status import workspace_summaries
 
-MAX_SESSIONS = 64
 Commit = Annotated[str, Field(pattern=HEX_PATTERN.pattern)]
 
 

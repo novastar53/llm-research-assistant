@@ -1052,6 +1052,52 @@ If a saved workspace has moved, changed branches or lost its registration,
 inspect it before trying again. Scientist never silently selects a different
 branch or detached checkout to resolve a conflict.
 
+#### New experiments with worktrees
+
+Add `--workspace` to `create`, `extend`, `split` or `merge` to prepare a
+separate saved session and writable worktree for each new experiment.
+Omit the flag to create only the branches. Both modes work offline.
+
+For example, from the original repository root, split an existing
+`baseline` into two experiments using a JSON file outside the checkout.
+
+```sh
+specs=$(mktemp)
+printf '%s\n' '[{"id":"smaller","title":"Smaller model"},{"id":"longer","title":"Longer training"}]' > "$specs"
+scientist split baseline --specs "$specs" --workspace
+```
+
+Each result includes the new branch and initial commit, plus a
+`session_id` and `workspace.path`. The session is named after the child ID
+and its evidence is pinned to that first commit. `--parent-commit FULL_SHA`
+on a split or extension controls the source revision. A scientific merge
+still inherits the tree of `--base-parent`.
+
+Open **Sessions** in Explorer and attach an agent to the child, or start
+from the original repository root in a separate terminal.
+
+```sh
+scientist workspace inspect --session SESSION_ID
+scientist session attach SESSION_ID --agent codex --workspace auto
+```
+
+The command leaves your current agent, selection, checkout and local edits
+in place. It never launches agents or jobs. An attached agent can run the
+command from its own assigned worktree. Child sessions stay bound to the
+original repository. For a configured Explorer, use the same repository
+mapping as Explorer and pass `--repo @ALIAS` before the command. A unique
+alias matching the repository root is also recognized automatically.
+
+**If checkout fails**, check the JSON output before retrying. Git creates
+all split branches in one transaction, then Scientist prepares the worktrees
+individually. A nonzero exit with `workspace_error` means the branch exists.
+Successful siblings and partial files stay in place. Inspect
+`scientist workspace list --audit` and verify the branch tip. If the failed
+row has a session ID and no partial checkout, retry just that checkout with
+`scientist workspace create --session SESSION_ID --experiment ID` from a
+separate terminal. If no session was saved, create one for the existing
+branch first. Never repeat the split to repair a checkout.
+
 #### Session worktrees
 
 A workspace is a local Git worktree for one saved session. Its working
@@ -1737,6 +1783,8 @@ scientist --repo PATH serve [--host 127.0.0.1] [--port 8000]
           [--monitor-runs]
 ```
 
+- Use [`--workspace`](#new-experiments-with-worktrees) on any of the four
+  creation commands to prepare one session and worktree per new branch.
 - `--base` accepts a full commit ID or a local ref, resolved once.
 - `split` takes a JSON array of `{"id", "title", "description"}` objects and
   publishes all children in a single transaction (a collision aborts the

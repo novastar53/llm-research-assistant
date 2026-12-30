@@ -19,6 +19,7 @@ from .models import HEX_PATTERN, ID_PATTERN
 from .repository import ResearchRepository
 from .session_files import read_record, session_root
 
+MAX_SESSIONS = 64
 ExperimentId = Annotated[str, Field(pattern=ID_PATTERN.pattern)]
 SessionName = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")]
 

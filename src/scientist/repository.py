@@ -641,7 +641,7 @@ class ResearchRepository:
         manifest = ExperimentManifest(**spec.model_dump(), parents=[])
         commit = self._commit_manifest(base_commit, manifest, f"scientist: create {spec.id}")
         self._publish_new_refs([(ref, commit)])
-        return self.get_experiment(spec.id)
+        return self._discover_node(ref, commit, manifest)
 
     def extend_experiment(
         self,
@@ -664,7 +664,7 @@ class ResearchRepository:
         )
         commit = self._commit_manifest(pin, manifest, f"scientist: extend {parent_id} -> {spec.id}")
         self._publish_new_refs([(ref, commit)])
-        return self.get_experiment(spec.id)
+        return self._discover_node(ref, commit, manifest)
 
     def split_experiment(
         self,
@@ -689,17 +689,19 @@ class ResearchRepository:
             self._ensure_ref_available(ref)
         pin = self._resolve_parent_pin(parent_id, parent_commit)
 
-        commits: list[str] = []
-        for spec in specs:
+        children = []
+        for ref, spec in zip(refs, specs, strict=True):
             manifest = self._child_manifest(
                 spec,
                 [ParentRef(id=parent_id, commit=pin, relationship=Relationship.SPLIT_FROM)],
             )
-            commits.append(
-                self._commit_manifest(pin, manifest, f"scientist: split {parent_id} -> {spec.id}")
+            commit = self._commit_manifest(
+                pin, manifest, f"scientist: split {parent_id} -> {spec.id}"
             )
-        self._publish_new_refs(list(zip(refs, commits, strict=True)))
-        return [self.get_experiment(spec.id) for spec in specs]
+            children.append(self._discover_node(ref, commit, manifest))
+        self._publish_new_refs([(BRANCH_PREFIX + e.branch, e.commit) for e in children])
+        # Keep the exact published commits even if another writer advances a branch.
+        return children
 
     def merge_experiments(
         self,
@@ -737,7 +739,7 @@ class ResearchRepository:
         message = f"scientist: merge {', '.join(parent_ids)} -> {spec.id} (base: {base_parent_id})"
         commit = self._commit_manifest(tips[base_parent_id], manifest, message)
         self._publish_new_refs([(ref, commit)])
-        return self.get_experiment(spec.id)
+        return self._discover_node(ref, commit, manifest)
 
     # --- mutation internals ---------------------------------------------------
 
@@ -835,14 +837,15 @@ class ResearchRepository:
         and HEAD are untouched. The temporary index is removed on every path.
         """
         self._require_identity()
+        content = manifest_to_bytes(manifest)
+        if len(content) > MAX_MANIFEST_BYTES:
+            raise InvalidArgumentError(f"{MANIFEST_PATH} exceeds {MAX_MANIFEST_BYTES} bytes")
         with tempfile.TemporaryDirectory(prefix="scientist-index-") as tmp:
             index_file = str(Path(tmp) / "index")
             env = {"GIT_INDEX_FILE": index_file}
             self._git.run_checked("read-tree", base_commit, extra_env=env)
             blob = (
-                self._git.run_checked(
-                    "hash-object", "-w", "--stdin", input_bytes=manifest_to_bytes(manifest)
-                )
+                self._git.run_checked("hash-object", "-w", "--stdin", input_bytes=content)
                 .decode()
                 .strip()
             )
