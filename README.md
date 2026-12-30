@@ -140,13 +140,35 @@ both images. Only release tags trigger publication from this workflow.
    another experiment and launch a second agent without changing the first
    agent’s context.
 
-Try asking “What’s the status of this experiment?” With **Load the bundled
-research skill** checked (the default), the launcher supplies the workflow
-as Codex's per-launch `developer_instructions` or appends it to Claude Code's
-system prompt. Uncheck it to keep an existing Codex developer instruction
-setting. The session is available either way. The workflow asks the agent
-to run `scientist context` first. Agents can still choose their own tools.
-Evidence stays out of launch arguments. No task is submitted automatically.
+The Mac confirmation sheet has two independent options. Both start checked
+for each new launch and each attachment to a saved session.
+
+- **Load the bundled research skill** supplies the research workflow as
+  Codex's per-launch `developer_instructions` or appends it to Claude Code's
+  system prompt. Uncheck this to keep custom Codex developer instructions.
+- **Start with a research briefing** sends a [first prompt](macos/agent-briefing.md)
+  to the interactive CLI. Leave this off to wait for your own first question.
+  The briefing can use model credits and send research to your configured
+  provider. Your CLI may ask for permission to read files or run commands.
+
+With both options enabled, the agent is asked to read the skill and workflow,
+run `scientist context` and prioritize pinned evidence. For one experiment
+it reviews the journal, blog, supporting results, code and lineage at the saved
+commit. For several, it compares them, starting with the focus and limiting
+detailed reads to three. With no selection it surveys the graph and asks what
+to explore. The briefing separates later branch changes from pinned findings.
+
+Startup uses local research evidence only. A journal or result can describe
+a run launched from an earlier source commit. The agent should cite that
+commit when recorded and state that live status was not checked. To check
+workers, ask a follow-up such as “Check live runs for this experiment,
+including earlier source commits.” This can contact remote workers even
+when you ask about one experiment.
+
+These are instructions to the agent. They do not enforce a sandbox or change
+its permissions. Only fixed app text is sent as instructions and prompt
+arguments. The agent reads the research through Scientist and Git after the
+session is claimed. Turning off both options still binds the session.
 
 You can quit Explorer after launch. The agent starts on the folder's existing branch.
 Explorer never checks out a revision, changes repository instructions,
@@ -988,8 +1010,8 @@ commands use that file across directory changes. An explicit `--repos` takes
 precedence. If the file disappears or the session alias changes checkout,
 alias lookups fail so you can restore the original mapping.
 
-The terminal command uses the agent's normal
-settings. The macOS launcher also offers the bundled instructions.
+A direct terminal attachment uses the agent's normal settings. The automatic
+briefing and bundled skill options apply to launches from the Mac app.
 
 Open **Sessions** or run `scientist session list` to refresh the status.
 **Codex attached** or **Claude attached** means that the foreground process
