@@ -255,6 +255,14 @@ list --audit`. Report the path and reason. Never substitute detached HEAD
 for a writable branch, move a checkout, unlock it or clean up files to pass
 the check. Reattach to the original session to continue its work.
 
+To review unused managed worktrees, use `scientist --repo <research-repo>
+workspace cleanup --dry-run`. The returned session ID can differ from the
+folder name after reuse. Only remove a workspace when the user explicitly
+requests that checkout's removal. Use `workspace cleanup --session ID`
+from the original repository, after checking for independent writers.
+Preserve blocked worktrees and report the reason. Closing a session
+through the CLI keeps the checkout.
+
 Outside a named session, use an independent Git worktree for the authorized
 experiment branch:
 

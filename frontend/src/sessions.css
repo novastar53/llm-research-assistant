@@ -67,3 +67,7 @@
   .sessions header, .session-toolbar { padding: 12px; }
   .session-list { padding-inline: 12px; }
 }
+.sessions .remove-workspace { color: var(--danger); border-color: currentColor; }
+.session-list h3 { margin-block: 16px 6px; }
+.session-list > p, .session-item > small { color: var(--muted); }
+.session-item > small { display: block; margin-bottom: 8px; }

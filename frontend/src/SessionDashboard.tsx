@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { sessionApi, type Session, type SessionWorkspace } from './sessions'
+import { CloseOptions, UnusedWorkspaces } from './WorkspaceCleanup'
 import './sessions.css'
 
 export function SessionDashboard({ active, change, busy, renamed, detachedOnly, onClose }: {
@@ -15,6 +16,8 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
   const [edit, setEdit] = useState<{ id: string; action: 'rename' | 'close' | 'attach' }>()
   const [name, setName] = useState('')
   const [working, setWorking] = useState(false)
+  const [unused, setUnused] = useState(false)
+  const [generation, setGeneration] = useState(0)
   const [error, setError] = useState('')
   const disabled = busy || working
   const [filter, setFilter] = useState(detachedOnly)
@@ -68,7 +71,7 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
     })
   }
 
-  async function save(item: Session, action: 'rename' | 'close') {
+  async function save(item: Session, action: 'rename' | 'close', token?: string) {
     if (disabled || !item.updated_at) return
     setWorking(true)
     setError('')
@@ -78,7 +81,8 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
         setItems(rows => rows.map(row => row.id === item.id ? result : row))
         renamed(result)
       } else {
-        await sessionApi.close(item)
+        if (token) await sessionApi.close(item, token)
+        else await sessionApi.close(item)
         if (active?.id === item.id) choose()
         else refresh()
       }
@@ -100,17 +104,25 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
         <h2 id="sessions-title">Research sessions</h2>
         <p>{active ? 'Inspecting ' + active.name + ' · ' + active.id.slice(0, 6) : 'Independent exploration'}</p>
       </div>
-      <button disabled={disabled} onClick={refresh}>Refresh status</button>
+      <button disabled={disabled} onClick={() => unused ? setGeneration(value => value + 1) : refresh()}>Refresh status</button>
       <button aria-label="Dismiss sessions" disabled={working} onClick={onClose}>×</button>
     </header>
     <div className="session-toolbar">
-      <label><input type="checkbox" checked={filter} disabled={working}
-        onChange={event => { setFilter(event.target.checked); setEdit(undefined); setError('') }} />
-        Detached only</label>
-      {!message && <span>{available.length} detached · {items.length} total</span>}
-      {active && <button disabled={disabled} onClick={() => choose()}>Independent exploration</button>}
+      <button disabled={disabled} onClick={() => {
+        setUnused(!unused)
+        setEdit(undefined)
+        setError('')
+        if (unused) refresh()
+      }}>{unused ? '← Sessions' : 'Unused workspaces'}</button>
+      {!unused && <>
+        <label><input type="checkbox" checked={filter} disabled={working}
+          onChange={event => { setFilter(event.target.checked); setEdit(undefined); setError('') }} />
+          Detached only</label>
+        {!message && <span>{available.length} detached · {items.length} total</span>}
+        {active && <button disabled={disabled} onClick={() => choose()}>Independent exploration</button>}
+      </>}
     </div>
-    <div className="session-list">
+    {unused ? <UnusedWorkspaces key={generation} disabled={disabled} setWorking={setWorking} /> : <div className="session-list">
       {error && <div role="alert">{error}</div>}
       {!message && !visible.length && <p role="status">No detached sessions. Exit an attached agent and refresh status.</p>}
       {message ? <p role="status">{message}</p> : visible.map(item => {
@@ -136,13 +148,9 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
               disabled={disabled} onChange={e => setName(e.target.value)} />
             <button disabled={disabled || !name.trim()}>Save</button>
             <button type="button" disabled={working} onClick={() => setEdit(undefined)}>Cancel</button>
-          </form> : action === 'close' ? <>
-            <p>Close “{item.name}” and delete its saved selection? Git files and runs are kept.</p>
-            <div className="session-controls">
-              <button disabled={disabled || !detached} onClick={() => void save(item, 'close')}>Confirm close</button>
-              <button disabled={working} onClick={() => setEdit(undefined)}>Cancel</button>
-            </div>
-          </> : action === 'attach' ? <>
+          </form> : action === 'close' ? <CloseOptions item={item} workspace={workspaces[item.id]}
+            disabled={disabled || !detached} cancel={() => setEdit(undefined)}
+            close={token => void save(item, 'close', token)} /> : action === 'attach' ? <>
             <p>Run one command from the original repository root, or use the Mac app. Automatic mode resumes the saved workspace or prepares a checkout for a single selection. Use <code>--workspace repository</code> to stay in the original folder.</p>
             <AttachCommands item={item} />
             <button onClick={() => setEdit(undefined)}>Done</button>
@@ -160,7 +168,7 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
           {!action && <WorkspaceRow key={workspaces[item.id]?.kind ?? 'loading'} id={item.id} workspace={workspaces[item.id]} />}
         </section>
       })}
-    </div>
+    </div>}
   </dialog>
 }
 

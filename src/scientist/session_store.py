@@ -212,11 +212,11 @@ class SessionStore:
         finally:
             os.close(fd)
 
-    def remove(self, key: str):
+    def remove_guarded(self, key: str):
+        """Caller holds both the session workspace guard and store lock."""
         folder = self.root / key
-        with self.workspace_guard(key):
-            (folder / "agent.lock").unlink(missing_ok=True)
-            (folder / "context.json").unlink()
-            (folder / "workspace.json").unlink(missing_ok=True)
-            with suppress(OSError):  # Leave unexpected files alone.
-                folder.rmdir()
+        (folder / "agent.lock").unlink(missing_ok=True)
+        (folder / "context.json").unlink()
+        (folder / "workspace.json").unlink(missing_ok=True)
+        with suppress(OSError):  # Leave unexpected files alone.
+            folder.rmdir()

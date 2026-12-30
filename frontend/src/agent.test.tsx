@@ -517,3 +517,91 @@ it('keeps controls usable while scanning and ignores results superseded by refre
   expect(menu.querySelector('.workspace-kind')?.textContent).toBe('Existing')
   expect(menu.querySelector('.workspace-state')?.textContent).toBe('Modified')
 })
+
+const removalPlan = { session: session.id, path: checkout.path, branch: checkout.branch,
+  commit: checkout.commit, token: '3'.repeat(64) }
+
+it('requests a cleanup preview only on Close and keeps by default', async () => {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession])
+  vi.mocked(sessionApi.workspaces).mockResolvedValue({ [session.id]: checkout })
+  const preview = vi.spyOn(sessionApi, 'previewClose').mockResolvedValue(removalPlan)
+  const close = vi.spyOn(sessionApi, 'close').mockResolvedValue({ closed: true })
+  const menu = await openSessions()
+  expect(preview).not.toHaveBeenCalled()
+  await click('Close')
+  expect(preview).toHaveBeenCalledWith(detachedSession, expect.any(AbortSignal))
+  expect(menu.textContent).toContain(checkout.path)
+  expect(button('Close and remove workspace')).toBeTruthy()
+  await click('Cancel')
+  expect(close).not.toHaveBeenCalled()
+  await click('Close')
+  await click('Close and keep workspace')
+  expect(close).toHaveBeenCalledWith(detachedSession)
+})
+
+it('uses the reviewed cleanup token for close and remove, preserving the session on conflict', async () => {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession])
+  vi.mocked(sessionApi.workspaces).mockResolvedValue({ [session.id]: { ...checkout, kind: 'snapshot', branch: null } })
+  vi.spyOn(sessionApi, 'previewClose').mockResolvedValue({ ...removalPlan, branch: null })
+  const close = vi.spyOn(sessionApi, 'close').mockRejectedValue(new Error('Checkout changed'))
+  const menu = await openSessions()
+  await click('Close')
+  await click('Close and remove workspace')
+  expect(close).toHaveBeenCalledWith(detachedSession, removalPlan.token)
+  expect(menu.querySelector('[role=alert]')?.textContent).toContain('Checkout changed')
+  expect(button('Close and keep workspace')).toBeTruthy()
+})
+
+it('never offers removal for a blocked or ordinary checkout', async () => {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([detachedSession])
+  vi.mocked(sessionApi.workspaces).mockResolvedValue({ [session.id]: checkout })
+  const preview = vi.spyOn(sessionApi, 'previewClose').mockResolvedValue({
+    ...removalPlan, token: undefined, blocked: 'Ignored results',
+  })
+  const menu = await openSessions()
+  await click('Close')
+  expect(menu.textContent).toContain('Ignored results')
+  expect(menu.textContent).not.toContain('Close and remove workspace')
+  await click('Cancel')
+  vi.mocked(sessionApi.workspaces).mockResolvedValue({ [session.id]: { ...checkout, kind: 'existing' } })
+  await click('Refresh status')
+  await click('Close')
+  expect(menu.textContent).not.toContain('Close and remove workspace')
+  expect(preview).toHaveBeenCalledTimes(1)
+})
+
+it('scans unused workspaces on demand without any open sessions and confirms one removal', async () => {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([])
+  const unused = vi.spyOn(sessionApi, 'unused').mockResolvedValue([removalPlan, {
+    ...removalPlan, session: 'b'.repeat(32), path: '/protected', blocked: 'Local changes', token: undefined,
+  }])
+  const remove = vi.spyOn(sessionApi, 'remove').mockResolvedValue({ removed: true })
+  const menu = await openSessions()
+  expect(unused).not.toHaveBeenCalled()
+  await click('Unused workspaces')
+  expect(unused).toHaveBeenCalledTimes(1)
+  expect(menu.textContent).toContain('Local changes')
+  await click('Remove workspace…')
+  await click('Cancel')
+  expect(remove).not.toHaveBeenCalled()
+  await click('Remove workspace…')
+  await click('Confirm removal')
+  expect(remove).toHaveBeenCalledWith(removalPlan.session, removalPlan.token)
+  expect(menu.textContent).not.toContain(removalPlan.path)
+  expect(menu.textContent).toContain('Local changes')
+  expect(menu.textContent).not.toContain('Remove workspace…')
+})
+
+it('drops stale unused workspace previews after a failed removal', async () => {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([])
+  vi.spyOn(sessionApi, 'unused').mockResolvedValueOnce([removalPlan]).mockResolvedValue([])
+  vi.spyOn(sessionApi, 'remove').mockRejectedValue(new Error('Another session owns this workspace.'))
+  const menu = await openSessions()
+  await click('Unused workspaces')
+  await click('Remove workspace…')
+  await click('Confirm removal')
+  expect(menu.textContent).toContain('Another session owns this workspace.')
+  expect(menu.textContent).not.toContain('Remove workspace…')
+  await click('Refresh status')
+  expect(menu.textContent).toContain('No unused workspaces.')
+})

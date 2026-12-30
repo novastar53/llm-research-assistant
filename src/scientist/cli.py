@@ -58,6 +58,9 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
 
     workspace = sub.add_parser("workspace", help="manage local session worktrees")
     actions = workspace.add_subparsers(dest="action", required=True)
+    cleanup = actions.add_parser("cleanup", help="preview or remove a closed session's worktree")
+    cleanup.add_argument("--dry-run", action="store_true", help="inspect without removing anything")
+    cleanup.add_argument("--session", help="full closed session ID, required for removal")
     inventory = actions.add_parser("list", help="list Git worktrees in the selected repository")
     inventory.add_argument(
         "--audit", action="store_true", help="check which existing worktrees can be reused"
