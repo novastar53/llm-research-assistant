@@ -167,10 +167,13 @@ class Sessions:
             if body != item.research:
                 if revision != item.revision:
                     raise SessionConflict("Selection changed in another tab. Reopen the session.")
-                item.research = body
-                item.revision += 1
-                item.updated = datetime.now(UTC).isoformat()
-                self.store.save(item)
+                # A checkout must finish recording its claim against the
+                # selection it verified. Fail fast so the tab can retry.
+                with self.store.workspace_guard(item.id):
+                    item.research = body
+                    item.revision += 1
+                    item.updated = datetime.now(UTC).isoformat()
+                    self.store.save(item)
             return {"revision": item.revision}
 
     async def create(self, request: Request, body: CreateSession) -> Session:

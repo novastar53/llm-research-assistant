@@ -1083,10 +1083,20 @@ scientist session attach SESSION_ID --agent codex --workspace auto
 
 The command leaves your current agent, selection, checkout and local edits
 in place. It never launches agents or jobs. An attached agent can run the
-command from its own assigned worktree. Child sessions stay bound to the
-original repository. For a configured Explorer, use the same repository
-mapping as Explorer and pass `--repo @ALIAS` before the command. A unique
-alias matching the repository root is also recognized automatically.
+command from its own assigned worktree. For example, `create --base HEAD`
+there inherits the committed files in that worktree. The child session
+keeps the original Explorer repository and alias. Renaming either session
+during checkout preserves the new name and the worktree assignment. If
+**Update session** reports a checkout in progress, retry the update after
+checkout finishes. You can still browse and edit your selection in the tab.
+
+When working independently, match how you started Explorer.
+
+- For standalone Explorer, pass `--repo /path/to/repo` or `--repo .` before
+  the command, even if that directory also has a configured alias.
+- For a configured Explorer, use its repository mapping and `--repo @ALIAS`.
+- If you omit `--repo`, Scientist uses the current directory and infers a
+  unique matching alias. If multiple aliases match, choose one explicitly.
 
 **If checkout fails**, check the JSON output before retrying. Git creates
 all split branches in one transaction, then Scientist prepares the worktrees

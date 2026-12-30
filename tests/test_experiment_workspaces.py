@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from conftest import add_experiment, advance_branch, init_repo, run_git
 from test_navigation import serve
-from test_research_sessions import CREATE
+from test_research_sessions import CREATE, RESEARCH
 from test_session_worktrees import cli, isolated  # noqa: F401
 from test_workspace_launch import launch  # noqa: F401
 
@@ -272,3 +272,169 @@ def test_session_cannot_be_closed_during_checkout(repo, monkeypatch, cli):
         row = cli("create", "study", "--base", "main", "--title", "Study", "--workspace")
         verify(row)
         assert client.post(CREATE + "/close?session=" + row["session_id"], json={}).is_success
+
+
+def test_linked_base_resolves_in_caller_and_child_binds_to_original(repo, cli, monkeypatch):
+    parent = cli("create", "base", "--title", "Base", "--base", "main", "--workspace")
+    path = verify(parent)
+    monkeypatch.setenv("SCIENTIST_SESSION", parent["session_id"])
+    monkeypatch.chdir(path)
+    (path / "only-in-base").write_text("committed")
+    run_git(path, "add", "only-in-base")
+    run_git(path, "commit", "-m", "add code")
+    (path / "only-in-base").write_text("local edits")
+    for name, ref in [("current", "HEAD"), ("earlier", "HEAD^")]:
+        expected = run_git(path, "rev-parse", ref).strip()
+        row = cli("create", name, "--base", ref, "--title", name, "--workspace")
+        child = verify(row)
+        assert run_git(child, "rev-parse", "HEAD^").strip() == expected
+        assert SessionStore().read(row["session_id"]).directory == str(repo.resolve())
+        if ref == "HEAD":
+            assert (child / "only-in-base").read_text() == "committed"
+    assert (path / "only-in-base").read_text() == "local edits"
+    assert run_git(repo, "branch", "--show-current").strip() == "main"
+
+
+@pytest.mark.parametrize("change", ["switched", "locked"])
+def test_changed_caller_rejected_before_publication(repo, cli, monkeypatch, change):
+    parent = cli("create", "base", "--title", "Base", "--base", "main", "--workspace")
+    path = verify(parent)
+    if change == "switched":
+        run_git(path, "switch", "-c", "other")
+    else:
+        run_git(repo, "worktree", "lock", str(path))
+    monkeypatch.setenv("SCIENTIST_SESSION", parent["session_id"])
+    monkeypatch.chdir(path)
+    before = run_git(repo, "show-ref")
+    cli("create", "trial", "--title", "Child", "--base", "HEAD", "--workspace", error="locked")
+    assert run_git(repo, "show-ref") == before
+    assert len(SessionStore().list()) == 1
+
+
+@pytest.mark.parametrize("rename", ["source", "child"])
+def test_rename_during_split_keeps_claim_and_cleanup(repo, cli, split, monkeypatch, rename):
+    parent = cli("create", "base", "--title", "Base", "--base", "main", "--workspace")
+    key = parent["session_id"]
+    original = experiment_workspaces._add_checkout
+    with serve(repo) as (client, _):
+
+        def rename_after_checkout(git, path, branch, commit):
+            current = original(git, path, branch, commit)
+            if branch == "experiments/left":
+                target = key if rename == "source" else path.name
+                result = client.post(
+                    CREATE + "/rename?session=" + target,
+                    json={
+                        "name": "New title",
+                        "expected_update": SessionStore().read(target).updated,
+                    },
+                )
+                result.raise_for_status()
+            return current
+
+        with monkeypatch.context() as m:
+            m.setenv("SCIENTIST_SESSION", key)
+            m.setattr(experiment_workspaces, "_add_checkout", rename_after_checkout)
+            left, right = cli(*split)
+        path = verify(left)
+        verify(right)
+        target = key if rename == "source" else left["session_id"]
+        assert SessionStore().read(target).name == "New title"
+        assert client.post(CREATE + "/close?session=" + left["session_id"], json={}).is_success
+        assert cli("workspace", "cleanup", "--session", left["session_id"])["removed"]
+        assert not path.exists()
+
+
+@pytest.mark.parametrize("selector", ["path", "alias", "implicit"])
+def test_workspace_visible_in_selected_explorer_mode(repo, tmp_path, monkeypatch, cli, selector):
+    config = tmp_path / "repos.toml"
+    config.write_text(f'[repositories]\nlab = "{repo}"\n')
+    monkeypatch.setenv("SCIENTIST_REPOS", str(config))
+    flags = {"path": ["--repo", str(repo)], "alias": ["--repo", "@lab"], "implicit": []}
+    args = ("create", "trial", "--title", "Trial", "--base", "main", "--workspace")
+    row = cli(*flags[selector], *args)
+    verify(row)
+    key = row["session_id"]
+    with serve(repo if selector == "path" else {"lab": repo}) as (client, _):
+        (saved,) = client.get(CREATE).json()
+        assert saved["id"] == key and saved["alias"] == (None if selector == "path" else "lab")
+        assert client.post(CREATE + "/close?session=" + key, json={}).is_success
+
+
+def test_standalone_path_ignores_unavailable_alias_file(tmp_path, monkeypatch, cli):
+    monkeypatch.setenv("SCIENTIST_REPOS", str(tmp_path / "missing.toml"))
+    row = cli("--repo", ".", "create", "study", "--title", "Study", "--base", "main", "--workspace")
+    verify(row)
+    assert SessionStore().read(row["session_id"]).alias is None
+
+
+@pytest.mark.parametrize("change", ["revision", "selection", "claim", "repository"])
+def test_rename_tolerance_keeps_preflight_guards(repo, monkeypatch, cli, change):
+    row = cli("create", "base", "--title", "Base", "--base", "main", "--workspace")
+    key = row["session_id"]
+    monkeypatch.setenv("SCIENTIST_SESSION", key)
+    monkeypatch.chdir(verify(row))
+    before = run_git(repo, "show-ref")
+    original = experiment_workspaces._inspect_session
+
+    def change_source(store, source, *args):
+        checked = original(store, source, *args)
+        with store.locked():
+            current = store.read(key)
+            current.name = "New title"
+            if change == "revision":
+                current.revision += 1
+            elif change == "selection":
+                current.research.focus = None
+            elif change == "claim":
+                current.existing_workspace.branch = "experiments/other"
+                store.save_claim(key, current.existing_workspace)
+            else:
+                current.git_directory_id = (1, 2)
+            store.save(current)
+        return checked
+
+    monkeypatch.setattr(experiment_workspaces, "_inspect_session", change_source)
+    cli(
+        "create",
+        "child",
+        "--title",
+        "Child",
+        "--base",
+        "HEAD",
+        "--workspace",
+        error="Source session changed",
+    )
+    assert run_git(repo, "show-ref") == before
+    assert len(SessionStore().list()) == 1
+
+
+def test_selection_update_retries_after_checkout_without_losing_claim(repo, monkeypatch, cli):
+    parent = cli("create", "base", "--title", "Base", "--base", "main", "--workspace")
+    other = cli("create", "other", "--title", "Other", "--base", "main", "--workspace")
+    key = parent["session_id"]
+    original = experiment_workspaces._add_checkout
+    with serve(repo) as (client, _):
+
+        def update(session):
+            return client.post(RESEARCH + session + "&revision=1", json={"experiments": []})
+
+        def update_after_checkout(git, path, branch, commit):
+            current = original(git, path, branch, commit)
+            for session in (key, path.name):
+                result = update(session)
+                assert result.status_code == 400 and "in progress" in result.text
+                assert SessionStore().read(session).revision == 1
+            assert update(other["session_id"]).is_success
+            return current
+
+        with monkeypatch.context() as m:
+            m.setenv("SCIENTIST_SESSION", key)
+            m.setattr(experiment_workspaces, "_add_checkout", update_after_checkout)
+            child = cli("extend", "base", "trial", "--title", "Trial", "--workspace")
+        path = verify(child)
+        for session in (key, child["session_id"]):
+            assert update(session).json() == {"revision": 2}
+        assert client.post(CREATE + "/close?session=" + child["session_id"], json={}).is_success
+        assert cli("workspace", "cleanup", "--session", child["session_id"])["removed"]
+        assert not path.exists()

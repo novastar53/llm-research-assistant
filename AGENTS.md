@@ -240,6 +240,12 @@ each child. Stay in the current session. Attach separately to work in a
 child session. Use the original command without this flag for branch-only
 requests. No agents or experiments start automatically.
 
+In a named session, run from the verified checkout without a repository
+override when `--base HEAD` should refer to that checkout. The child keeps
+the session's original Explorer binding. For independent work use an
+explicit `--repo PATH` for standalone Explorer or `--repo @ALIAS` for a
+configured Explorer.
+
 If a result includes `workspace_error`, the branch already exists. Preserve
 all checkouts and inspect `workspace list --audit`. Report any partial
 checkout or missing session. Retry only the failed checkout after verifying

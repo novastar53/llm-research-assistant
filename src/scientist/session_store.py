@@ -74,6 +74,10 @@ class Session(BaseModel):
     revision: int = Field(default=1, ge=1)
     updated: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
+    def same_workspace_context(self, current: Session) -> bool:
+        """A rename changes only the display name and timestamp, never the checkout."""
+        return self.model_copy(update={"name": current.name, "updated": current.updated}) == current
+
     def info(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -200,7 +204,7 @@ class SessionStore:
 
     @contextmanager
     def workspace_guard(self, key: str):
-        """Block attach and close during checkout without locking the entire store."""
+        """Serialize checkout, selection changes, attach and close for one session."""
         try:
             fd = os.open(self.root / key, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except FileNotFoundError as exc:

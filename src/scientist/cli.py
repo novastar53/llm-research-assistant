@@ -322,11 +322,21 @@ def _experiment_command(args: argparse.Namespace) -> int:
     if args.workspace:
         from .experiment_workspaces import publish_with_workspaces
 
-        paths = _configured_paths(args.repos)
+        source_id = session_cli.session_id(args)
+        # An independent, explicit filesystem path also works if the optional
+        # alias file is unavailable. Bound sessions still verify their mapping.
+        needs_config = source_id or not args.repo or _alias_candidate(args.repo)
+        paths = _configured_paths(args.repos) if needs_config else {}
         path, alias = _target(args, paths=paths)
-        rows = publish_with_workspaces(
-            Path(path), alias, paths, session_cli.session_id(args), specs, publish
-        )
+        # Only infer an alias for an independent invocation with no explicit
+        # target. An explicit path selects standalone Explorer mode.
+        if args.repo is None and source_id is None:
+            directory = Path(path).resolve()
+            matches = [name for name, root in paths.items() if root == directory]
+            if len(matches) > 1:
+                raise InvalidArgumentError("Multiple aliases match. Specify --repo @ALIAS.")
+            alias = matches[0] if matches else None
+        rows = publish_with_workspaces(Path(path), alias, paths, source_id, specs, publish)
     else:
         path, _ = _target(args)
         rows = [e.model_dump(mode="json") for e in publish(ResearchRepository(path))]
@@ -383,6 +393,10 @@ def _serve_paths(args: argparse.Namespace) -> str | dict[str, Path]:
     return _configured_paths(args.repos) or "."
 
 
+def _alias_candidate(name: str) -> bool:
+    return name.startswith("@") or bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name))
+
+
 def _target(
     args: argparse.Namespace, *, paths: dict[str, Path] | None = None
 ) -> tuple[str | Path, str | None]:
@@ -393,7 +407,7 @@ def _target(
         return ".", None
     explicit = name.startswith("@")
     alias = name[1:] if explicit else name
-    if explicit or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name):
+    if _alias_candidate(name):
         if paths is None:
             paths = _configured_paths(args.repos)
         if alias in paths:

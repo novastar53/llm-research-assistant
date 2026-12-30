@@ -18,6 +18,7 @@ from .session_store import MAX_SESSIONS, Research, Session, SessionStore
 from .workspaces import (
     _add_checkout,
     _identity,
+    _inspect_session,
     _inventory,
     _repository_guard,
     _save_managed_claim,
@@ -29,7 +30,6 @@ from .workspaces import (
 def _binding(
     path: Path, alias: str | None, paths: dict[str, Path], source: Session | None
 ) -> tuple[ResearchRepository, str | None]:
-    path = path.resolve()
     if source:
         # An attached agent normally runs in a linked checkout. Its children
         # must still be visible under the original Explorer repository.
@@ -49,17 +49,12 @@ def _binding(
         ):
             raise SessionConflict("Start at the session repository or its assigned workspace.")
         return _verified_repo(source), source.alias
-    if alias is None:
-        matches = [name for name, directory in paths.items() if directory == path]
-        if len(matches) > 1:
-            raise InvalidArgumentError("Multiple aliases match. Specify --repo @ALIAS.")
-        alias = matches[0] if matches else None
     return ResearchRepository(path, use_replace_refs=False), alias
 
 
 def _check_access(store: SessionStore, source: Session | None):
     if source:
-        if store.read(source.id) != source:
+        if not source.same_workspace_context(store.read(source.id)):
             raise SessionConflict("Source session changed. Check its context before continuing.")
         require_workspace_access(store, source)
 
@@ -140,6 +135,7 @@ def publish_with_workspaces(
     root = _storage(store)
     try:
         source = store.read(source_id) if source_id else None
+        path = path.resolve()
         repo, alias = _binding(path, alias, paths, source)
         if not (repo.path / ".git").exists() or repo.path.is_relative_to(root):
             raise InvalidArgumentError("Use the original research repository root or @ALIAS.")
@@ -157,11 +153,16 @@ def publish_with_workspaces(
             if any(r["branch"] in targets for r in rows):
                 raise SessionConflict("Target branch already exists in a Git checkout.")
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Resolve HEAD and other checkout-local refs as the unflagged command
+            # would. Save child sessions against the original Explorer root.
+            caller = repo
+            if source and path != repo.path:
+                _inspect_session(store, source, git, root / source.id, rows)
+                caller = ResearchRepository(path, use_replace_refs=False)
             with store.locked():
                 _check_access(store, source)
                 _capacity(store, roots, len(specs))
-            # Keep the repository's single atomic ref transaction for splits.
-            experiments = publish(repo)
+            experiments = publish(caller)
             return [
                 _prepare(store, source, repo, git, alias, roots, root, experiment)
                 for experiment in experiments

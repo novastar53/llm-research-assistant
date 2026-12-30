@@ -219,7 +219,7 @@ def _save_managed_claim(store: SessionStore, item: Session, path: Path, current:
         storage="session",
         snapshot=current["commit"] if current["detached"] else None,
     )
-    if store.read(item.id) != item:
+    if not item.same_workspace_context(store.read(item.id)):
         raise SessionConflict(
             "session changed during checkout; verify and retry workspace creation"
         )
