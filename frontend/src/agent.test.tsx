@@ -426,12 +426,12 @@ it('shows a terminal fallback in browsers and preserves a session when a close l
   vi.spyOn(sessionApi, 'close').mockRejectedValue(new Error('An agent is attached.'))
   const menu = await openSessions()
   await click('Attach agent…')
-  expect(menu.textContent).toContain('scientist session attach ' + session.id + ' --agent codex --expect-revision 7')
+  expect(menu.textContent).toContain('scientist session attach ' + session.id + ' --agent codex --expect-revision 7 --workspace auto')
   await act(async () => menu.querySelector<HTMLInputElement>('.session-item input[type=checkbox]')!.click())
   expect(menu.textContent).toContain('absolute path')
   for (const agent of ['codex', 'claude']) {
     expect(menu.textContent).toContain('scientist --repos "/path/to/repos.toml" session attach ' +
-      session.id + ' --agent ' + agent + ' --expect-revision 7')
+      session.id + ' --agent ' + agent + ' --expect-revision 7 --workspace auto')
   }
   await click('Done')
   await click('Close')

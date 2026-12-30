@@ -65,12 +65,21 @@ def test_open_agent(tmp_path, name, shell):
     (root / "alias").symlink_to(repo, target_is_directory=True)
     launch = root / "research-explorer-test"
 
-    def run(instructions=1, session="a" * 32, revision="1", initialize=1, *, timeout=5):
+    def run(
+        instructions=1,
+        session="a" * 32,
+        revision="1",
+        initialize=1,
+        *,
+        timeout=5,
+        workspace="auto",
+        experiment="",
+    ):
         launch.mkdir(mode=0o700)
         command = launch / f"{name}.command"
         shutil.copyfile(Path(__file__).parents[1] / "macos/open-agent.sh", command)
         (launch / "target").write_text(
-            f"{repo}\n{tools}\n{session}\n{instructions}\n{revision}\n{initialize}\n"
+            f"{repo}\n{tools}\n{session}\n{instructions}\n{revision}\n{initialize}\n{workspace}\n{experiment}\n"
         )
         return subprocess.run(
             [shell, command],
@@ -133,6 +142,8 @@ def test_open_agent(tmp_path, name, shell):
     assert "Empty startup briefing" in run().stderr
     briefing.write_text(text)
     assert run(session="bad id").returncode != 0
+    assert "Invalid workspace" in run(workspace="unknown").stderr
+    assert "Invalid experiment" in run(workspace="experiment", experiment="study;exit").stderr
     for invalid in ("", "0", "1 --bad"):
         assert "Invalid Scientist session revision" in run(revision=invalid).stderr
     # Keep an older experiment pin even when the branch and local checkout differ.
@@ -149,6 +160,8 @@ set -eu
 case "$*" in *private-target*) exit 85 ;; esac
 export PATH="$HOME/Local bin:$PATH"
 test "$(command -v scientist)" = "$HOME/Local bin/scientist"
+test "$SCIENTIST_WORKSPACE_MODE" = snapshot
+test "$(git rev-parse HEAD)" = "$(git rev-parse experiments/private-target~1)"
 "$SCIENTIST_CLI" workspace --help >/dev/null
 "$SCIENTIST_CLI" context
 """,

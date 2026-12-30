@@ -250,6 +250,19 @@ extension Smoke {
 extension Smoke {
     static func verifyAgentLaunch(_ delegate: AppDelegate, session: String, revision: Int) throws {
         let controls = AgentLaunchControls()
+        precondition(controls.options.workspace == "auto" && controls.options.valid)
+        controls.workspace.selectItem(at: 2)
+        controls.changeWorkspace()
+        precondition(controls.experiment.isEnabled && !controls.options.valid)
+        controls.experiment.stringValue = "study\ninvalid"
+        precondition(!controls.options.valid)
+        controls.experiment.stringValue = "01-neuron-ablation"
+        precondition(controls.options.valid && controls.options.experiment == "01-neuron-ablation")
+        controls.workspace.selectItem(at: 1)
+        controls.changeWorkspace()
+        precondition(controls.options.workspace == "repository" && controls.options.experiment.isEmpty)
+        controls.workspace.selectItem(at: 0)
+        controls.changeWorkspace()
         precondition(controls.options.instructions && controls.options.briefing)
         controls.skill.state = .off
         precondition(!controls.options.instructions && controls.options.briefing)
@@ -304,6 +317,7 @@ extension Smoke {
             case "$3" in *"scientist context"*) ;; *) exit 1 ;; esac
             [ "$SCIENTIST_SESSION" = "$SESSION" ]
             [ "$SCIENTIST_OWNER_SESSION" = "$SESSION" ]
+            [ "$SCIENTIST_WORKSPACE_MODE" = repository ]
             [ "$PWD" = "$EXPECTED" ]
             [ "$(command -v scientist)" = "$CLI" ]
             [ "$SCIENTIST_CLI" = "$CLI" ]

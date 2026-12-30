@@ -11,11 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .errors import InvalidArgumentError
 from .evidence import Selection
-from .models import ID_PATTERN
+from .models import HEX_PATTERN, ID_PATTERN
 from .repository import ResearchRepository
 from .session_files import read_record, session_root
 
@@ -33,12 +33,27 @@ class Research(Selection):
 
 
 class ExistingWorkspace(BaseModel):
-    """Exclusive claim on a linked checkout outside Scientist's own workspace directory."""
+    """Bind an existing checkout or remember a launched managed worktree."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
     path: str
-    branch: str
+    branch: str | None
     directory_id: tuple[int, int]
+    storage: Literal["existing", "session"] = "existing"
+    snapshot: str | None = None
+
+    @model_validator(mode="after")
+    def check_target(self):
+        if self.branch is None:
+            if self.storage != "session" or not HEX_PATTERN.fullmatch(self.snapshot or ""):
+                raise ValueError("a detached workspace requires a saved commit")
+        elif (
+            self.snapshot is not None
+            or not self.branch.startswith("experiments/")
+            or not ID_PATTERN.fullmatch(self.branch.split("/", 1)[1])
+        ):
+            raise ValueError("invalid workspace branch")
+        return self
 
     def matches(self, path: Path, identity: tuple[int, int] | None) -> bool:
         return self.path == str(path) or self.directory_id == identity
@@ -166,14 +181,15 @@ class SessionStore:
         self._write(folder / "context.json", item)
 
     def save_claim(self, key: str, claim: ExistingWorkspace):
-        self._write(self.root / key / "workspace.json", claim)
+        # Retain the Phase 1.5 representation for ordinary linked checkouts.
+        self._write(self.root / key / "workspace.json", claim, exclude_defaults=True)
 
     @staticmethod
-    def _write(path: Path, record: BaseModel):
+    def _write(path: Path, record: BaseModel, *, exclude_defaults=False):
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
             temp = Path(tmp.name)
             try:
-                tmp.write(record.model_dump_json().encode())
+                tmp.write(record.model_dump_json(exclude_defaults=exclude_defaults).encode())
                 tmp.flush()
                 os.fsync(tmp.fileno())
                 os.replace(temp, path)
