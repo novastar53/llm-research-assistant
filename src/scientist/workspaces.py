@@ -125,7 +125,7 @@ def _linked_checkout(git: Git, path: Path, row: dict[str, Any]) -> Git:
         or not marker.is_file()
     ):
         raise SessionConflict("workspace is missing or invalid; inspect Git worktrees")
-    linked = Git(resolve_git_dir(path), use_replace_refs=False)
+    linked = Git(resolve_git_dir(path), timeout=git.timeout, use_replace_refs=False)
     common = _common(git)
     if _common(linked) != common or linked.git_dir.parent != common / "worktrees":
         raise SessionConflict("workspace no longer matches its Git registration")
@@ -501,6 +501,16 @@ def launch_workspace(
             yield current
 
 
+def _matches_legacy_target(item: Session, current: dict[str, Any]) -> bool:
+    """Without a saved claim, only a single selection can identify the checkout."""
+    selected = item.research.experiments
+    return (
+        len(selected) == 1
+        and current["commit"] == selected[0].commit
+        and (current["detached"] or current["branch"] == f"experiments/{selected[0].id}")
+    )
+
+
 def _prepare_launch(
     store: SessionStore, item: Session, git: Git, path: Path, mode: str, experiment: str | None
 ) -> dict[str, Any] | None:
@@ -550,12 +560,7 @@ def _prepare_launch(
     if not item.existing_workspace:
         # A pre-Phase 2 checkout or interrupted claim has no trustworthy target.
         # Never adopt whatever branch or detached HEAD happens to be there.
-        selected = item.research.experiments
-        if not experiment and not (
-            len(selected) == 1
-            and current["commit"] == selected[0].commit
-            and (current["detached"] or branch == f"experiments/{selected[0].id}")
-        ):
+        if not experiment and not _matches_legacy_target(item, current):
             raise SessionConflict(
                 "workspace target is unverified; inspect it and confirm with "
                 "workspace create --experiment ID [--revision FULL_SHA]"

@@ -47,7 +47,22 @@
 .session-controls a { padding: 5px 9px; color: var(--accent); }
 .session-controls input { flex: 1; min-width: 0; }
 .session-item[data-editing="true"] .session-controls { margin-top: 8px; }
+.session-workspace {
+  grid-column: 1 / -1; min-width: 0; display: grid; gap: 6px;
+  padding: 0 10px 3px; color: var(--muted); font-size: 0.8rem;
+}
+.workspace-warning { color: var(--danger); }
+.workspace-facts, .workspace-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.workspace-facts strong { color: var(--text); }
+.workspace-kind { background: var(--bg); padding: 2px 6px; border: 1px solid var(--border); border-radius: 5px; }
+.workspace-state[data-dirty="true"] { color: var(--accent); font-weight: 600; }
+.workspace-sha, .workspace-path { font-family: ui-monospace, monospace; font-size: 0.76rem; }
+.workspace-path { flex: 1 1 180px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-tools button { font-size: inherit; }
+.workspace-tools a { color: var(--accent); }
+.session-workspace input { min-width: 0; }
 @media (max-width: 740px) {
+  .workspace-path { flex-basis: 100%; }
   .session-item[data-editing="false"] { grid-template-columns: 1fr; }
   .sessions header, .session-toolbar { padding: 12px; }
   .session-list { padding-inline: 12px; }

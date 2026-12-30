@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { sessionApi, type Session } from './sessions'
+import { sessionApi, type Session, type SessionWorkspace } from './sessions'
 import './sessions.css'
 
 export function SessionDashboard({ active, change, busy, renamed, detachedOnly, onClose }: {
@@ -9,6 +9,8 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
   active?: Session; change: (session?: Session) => void; busy: boolean
 }) {
   const [items, setItems] = useState<Session[]>([])
+  const [workspaces, setWorkspaces] = useState<Record<string, SessionWorkspace>>({})
+  const scans = useRef<AbortController>()
   const [message, setMessage] = useState('')
   const [edit, setEdit] = useState<{ id: string; action: 'rename' | 'close' | 'attach' }>()
   const [name, setName] = useState('')
@@ -24,6 +26,7 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
     refresh()
     return () => {
       request.current++
+      scans.current?.abort()
       dialog.close()
     }
   }, [])
@@ -33,6 +36,10 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
   }
   function refresh() {
     const current = ++request.current
+    scans.current?.abort()
+    const controller = new AbortController()
+    scans.current = controller
+    setWorkspaces({})
     setEdit(undefined)
     setError('')
     setMessage('Loading sessions…')
@@ -42,6 +49,20 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
       setMessage(rows.length ? '' : 'Start a session from Open in Agent or scientist session create.')
       const selected = rows.find(row => row.id === active?.id)
       if (selected && selected.name !== active?.name) renamed(selected)
+      // Render session controls immediately. Each repository finishes independently.
+      for (const alias of new Set(rows.map(row => row.alias ?? ''))) {
+        void sessionApi.workspaces(alias, controller.signal).catch((): Record<string, SessionWorkspace> => ({})).then(result => {
+          if (current !== request.current) return
+          const batch: Record<string, SessionWorkspace> = {}
+          for (const row of rows) {
+            if ((row.alias ?? '') !== alias) continue
+            batch[row.id] = result[row.id] ?? {
+              kind: 'unknown', dirty: null, warning: 'Workspace unavailable. Refresh status.',
+            }
+          }
+          setWorkspaces(previous => ({ ...previous, ...batch }))
+        })
+      }
     }).catch(() => {
       if (current === request.current) setMessage('Could not load sessions. Check the local Explorer and refresh.')
     })
@@ -136,10 +157,52 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
             <button disabled={disabled || !detached || !item.updated_at}
               onClick={() => setEdit({ id: item.id, action: 'close' })}>Close</button>
           </div>}
+          {!action && <WorkspaceRow key={workspaces[item.id]?.kind ?? 'loading'} id={item.id} workspace={workspaces[item.id]} />}
         </section>
       })}
     </div>
   </dialog>
+}
+
+const kinds = { managed: 'Managed', existing: 'Existing', repository: 'Repository', snapshot: 'Snapshot' }
+
+function WorkspaceRow({ id, workspace }: { id: string; workspace?: SessionWorkspace }) {
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'manual'>('idle')
+  if (!workspace) return <div className="session-workspace">Checking workspace…</div>
+  if (workspace.kind === 'unknown') {
+    return <div className="session-workspace workspace-warning" role="status">⚠ {workspace.warning}</div>
+  }
+  const { branch, commit, path, dirty, token, kind } = workspace
+  const native = window.explorerNativeWorkspace && /^[a-f0-9]{32}$/.test(id) && /^[a-f0-9]{64}$/.test(token)
+  const target = '/' + id + '/' + token
+  const copyPath = async () => {
+    try {
+      await navigator.clipboard.writeText(path)
+      setCopy('copied')
+    } catch {
+      setCopy('manual')
+    }
+  }
+  return <div className="session-workspace" aria-label="Assigned workspace" role="group">
+    <div className="workspace-facts">
+      <span className="workspace-kind">{kinds[kind]}</span>
+      <strong title={branch ?? 'Detached HEAD'}>{branch?.replace(/^experiments\//, '') ?? 'Detached HEAD'}</strong>
+      <span className="workspace-sha" title={commit}>{commit.slice(0, 8)}</span>
+      <span className="workspace-state" data-dirty={dirty}
+        title="Tracked changes and untracked files. Ignored files are excluded.">
+        {dirty ? 'Modified' : 'Clean'}
+      </span>
+    </div>
+    <div className="workspace-tools">
+      <span className="workspace-path" title={path} dir="ltr">{path}</span>
+      <button onClick={copyPath} title={path}>{copy === 'copied' ? 'Copied' : 'Copy path'}</button>
+      {native && <>
+        <a href={'/session-workspace/reveal' + target}>Reveal in Finder</a>
+        <a href={'/session-workspace/code' + target}>Open in VS Code</a>
+      </>}
+    </div>
+    {copy === 'manual' && <input aria-label="Workspace path" readOnly value={path} autoFocus onFocus={e => e.currentTarget.select()} />}
+  </div>
 }
 
 function AttachCommands({ item }: { item: Session }) {

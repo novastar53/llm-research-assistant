@@ -25,16 +25,28 @@ export interface SavedSession extends Session {
   research: Research
 }
 
+export type SessionWorkspace = {
+  kind: 'repository' | 'managed' | 'existing' | 'snapshot'
+  branch: string | null
+  commit: string
+  path: string
+  dirty: boolean
+  token: string
+} | { kind: 'unknown'; warning: string; dirty: null }
+
 declare global {
   interface Window {
     showResearchSessions?: (detached: boolean) => boolean
     explorerNativeAttach?: boolean
+    explorerNativeWorkspace?: boolean
     startResearchSession?: (name: string, alias: string) => Promise<string>
   }
 }
 
 export const sessionApi = {
   list: () => getJson<Session[]>('/api/explorer/sessions'),
+  workspaces: (alias: string, signal: AbortSignal) =>
+    getJson<Record<string, SessionWorkspace>>('/api/explorer/workspaces', signal, undefined, alias),
   rename: (item: Session, name: string) =>
     postJson<Session>('/api/explorer/sessions/rename?session=' + item.id,
       { name, expected_update: item.updated_at }, undefined, item.alias ?? ''),
