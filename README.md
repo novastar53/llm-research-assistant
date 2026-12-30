@@ -1050,8 +1050,8 @@ scientist workspace inspect --session SESSION_ID
   `scientist --repo @ALIAS workspace list`. It includes the primary checkout,
   ordinary linked worktrees, branch, commit, Git lock and prunable flags.
   The `initializing` flag identifies a checkout Git has yet to finish.
-  For a worktree in session storage, `session_id` identifies the managed
-  path even after session closure.
+  The `session_id` field identifies the current owner. It is `null` when
+  no saved session owns the checkout, including after a session closes.
   Listing does not scan working files or test agent ownership.
 - **Create** reuses an eligible linked worktree on the requested experiment
   branch. If no checkout exists, it creates one in session storage. The
@@ -1097,11 +1097,13 @@ repository configuration. Use only trusted local repositories.
 Create and inspect read the saved repository binding with Explorer open or
 closed. For custom aliases pass the original `--repos PATH` before
 `workspace`. Scientist places each newly created worktree at
-`${XDG_STATE_HOME:-~/.local/state}/scientist/workspaces/SESSION_ID`. Git's
-worktree list and the session ID supply the association. Keep this path
-outside research checkouts. Moving it manually breaks the association.
-Closing a session preserves its working directory, including unsaved work.
-Use `workspace list` to find the checkout afterwards. Scientist never
+`${XDG_STATE_HOME:-~/.local/state}/scientist/workspaces/SESSION_ID`. The
+folder keeps its original name when another session reuses it. Keep this
+path outside research checkouts. Moving it manually breaks the association.
+Closing a session releases the claim and preserves all files. A later session
+requesting the same branch can reuse the checkout in place after the usual
+safety checks. Unfinished edits block reuse. Detached snapshots stay separate.
+Use `workspace list --audit` to check ownership and eligibility. Scientist never
 automatically removes, force-checks out or pushes a workspace.
 
 #### Reuse existing worktrees
@@ -1119,6 +1121,7 @@ In a fresh agent launched from Explorer, try the following.
 | Situation | Result |
 |---|---|
 | Eligible linked checkout already exists | `storage: "existing"`, `created: false`, with its original path |
+| Eligible checkout in session storage belongs to a closed session | `storage: "session"`, `created: false`, with its original path and new owner |
 | Experiment branch has no checkout | `storage: "session"`, `created: true`, with a new path |
 | Primary checkout, protected workspace, conflicting session or unsafe local changes | The command stops and reports the conflict |
 | Explicit `--revision FULL_SHA` | A detached snapshot in session storage |
@@ -1132,10 +1135,13 @@ directories), active Git operations and locked worktrees require review.
 Check for independent editors or agents before writing. Scientist coordinates
 sessions sharing a local state directory. It cannot prevent direct Git edits.
 
-Scientist records the existing path, branch and directory identity in
-`workspace.json` beside the session's `context.json`. Automatic launch also
-records the identity of managed checkouts, including the commit for a
-detached snapshot. Use matching, updated versions of the CLI and Explorer for
+Both `workspace create` and automatic launch record the path, branch and
+directory identity in `workspace.json` beside the session's `context.json`
+before returning the checkout. Detached snapshots also record the exact
+commit. If an older workspace has no saved target and differs from the
+selection, verify it with `workspace inspect`, then confirm the intended
+branch with `workspace create --experiment ID` or add `--revision FULL_SHA`
+for a snapshot. Use matching, updated versions of the CLI and Explorer for
 workspace operations and closing sessions. If a saved session is unreadable,
 Scientist stops existing checkout claims and audits until ownership can be
 verified. The Explorer still lists healthy sessions.

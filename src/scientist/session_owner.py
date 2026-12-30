@@ -111,7 +111,13 @@ def _workspace_warning(store: SessionStore, item: Session, repo: Path) -> str | 
         root = store.root.parent.resolve() / "workspaces"
         if repo.is_relative_to(root) and repo != root:
             owner = repo.relative_to(root).parts[0]
-            if owner != item.id:
+            own = item.existing_workspace
+            if owner != item.id and not (
+                own
+                and own.storage == "session"
+                and own.path == str(repo)
+                and own.directory_id == identity
+            ):
                 return "checkout inside another session's workspace storage"
     except (InvalidArgumentError, OSError):
         return "cannot verify workspace ownership"
