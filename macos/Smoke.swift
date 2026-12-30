@@ -75,7 +75,31 @@ struct Smoke {
                     precondition(ExplorerPage.attachmentID(URL(string: "https://example.org/attach-session/" + id)!) == nil)
                     precondition(ExplorerPage.attachmentID(link.appendingPathComponent("extra")) == nil)
                     try! verifyAgentLaunch(delegate, session: id, revision: saved.revision)
-                    continueSmoke(delegate, activity, page, window)
+                    delegate.attachToSession()
+                    checkSessions(delegate, activity, page, window, id)
+                }
+            }
+        }
+    }
+
+    static func checkSessions(_ delegate: AppDelegate, _ activity: ActivityMenu, _ page: WKWebView,
+                              _ window: NSWindow, _ id: String) {
+        let script = """
+            (() => {
+              const panel = document.querySelector('dialog.sessions[open]')
+              if (!panel?.querySelector('input[type=checkbox]')?.checked ||
+                  !panel.querySelector('a[href="/attach-session/\(id)"]')) return false
+              panel.querySelector('[aria-label="Dismiss sessions"]').click()
+              return true
+            })()
+            """
+        page.evaluateJavaScript(script) { value, error in
+            precondition(error == nil)
+            if value as? Bool == true {
+                continueSmoke(delegate, activity, page, window)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    checkSessions(delegate, activity, page, window, id)
                 }
             }
         }
@@ -225,9 +249,15 @@ extension Smoke {
 
 extension Smoke {
     static func verifyAgentLaunch(_ delegate: AppDelegate, session: String, revision: Int) throws {
-        let file = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "File" })?.submenu
-        precondition(file?.item(withTitle: "Open in Agent…")?.action == #selector(AppDelegate.openInAgent))
-        precondition(delegate.window.titlebarAccessoryViewControllers.contains {
+        let menus = NSApp.mainMenu!.items.compactMap { $0.submenu }
+        let menu = menus.first { $0.title == "Agent" }!
+        let launch = menu.item(withTitle: "Open in Agent…")!
+        precondition(launch.action == #selector(AppDelegate.openInAgent))
+        precondition(launch.keyEquivalent == "a" && launch.keyEquivalentModifierMask == [.command, .shift])
+        precondition(menu.item(withTitle: "Attach to Session…")?.action == #selector(AppDelegate.attachToSession))
+        precondition(menu.item(withTitle: "Manage Sessions…")?.action == #selector(AppDelegate.manageSessions))
+        precondition(menus.first { $0.title == "File" }?.item(withTitle: "Open in Agent…") == nil)
+        precondition(!delegate.window.titlebarAccessoryViewControllers.contains {
             ($0.view as? NSButton)?.action == #selector(AppDelegate.openInAgent)
         })
         let repo = delegate.activeRepository!
