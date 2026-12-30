@@ -56,6 +56,16 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
     if client_only:
         return parser
 
+    workspace = sub.add_parser("workspace", help="manage local session worktrees")
+    actions = workspace.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="list Git worktrees in the selected repository")
+    for action in ("create", "inspect"):
+        cmd = actions.add_parser(action, help=f"{action} a research session's worktree")
+        cmd.add_argument("--session", help="saved session ID (default: SCIENTIST_SESSION)")
+        if action == "create":
+            cmd.add_argument("--experiment", required=True, help="existing experiment to check out")
+            cmd.add_argument("--revision", help="detach at this experiment's full commit SHA")
+
     from .audit import DEFAULT_INACTIVE_DAYS
     from .models import ExperimentStatus
 
@@ -411,6 +421,11 @@ def main(argv: Sequence[str] | None = None, *, static_dir: Path | None = None) -
     try:
         if args.command in {"context", "session"}:
             session_cli.run(args)
+            return 0
+        if args.command == "workspace":
+            from .workspaces import workspace_command
+
+            print(json.dumps(workspace_command(args), indent=2))
             return 0
         if args.command == "selection":
             _selection(args)

@@ -127,9 +127,26 @@ class SessionStore:
             finally:
                 temp.unlink(missing_ok=True)
 
+    @contextmanager
+    def workspace_guard(self, key: str):
+        """Block attach and close during checkout without locking the entire store."""
+        try:
+            fd = os.open(self.root / key, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError as exc:
+            raise InvalidArgumentError("unknown or closed research session") from exc
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise InvalidArgumentError("workspace creation in progress; try again") from exc
+            yield
+        finally:
+            os.close(fd)
+
     def remove(self, key: str):
         folder = self.root / key
-        (folder / "agent.lock").unlink(missing_ok=True)
-        (folder / "context.json").unlink()
-        with suppress(OSError):  # Leave unexpected files alone.
-            folder.rmdir()
+        with self.workspace_guard(key):
+            (folder / "agent.lock").unlink(missing_ok=True)
+            (folder / "context.json").unlink()
+            with suppress(OSError):  # Leave unexpected files alone.
+                folder.rmdir()

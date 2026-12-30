@@ -903,8 +903,9 @@ a path with a single-repository Explorer. Generating a link works offline.
 
 Use one session per agent and repository. Two agents can work on different
 branches of the same repository. Give each writer its own Git worktree.
-A session holds research context and does not switch branches or create a
-worktree.
+A session holds research context. Creating or attaching to a session leaves
+the checkout unchanged. Use the [workspace CLI](#session-worktrees) to
+prepare a separate working directory before editing.
 
 - Open **Sessions** in the header to see the repository, revision, experiment
   count, pinned evidence count and agent status. Choose **Refresh status**
@@ -976,6 +977,63 @@ shell invocations can keep passing the ID explicitly.
 scientist context --session SESSION_ID
 scientist selection --session SESSION_ID
 ```
+
+#### Session worktrees
+
+A workspace is a local Git worktree for one saved session. Its working
+branch is independent of the experiments selected for research. For example,
+a session comparing two baselines can edit a third experiment without
+changing either pin. Create that experiment first if it does not yet exist.
+
+From the research checkout, list Git's worktrees, then prepare the existing
+`experiments/01-neuron-ablation` branch for a named session. Substitute the
+full session ID. A managed agent can omit `--session SESSION_ID` to use its
+own `SCIENTIST_SESSION`.
+
+```sh
+scientist workspace list
+scientist workspace create --session SESSION_ID --experiment 01-neuron-ablation
+scientist workspace inspect --session SESSION_ID
+```
+
+- **List** reads Git's registrations for the current repository or
+  `scientist --repo @ALIAS workspace list`. It includes the primary checkout,
+  ordinary linked worktrees, branch, commit, Git lock and prunable flags.
+  The `session_id` identifies the managed path even after session closure.
+  Listing does not scan working files or test agent ownership.
+- **Create** checks out the named experiment's current local branch tip,
+  independently of the selection. If the branch is occupied, use a different
+  experiment or inspect a detached revision. Repeating the same request
+  reuses a matching checkout with its edits intact. A different target
+  requires a different session.
+- **Inspect** verifies the worktree registration and reports current branch,
+  commit and `dirty` status including untracked files. Ignored files and
+  unpublished commits can exist even when `dirty` is false.
+
+For a historical checkout, supply the exact full SHA in a separate session.
+Scientist verifies the commit belongs to this experiment and creates a
+detached worktree, including when the branch is in use.
+
+```sh
+scientist workspace create --session SESSION_ID --experiment 01-neuron-ablation --revision FULL_SHA
+```
+
+Use the returned JSON `path` as your working directory. Neither the shell nor
+the Mac launcher automatically changes into it. Commit to an experiment
+branch there for Live updates to see changes without a push. A detached
+commit leaves the experiment branch unchanged. The primary checkout keeps
+its own files, index and branch. Worktrees share Git objects, refs and
+repository configuration. Use only trusted local repositories.
+
+Create and inspect read the saved repository binding with Explorer open or
+closed. For custom aliases pass the original `--repos PATH` before
+`workspace`. Scientist places each workspace at
+`${XDG_STATE_HOME:-~/.local/state}/scientist/workspaces/SESSION_ID`. Git's
+worktree list and the session ID supply the association. Keep this path
+outside research checkouts. Moving it manually breaks the association.
+Closing a session preserves its working directory, including unsaved work.
+Use `workspace list` to find the checkout afterwards. Scientist never
+automatically removes, force-checks out or pushes a workspace.
 
 #### Attach an agent to a saved session
 

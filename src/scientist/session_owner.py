@@ -105,7 +105,7 @@ def launch(
         env["SCIENTIST_REPOS"] = str(config.expanduser().absolute())
     fd = None
     try:
-        with store.locked():
+        with store.locked(), store.workspace_guard(item.id):
             if store.read(item.id) != item:
                 raise SessionConflict("Session changed during launch. Try again.")
             fd = _open(store.root / item.id, create=True)
