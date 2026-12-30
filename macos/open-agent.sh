@@ -15,12 +15,19 @@ folder=${0%/*}
   IFS= read -r instructions
   IFS= read -r revision || revision=
   IFS= read -r briefing || briefing=
+  IFS= read -r workspace || workspace=
+  IFS= read -r experiment || experiment=
 } < "$folder/target"
 /bin/rm -f "$folder/target" "$0"
 /bin/rmdir "$folder"
 
 case "$revision" in ''|0*|*[!0-9]*) fail "Invalid Scientist session revision." ;; esac
 case "$instructions:$briefing" in 0:0|0:1|1:0|1:1) ;; *) fail "Invalid agent launch options." ;; esac
+case "$workspace:$experiment" in
+  auto:|repository:) ;;
+  experiment:[a-z0-9]*) case "$experiment" in *[!a-z0-9-]*) fail "Invalid experiment ID." ;; esac ;;
+  *) fail "Invalid workspace options." ;;
+esac
 unset CDPATH
 case "$repo" in /*) ;; *) fail "Invalid repository folder." ;; esac
 case "$tools" in /*) ;; *) fail "Invalid Explorer tools folder." ;; esac
@@ -51,7 +58,10 @@ case "$session" in *[!0-9a-f]*|'') fail "Invalid Scientist session." ;; esac
 [ "${#session}" = 32 ] || fail "Invalid Scientist session."
 export SCIENTIST_SESSION="$session"
 export SCIENTIST_SKILL_DIR="$tools/research-explorer"
-set -- session attach "$session" --agent "$exe" --expect-revision "$revision"
+set -- session attach "$session" --agent "$exe" --expect-revision "$revision" --workspace "$workspace"
+if [ "$workspace" = experiment ]; then
+  set -- "$@" --experiment "$experiment"
+fi
 # Only app-owned text travels in argv. Resolve the selection through Scientist
 # after it checks the revision and claims the session lock.
 if [ "$instructions" = 1 ] || [ "$briefing" = 1 ]; then

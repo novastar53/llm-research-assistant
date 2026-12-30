@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import sys
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,12 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
                 "--expect-revision", type=int, help="launch only with this saved revision"
             )
             cmd.add_argument("--agent", metavar="codex|claude", help="launch in this repository")
+            cmd.add_argument(
+                "--workspace",
+                choices=["auto", "repository", "experiment", "review"],
+                help="agent starting directory (default: repository)",
+            )
+            cmd.add_argument("--experiment", help="working branch ID for --workspace experiment")
             cmd.add_argument(
                 "--agent-args", nargs=argparse.REMAINDER, default=[], help=argparse.SUPPRESS
             )
@@ -217,6 +224,14 @@ def run(args: argparse.Namespace) -> None:
 
         if args.expect_revision is not None and (not args.agent or args.expect_revision < 1):
             raise InvalidArgumentError("--expect-revision requires --agent and a positive revision")
+        if args.workspace and not args.agent:
+            raise InvalidArgumentError("--workspace requires --agent")
+        if (args.workspace == "experiment") != (args.experiment is not None):
+            raise InvalidArgumentError("use --workspace experiment and --experiment ID together")
+        if args.experiment is not None and not re.fullmatch(
+            "[a-z0-9][a-z0-9-]{0,63}", args.experiment
+        ):
+            raise InvalidArgumentError("choose a valid experiment ID")
 
         session_id(args)
         store = SessionStore()
@@ -228,12 +243,36 @@ def run(args: argparse.Namespace) -> None:
                     "Session changed. Refresh Sessions and confirm the current revision."
                 )
         if args.agent:
-            if item.alias is not None:
-                verify_alias(item.alias, item.directory, args.repos)
-            from .repository import ResearchRepository
+            from .workspaces import CheckoutConflict
 
-            item.research.resolve(ResearchRepository(item.directory))
-            launch(store, item, args.agent, args.agent_args, config=args.repos)
+            try:
+                launch(
+                    store,
+                    item,
+                    args.agent,
+                    args.agent_args,
+                    config=args.repos,
+                    workspace=args.workspace or "repository",
+                    experiment=args.experiment,
+                )
+            except CheckoutConflict as exc:
+                # Prompt only after releasing the checkout locks. Never bind to
+                # a different session or silently choose a detached checkout.
+                guidance = (
+                    f"{exc.message}\nIf another session owns this checkout, use Agent → Attach "
+                    "to Session once its agent exits. For a separate review from the repository "
+                    "choose --workspace review. "
+                    "Review mode is advisory."
+                )
+                if not sys.stdin.isatty():
+                    raise SessionConflict(guidance) from exc
+                print(guidance, file=sys.stderr)
+                print("Start a read-only review here? [y/N] ", end="", file=sys.stderr, flush=True)
+                if sys.stdin.readline().strip().lower() not in {"y", "yes"}:
+                    raise SessionConflict("Launch cancelled. The session is still saved.") from exc
+                launch(
+                    store, item, args.agent, args.agent_args, config=args.repos, workspace="review"
+                )
         if args.agent_args:
             raise InvalidArgumentError("--agent-args requires --agent")
         result = server_context(args, url + "context")

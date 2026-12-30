@@ -1,0 +1,357 @@
+"""Offline agent launches against real disposable Git worktrees."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import add_experiment, advance_branch, run_git
+from test_navigation import serve
+from test_session_worktrees import session
+
+from scientist.session_store import SessionStore
+
+
+@pytest.fixture
+def launch(repo, tmp_path, monkeypatch):
+    for key in (
+        "SCIENTIST_SESSION",
+        "SCIENTIST_OWNER_SESSION",
+        "SCIENTIST_ATTACHMENT_ID",
+        "SCIENTIST_REPOS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    agent = tmp_path / "codex"
+    agent.write_text(f"""#!{sys.executable}
+import json, os, subprocess, sys
+def call(*args):
+    return subprocess.check_output(args, text=True).strip()
+print(json.dumps(dict(
+    path=os.getcwd(), mode=os.environ["SCIENTIST_WORKSPACE_MODE"],
+    conflict=os.environ.get("SCIENTIST_WORKSPACE_CONFLICT"),
+    branch=call("git", "branch", "--show-current"), sha=call("git", "rev-parse", "HEAD"),
+    context=json.loads(call(sys.executable, "-m", "scientist.cli", "context")),
+)))
+""")
+    agent.chmod(0o700)
+
+    def run(key, mode="auto", *args, error=None, executable=agent):
+        command = [
+            sys.executable,
+            "-m",
+            "scientist.cli",
+            "session",
+            "attach",
+            key,
+            "--agent",
+            str(executable),
+            "--workspace",
+            mode,
+            *args,
+        ]
+        result = subprocess.run(
+            command,
+            cwd=repo,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        )
+        if error:
+            assert result.returncode == 1 and error in result.stderr and not result.stdout, result
+            return result.stderr
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    return run
+
+
+def test_legacy_resume_and_conflicting_agent(repo, tmp_path, launch):
+    tip = add_experiment(repo, "study")
+    run_git(repo, "checkout", "main")
+    original = tmp_path.resolve() / "linked checkout 雪"
+    run_git(repo, "worktree", "add", str(original), "experiments/study")
+    (original / ".DS_Store").write_text("keep")
+    with serve(repo) as (client, _):
+        a, b = (session(client, experiment="study") for _ in range(2))
+    before = run_git(repo, "worktree", "list", "--porcelain")
+    first = launch(a)
+    assert first["mode"] == "branch" and first["path"] == str(original)
+    assert first["branch"] == "experiments/study" and first["sha"] == tip
+    (original / "draft").write_text("unfinished")
+    assert launch(a) == first
+    assert a in launch(b, error="--workspace review")
+    review = launch(b, "review")
+    assert review["mode"] == "review" and review["conflict"] == "1"
+    assert review["path"] == str(repo.resolve()) and review["context"]["id"] == b
+    assert SessionStore().read(b).existing_workspace is None
+    assert run_git(repo, "worktree", "list", "--porcelain") == before
+    assert (original / "draft").read_text() == "unfinished"
+
+
+def test_resume_after_selection_change_and_reject_switch(repo, launch):
+    add_experiment(repo, "one")
+    add_experiment(repo, "two")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="one")
+    store = SessionStore()
+    path = store.root.parent.resolve() / "workspaces" / key
+    launch(key, "auto", "--expect-revision", "2", error="Session changed")
+    assert launch(key, "repository")["branch"] == "main"
+    assert not path.exists()
+    first = launch(key)
+    assert first["path"] == str(path)
+    (path / "draft").write_text("keep")
+    with store.locked():
+        item = store.read(key)
+        item.research.experiments = []
+        item.research.focus = None
+        item.revision += 1
+        store.save(item)
+    resumed = launch(key, "auto", "--expect-revision", "2")
+    assert resumed["context"]["research"]["mode"] == "repository"
+    assert resumed["path"] == str(path) and resumed["branch"] == "experiments/one"
+    launch(key, "experiment", "--experiment", "two", error="different workspace")
+    run_git(path, "switch", "experiments/two")
+    launch(key, error="changed branch")
+    assert (path / "draft").read_text() == "keep"
+    assert run_git(repo, "branch", "--show-current").strip() == "main"
+
+
+def test_snapshot_is_exact_and_never_retargets(repo, launch, tmp_path):
+    pin = add_experiment(repo, "study")
+    tip = advance_branch(repo, "experiments/study", "blog.md", "later")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study", commit=pin)
+    first = launch(key)
+    assert first["mode"] == "snapshot" and not first["branch"] and first["sha"] == pin
+    assert launch(key) == first
+    source = Path(first["path"])
+    run_git(source, "switch", "--detach", tip)
+    launch(key, error="snapshot changed")
+    run_git(repo, "worktree", "move", str(source), str(tmp_path / "renamed"))
+    launch(key, error="missing or moved")
+    assert not source.exists()
+
+
+def test_explicit_branch_independent_of_comparison(repo, launch):
+    selected = [dict(id=k, commit=add_experiment(repo, k)) for k in ("one", "two")]
+    add_experiment(repo, "three")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        empty = session(client)
+        key = session(client, research={"experiments": selected, "focus": "two"})
+    for saved in (empty, key):
+        assert launch(saved)["mode"] == "repository"
+    assert len(run_git(repo, "worktree", "list").splitlines()) == 1
+    launch(key, "experiment", error="use --workspace experiment")
+    launch(key, "experiment", "--experiment", "../three", error="valid experiment ID")
+    result = launch(key, "experiment", "--experiment", "three")
+    assert result["branch"] == "experiments/three"
+    evidence = result["context"]["research"]
+    assert evidence["focus"] == "two"
+    assert [s["commit"] for s in evidence["selected"]] == [s["commit"] for s in selected]
+    assert launch(key) == result
+
+
+def test_block_primary_and_failed_launch_releases_lock(repo, launch, tmp_path):
+    add_experiment(repo, "study")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study")
+    launch(key, error="primary checkout")
+    assert SessionStore().read(key).existing_workspace is None
+    run_git(repo, "checkout", "main")
+    broken = tmp_path / "claude"
+    broken.write_text("#!/missing-interpreter\n")
+    broken.chmod(0o700)
+    launch(key, executable=broken, error="cannot launch")
+    assert launch(key)["branch"] == "experiments/study"
+    assert len(run_git(repo, "worktree", "list").splitlines()) == 2
+
+
+@pytest.mark.parametrize("answer", ["", "yes"])
+def test_review_prompt_releases_guard_and_requires_consent(
+    repo, launch, monkeypatch, tmp_path, answer
+):
+    from scientist.cli import main
+
+    add_experiment(repo, "study")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study")
+    store = SessionStore()
+
+    class Terminal:
+        def isatty(self):
+            return True
+
+        def readline(self):
+            with store.locked(), store.workspace_guard(key):
+                assert store.read(key).existing_workspace is None
+            return answer + "\n"
+
+    def execute(executable, arguments, env):
+        assert answer == "yes"
+        assert Path.cwd() == repo.resolve()
+        assert env["SCIENTIST_WORKSPACE_CONFLICT"] == "1"
+        assert env["SCIENTIST_WORKSPACE_MODE"] == "review"
+        assert env["SCIENTIST_SESSION"] == key
+        raise SystemExit(0)
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(sys, "stdin", Terminal())
+    monkeypatch.setattr(os, "execve", execute)
+    args = ["session", "attach", key, "--agent", str(tmp_path / "codex"), "--workspace", "auto"]
+    if answer:
+        with pytest.raises(SystemExit) as launched:
+            main(args)
+        assert launched.value.code == 0
+    else:
+        assert main(args) == 1
+    assert store.read(key).existing_workspace is None
+    assert len(run_git(repo, "worktree", "list").splitlines()) == 1
+
+
+def workspace(repo, *args, error=None):
+    result = subprocess.run(
+        [sys.executable, "-m", "scientist.cli", "workspace", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    if error:
+        assert result.returncode == 1 and error in result.stderr and not result.stdout, result
+        return
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_reclaim_managed_checkout_in_place(repo, launch):
+    from test_research_sessions import CREATE
+
+    add_experiment(repo, "study")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        first, second, third = [session(client, experiment="study") for _ in range(3)]
+        path = Path(launch(first)["path"])
+        inventory = run_git(repo, "worktree", "list", "--porcelain")
+        assert first in launch(second, error="claimed by another session")
+        assert client.post(CREATE + "/close?session=" + first, json={}).is_success
+        free = workspace(repo, "list", "--audit")[1]
+        assert free["storage"] == "session" and free["session_id"] is None
+        assert not free["reuse"]["blocked"]
+        reopened = launch(second)
+        assert reopened["path"] == str(path) and not reopened["conflict"]
+        assert reopened["mode"] == "branch"
+        assert workspace(repo, "inspect", "--session", second)["session_id"] == second
+        assert workspace(repo, "list")[1]["session_id"] == second
+        assert second in launch(third, error="claimed by another session")
+        (path / "draft").write_text("unfinished")
+        assert launch(second) == reopened
+        assert client.post(CREATE + "/close?session=" + second, json={}).is_success
+        launch(third, error="review tracked")
+        assert (path / "draft").read_text() == "unfinished"
+        (path / "draft").unlink()
+        row = workspace(repo, "create", "--experiment", "study", "--session", third)
+        assert row["session_id"] == third and row["storage"] == "session" and not row["created"]
+        assert row["path"] == str(path) and launch(third)["path"] == str(path)
+        assert run_git(repo, "worktree", "list", "--porcelain") == inventory
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_manual_creation_binds_before_first_launch(repo, launch, detached):
+    pin = add_experiment(repo, "study")
+    later = advance_branch(repo, "experiments/study", "blog.md", "new")
+    add_experiment(repo, "other")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study", commit=pin if detached else later)
+    args = ["create", "--experiment", "study", "--session", key]
+    if detached:
+        args.extend(["--revision", pin])
+    row = workspace(repo, *args)
+    path = Path(row["path"])
+    claim = SessionStore().read(key).existing_workspace
+    assert claim and claim.directory_id == (path.stat().st_dev, path.stat().st_ino)
+    assert claim.branch == row["branch"] and claim.snapshot == (pin if detached else None)
+    if detached:
+        run_git(path, "switch", "--detach", later)
+        error = "snapshot changed"
+    else:
+        run_git(path, "switch", "experiments/other")
+        error = "changed branch"
+    workspace(repo, "inspect", "--session", key, error=error)
+    workspace(repo, *args, error=error)
+    launch(key, error=error)
+    assert SessionStore().read(key).existing_workspace == claim
+
+
+def test_unrecorded_managed_checkout_cannot_silently_retarget(repo, launch):
+    add_experiment(repo, "study")
+    add_experiment(repo, "other")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study")
+        claimant = session(client, experiment="other")
+    path = SessionStore().root.parent.resolve() / "workspaces" / key
+    run_git(repo, "worktree", "add", str(path), "experiments/other")
+    launch(key, error="target is unverified")
+    assert key in launch(claimant, error="claimed by another session")
+    assert SessionStore().read(key).existing_workspace is None
+    # Explicit confirmation is allowed when research and working branch differ.
+    workspace(repo, "create", "--experiment", "other", "--session", key)
+    assert launch(key)["branch"] == "experiments/other"
+
+
+def test_only_one_session_can_reclaim_managed_checkout(repo, launch):
+    from test_research_sessions import CREATE
+
+    add_experiment(repo, "study")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        first, a, b = [session(client, experiment="study") for _ in range(3)]
+        path = Path(launch(first)["path"])
+        assert client.post(CREATE + "/close?session=" + first, json={}).is_success
+
+    run_git(repo, "worktree", "lock", str(path))
+    launch(a, error="locked")
+    run_git(repo, "worktree", "unlock", str(path))
+    (repo / ".git/info/exclude").write_text("local-output\n")
+    (path / "local-output").write_text("unpublished")
+    launch(a, error="review tracked")
+    assert (path / "local-output").read_text() == "unpublished"
+    (path / "local-output").unlink()
+    jobs = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "scientist.cli",
+                "workspace",
+                "create",
+                "--session",
+                key,
+                "--experiment",
+                "study",
+            ],
+            cwd=repo,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        )
+        for key in (a, b)
+    ]
+    results = [job.communicate(timeout=30) for job in jobs]
+    assert sorted(job.returncode for job in jobs) == [0, 1], results
+    winner = next(json.loads(out)["session_id"] for out, _ in results if out)
+    assert winner in (a, b)
+    assert any("claimed by another session" in err and winner in err for _, err in results)
+    assert workspace(repo, "list", "--audit")[1]["session_id"] == winner
+    assert launch(winner)["path"] == str(path)
+    assert len(run_git(repo, "worktree", "list").splitlines()) == 2

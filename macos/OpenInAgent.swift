@@ -17,15 +17,39 @@ enum LocalAgent: String, CaseIterable {
 struct AgentLaunchOptions {
     let instructions: Bool
     let briefing: Bool
+    let workspace: String
+    let experiment: String
+
+    var valid: Bool {
+        switch workspace {
+        case "auto", "repository": return experiment.isEmpty
+        case "experiment": return experiment.wholeMatch(of: #/[a-z0-9][a-z0-9-]{0,63}/#) != nil
+        default: return false
+        }
+    }
 }
 
 @MainActor
-final class AgentLaunchControls {
+final class AgentLaunchControls: NSObject {
+    let workspace = NSPopUpButton(frame: .zero, pullsDown: false)
+    let experiment = NSTextField()
     let skill = NSButton(checkboxWithTitle: "Load the bundled research skill", target: nil, action: nil)
     let briefing = NSButton(checkboxWithTitle: "Start with a research briefing", target: nil, action: nil)
     let view = NSStackView()
 
-    init() {
+    override init() {
+        super.init()
+        workspace.addItems(withTitles: ["Automatic", "Research repository", "Specific experiment"])
+        workspace.selectItem(at: 0)
+        workspace.target = self
+        workspace.action = #selector(changeWorkspace)
+        let row = NSStackView(views: [NSTextField(labelWithString: "Workspace"), workspace])
+        row.orientation = .horizontal
+        experiment.placeholderString = "Experiment ID, e.g. 01-neuron-ablation"
+        experiment.widthAnchor.constraint(equalToConstant: 295).isActive = true
+        changeWorkspace()
+        view.addArrangedSubview(row)
+        view.addArrangedSubview(experiment)
         skill.state = .on
         briefing.state = .on
         view.addArrangedSubview(skill)
@@ -36,8 +60,15 @@ final class AgentLaunchControls {
         view.setFrameSize(view.fittingSize)
     }
 
+    @objc func changeWorkspace() {
+        experiment.isEnabled = workspace.indexOfSelectedItem == 2
+    }
+
     var options: AgentLaunchOptions {
-        AgentLaunchOptions(instructions: skill.state == .on, briefing: briefing.state == .on)
+        let mode = ["auto", "repository", "experiment"][workspace.indexOfSelectedItem]
+        return AgentLaunchOptions(instructions: skill.state == .on, briefing: briefing.state == .on,
+                                  workspace: mode, experiment: mode == "experiment"
+                                    ? experiment.stringValue.trimmingCharacters(in: .whitespaces) : "")
     }
 }
 
@@ -74,7 +105,7 @@ struct AgentRepository: Equatable {
     func prepare(_ agent: LocalAgent, resources: URL, session: String, revision: Int, options: AgentLaunchOptions) throws -> URL {
         let files = FileManager.default
         let tools = resources.appendingPathComponent("Agent")
-        guard revision > 0, session.wholeMatch(of: #/[0-9a-f]{32}/#) != nil,
+        guard options.valid, revision > 0, session.wholeMatch(of: #/[0-9a-f]{32}/#) != nil,
               available, !tools.path.contains(":"), tools.path.rangeOfCharacter(from: .controlCharacters) == nil,
               files.isExecutableFile(atPath: tools.appendingPathComponent("scientist").path)
         else { throw CocoaError(.fileReadNoPermission) }
@@ -83,7 +114,7 @@ struct AgentRepository: Equatable {
                                   attributes: [.posixPermissions: 0o700])
         do {
             let fields = [path, tools.path, session, options.instructions ? "1" : "0",
-                          String(revision), options.briefing ? "1" : "0"]
+                          String(revision), options.briefing ? "1" : "0", options.workspace, options.experiment]
             let target = fields.joined(separator: "\n") + "\n"
             try Data(target.utf8).write(to: folder.appendingPathComponent("target"))
             let command = folder.appendingPathComponent(agent.rawValue + ".command")
@@ -194,6 +225,7 @@ extension AppDelegate {
         }
         let controls = AgentLaunchControls()
         alert.accessoryView = controls.view
+        alert.informativeText += "\n\nAutomatic resumes this session’s workspace or opens one selected experiment in its own checkout. Earlier commits open as detached snapshots. With zero or multiple selections it starts in the repository."
         alert.informativeText += "\n\nThe briefing sends an opening prompt and may use model credits and share research with your provider. Loading the skill replaces custom Codex developer_instructions for this launch."
         alert.addButton(withTitle: LocalAgent.codex.title)
         alert.addButton(withTitle: LocalAgent.claude.title)
@@ -239,6 +271,9 @@ extension AppDelegate {
 
     private func launch(_ agent: LocalAgent, in repo: AgentRepository, options: AgentLaunchOptions,
                         saved: SavedAgentSession?) {
+        guard options.valid else {
+            return agentMessage("Enter a valid experiment ID, such as 01-neuron-ablation. No session was started.")
+        }
         Task {
             if let saved {
                 guard let (current, folder) = try? await detachedSession(saved.id),

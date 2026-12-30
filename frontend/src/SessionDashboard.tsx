@@ -122,7 +122,7 @@ export function SessionDashboard({ active, change, busy, renamed, detachedOnly, 
               <button disabled={working} onClick={() => setEdit(undefined)}>Cancel</button>
             </div>
           </> : action === 'attach' ? <>
-            <p>Run one command from the original repository root, or use the Mac app.</p>
+            <p>Run one command from the original repository root, or use the Mac app. Automatic mode resumes the saved workspace or prepares a checkout for a single selection. Use <code>--workspace repository</code> to stay in the original folder.</p>
             <AttachCommands item={item} />
             <button onClick={() => setEdit(undefined)}>Done</button>
           </> : <div className="session-controls">
@@ -150,7 +150,7 @@ function AttachCommands({ item }: { item: Session }) {
       onChange={event => setCustom(event.target.checked)} /> Use a custom --repos file</label>}
     {custom && <p>Replace /path/to/repos.toml with the absolute path to the file used to start Explorer.</p>}
     {['codex', 'claude'].map(agent => <code key={agent}>
-      scientist{config} session attach {item.id} --agent {agent} --expect-revision {item.revision}
+      scientist{config} session attach {item.id} --agent {agent} --expect-revision {item.revision} --workspace auto
     </code>)}
   </>
 }

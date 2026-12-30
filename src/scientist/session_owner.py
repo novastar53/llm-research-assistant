@@ -111,7 +111,13 @@ def _workspace_warning(store: SessionStore, item: Session, repo: Path) -> str | 
         root = store.root.parent.resolve() / "workspaces"
         if repo.is_relative_to(root) and repo != root:
             owner = repo.relative_to(root).parts[0]
-            if owner != item.id:
+            own = item.existing_workspace
+            if owner != item.id and not (
+                own
+                and own.storage == "session"
+                and own.path == str(repo)
+                and own.directory_id == identity
+            ):
                 return "checkout inside another session's workspace storage"
     except (InvalidArgumentError, OSError):
         return "cannot verify workspace ownership"
@@ -125,8 +131,12 @@ def launch(
     arguments: list[str],
     *,
     config: Path | None = None,
+    workspace: str = "repository",
+    experiment: str | None = None,
 ) -> NoReturn:
     """Become the foreground CLI with the session lock bound to this process."""
+    from .workspaces import launch_workspace
+
     if os.environ.get("SCIENTIST_OWNER_SESSION"):
         raise SessionConflict("Start another agent in a separate terminal.")
     repo = Path(item.directory)
@@ -152,14 +162,48 @@ def launch(
         # Keep symlink-relative TOML entries anchored at the same directory.
         env["SCIENTIST_REPOS"] = str(config.expanduser().absolute())
     fd = None
+    original = None
     try:
-        with store.locked(), store.workspace_guard(item.id):
+        with launch_workspace(store, item, config, workspace, experiment) as checkout:
             if store.read(item.id) != item:
                 raise SessionConflict("Session changed during launch. Try again.")
+            target = Path(checkout["path"]) if checkout else repo
+            if checkout:
+                # The worktree can be outside the original repository. Never
+                # source an agent binary or its runtime from either checkout.
+                env["PATH"] = os.pathsep.join(
+                    p
+                    for p in search.split(os.pathsep)
+                    if p and not Path(p).resolve().is_relative_to(target)
+                )
+                if Path(exe).resolve().is_relative_to(target):
+                    raise InvalidArgumentError("agent executable is inside the selected worktree")
+                claim = item.existing_workspace
+                original = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+                os.chdir(target)
+                here = os.stat(".")
+                if (
+                    Path.cwd() != target
+                    or not claim
+                    or claim.directory_id != (here.st_dev, here.st_ino)
+                ):
+                    raise SessionConflict("workspace moved during launch")
+                env["PWD"] = str(target)
+            env["SCIENTIST_WORKSPACE_MODE"] = (
+                "snapshot"
+                if checkout and checkout["detached"]
+                else "branch"
+                if checkout
+                else "review"
+                if workspace == "review"
+                else "repository"
+            )
             fd = _open(store.root / item.id, create=True)
             if not _try_lock(fd, fcntl.LOCK_EX):
                 raise SessionConflict("An agent is attached. Exit that agent first.")
-            warning = _workspace_warning(store, item, repo)
+            warning = _workspace_warning(store, item, target)
+            if workspace == "review":
+                warning = warning or "review only, no worktree reserved"
             if warning:
                 env["SCIENTIST_WORKSPACE_CONFLICT"] = "1"
                 print(
@@ -174,9 +218,21 @@ def launch(
             os.write(fd, f"{name}\n{attachment}".encode())
             # POSIX record locks survive exec but aren't inherited by forked workers.
             os.set_inheritable(fd, True)
+        if checkout:
+            label = checkout["branch"] or "detached snapshot"
+            print(
+                f"Workspace: {target} ({label} @ {checkout['commit'][:12]})",
+                file=sys.stderr,
+                flush=True,
+            )
         os.execve(exe, [exe, *arguments], env)
     except OSError as exc:
         raise InvalidArgumentError(f"cannot launch {name}: {exc.strerror}") from exc
     finally:
         if fd is not None:
             os.close(fd)
+        if original is not None:
+            try:
+                os.fchdir(original)
+            finally:
+                os.close(original)

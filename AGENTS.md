@@ -235,8 +235,12 @@ For an authorized edit in a named session, check `scientist workspace inspect`
 and `scientist --repo <research-repo> workspace list`. When the session has
 no workspace, use `scientist workspace create --experiment <id>` for the
 explicit working branch. Pass `--session SESSION_ID` if needed. Work in the
-returned path, verify the branch and preserve existing edits. The research
-selection does not choose the working branch. For historical work use
+returned path, verify the branch and preserve existing edits. Automatic
+launch can already have prepared this checkout. A saved workspace or an
+explicit working branch takes priority over a new research selection.
+Keep using the saved context pins for evidence. When
+`SCIENTIST_WORKSPACE_MODE=snapshot`, treat the detached checkout as
+historical evidence. For manual historical work use
 `--revision FULL_SHA` for a detached checkout or read with Git directly.
 Never take over another session's checkout.
 
