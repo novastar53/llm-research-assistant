@@ -158,10 +158,7 @@ def launch(
     fd = None
     original = None
     try:
-        with (
-            launch_workspace(store, item, config, workspace, experiment) as checkout,
-            store.locked(),
-        ):
+        with launch_workspace(store, item, config, workspace, experiment) as checkout:
             if store.read(item.id) != item:
                 raise SessionConflict("Session changed during launch. Try again.")
             target = Path(checkout["path"]) if checkout else repo
