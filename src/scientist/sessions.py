@@ -15,6 +15,7 @@ from .models import HEX_PATTERN
 from .repository import ResearchRepository
 from .session_owner import SessionConflict, ownership, require_detached
 from .session_store import ExperimentId, Research, Session, SessionName, SessionStore
+from .workspace_cleanup import Cleanup, remember_assignment
 from .workspace_status import workspace_summaries
 
 MAX_SESSIONS = 64
@@ -39,6 +40,13 @@ class RenameSession(BaseModel):
 class CloseSession(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     expected_update: str | None = None
+    cleanup_token: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+
+
+class RemoveWorkspace(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    session: str = Field(pattern="^[a-f0-9]{32}$")
+    token: str = Field(pattern="^[a-f0-9]{64}$")
 
 
 class Sessions:
@@ -119,11 +127,34 @@ class Sessions:
                 self.store.save(item)
             return self.describe(item)
 
-    def close(self, request: Request, expected: str | None):
+    def cleanup_service(self, repo: ResearchRepository):
+        return Cleanup(self.store, repo, tuple(r.path for r in self.repos.values()))
+
+    def cleanup(self, request: Request, body: RemoveWorkspace | None = None):
+        if "session" in request.query_params:
+            if body:
+                raise InvalidArgumentError("remove only closed workspaces here")
+            with self.store.locked():
+                item = self.get(request)
+            return self.cleanup_service(self.repos[item.alias or "default"]).one(item.id, item)
+        cleanup = self.cleanup_service(request.state.research_repo)
+        if body:
+            return cleanup.remove(body.session, body.token)
+        return cleanup.preview()
+
+    def close(self, request: Request, body: CloseSession):
         with self.store.locked():
-            item = self.checked(request, expected)
+            item = self.checked(request, body.expected_update)
             require_detached(self.store, item)
-            self.store.remove(item.id)
+            if body.cleanup_token is None:
+                with self.store.workspace_guard(item.id):
+                    remember_assignment(self.store, item)
+                    self.store.remove_guarded(item.id)
+                return
+        if not body.expected_update:
+            raise InvalidArgumentError("refresh the session before cleanup")
+        cleanup = self.cleanup_service(self.repos[item.alias or "default"])
+        cleanup.remove(item.id, body.cleanup_token, item)
 
     def insert(self, item: Session):
         with self.store.locked():
@@ -191,6 +222,14 @@ def register_sessions(app: FastAPI, sessions: Sessions) -> None:
         async with scans:
             return await asyncio.to_thread(sessions.workspaces, request)
 
+    @app.get("/api/explorer/workspaces/cleanup")
+    @app.post("/api/explorer/workspaces/cleanup")
+    async def cleanup(request: Request, body: RemoveWorkspace | None = None):
+        if (request.method == "POST") != (body is not None):
+            raise InvalidArgumentError("POST requires a reviewed workspace and GET only previews")
+        async with scans:
+            return await asyncio.to_thread(sessions.cleanup, request, body)
+
     @app.get("/api/explorer/sessions")
     async def index() -> list[dict[str, Any]]:
         return await asyncio.to_thread(sessions.index)
@@ -205,7 +244,7 @@ def register_sessions(app: FastAPI, sessions: Sessions) -> None:
 
     @app.post("/api/explorer/sessions/close")
     async def close(request: Request, body: CloseSession) -> dict[str, bool]:
-        await asyncio.to_thread(sessions.close, request, body.expected_update)
+        await asyncio.to_thread(sessions.close, request, body)
         return {"closed": True}
 
     @app.get("/api/explorer/context")

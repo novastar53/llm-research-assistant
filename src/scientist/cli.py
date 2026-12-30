@@ -58,6 +58,9 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
 
     workspace = sub.add_parser("workspace", help="manage local session worktrees")
     actions = workspace.add_subparsers(dest="action", required=True)
+    cleanup = actions.add_parser("cleanup", help="preview or remove a closed session's worktree")
+    cleanup.add_argument("--dry-run", action="store_true", help="inspect without removing anything")
+    cleanup.add_argument("--session", help="full closed session ID, required for removal")
     inventory = actions.add_parser("list", help="list Git worktrees in the selected repository")
     inventory.add_argument(
         "--audit", action="store_true", help="check which existing worktrees can be reused"
@@ -318,7 +321,9 @@ def _serve_paths(args: argparse.Namespace) -> str | dict[str, Path]:
     return _configured_paths(args.repos) or "."
 
 
-def _target(args: argparse.Namespace) -> tuple[str | Path, str | None]:
+def _target(
+    args: argparse.Namespace, *, paths: dict[str, Path] | None = None
+) -> tuple[str | Path, str | None]:
     name = args.repo
     if not name:
         if args.repos is not None:
@@ -327,7 +332,8 @@ def _target(args: argparse.Namespace) -> tuple[str | Path, str | None]:
     explicit = name.startswith("@")
     alias = name[1:] if explicit else name
     if explicit or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name):
-        paths = _configured_paths(args.repos)
+        if paths is None:
+            paths = _configured_paths(args.repos)
         if alias in paths:
             if not explicit and os.path.lexists(name):
                 raise InvalidArgumentError(f"ambiguous repository: use @{name} or ./{name}")

@@ -248,18 +248,8 @@ def _assess(
         return {"blocked": "branch has multiple checkouts"}
 
     linked = _linked_checkout(git, path, row)
-    for marker in (
-        "index.lock",
-        "MERGE_HEAD",
-        "REVERT_HEAD",
-        "CHERRY_PICK_HEAD",
-        "BISECT_START",
-        "rebase-apply",
-        "rebase-merge",
-        "sequencer",
-    ):
-        if os.path.lexists(linked.git_dir / marker):
-            return {"blocked": "Git operation in progress"}
+    if _operation_in_progress(linked):
+        return {"blocked": "Git operation in progress"}
     status = linked.run_checked(
         f"--work-tree={path}",
         *_CONFIG,
@@ -294,6 +284,21 @@ def _assess(
     if counts["tracked"] or counts["other_untracked"] or counts["ignored"]:
         reason = "review tracked, untracked or ignored files"
     return {"blocked": reason, "counts": counts, "dirty": dirty}
+
+
+def _operation_in_progress(linked: Git) -> bool:
+    markers = (
+        "index.lock",
+        "HEAD.lock",
+        "MERGE_HEAD",
+        "REVERT_HEAD",
+        "CHERRY_PICK_HEAD",
+        "BISECT_START",
+        "rebase-apply",
+        "rebase-merge",
+        "sequencer",
+    )
+    return any(os.path.lexists(linked.git_dir / marker) for marker in markers)
 
 
 def _list(git: Git, root: Path, store: SessionStore, audit: bool):
@@ -462,20 +467,24 @@ def _storage(store: SessionStore) -> Path:
 
 
 @contextmanager
-def _checkout_guard(store: SessionStore, item: Session, git: Git):
-    # Keep lock order identical for manual checkout and automatic launch. No
-    # store-wide lock is held while Git prepares or inspects a working tree.
+def _repository_guard(git: Git):
+    """Serialize checkout creation, reuse and removal across linked worktrees."""
     fd = os.open(_common(git), os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        with store.workspace_guard(item.id):
-            with store.locked():
-                if store.read(item.id) != item:
-                    raise SessionConflict("session changed; retry workspace creation")
-                require_workspace_access(store, item)
-            yield
+        yield
     finally:
         os.close(fd)
+
+
+@contextmanager
+def _checkout_guard(store: SessionStore, item: Session, git: Git):
+    with _repository_guard(git), store.workspace_guard(item.id):
+        with store.locked():
+            if store.read(item.id) != item:
+                raise SessionConflict("session changed; retry workspace creation")
+            require_workspace_access(store, item)
+        yield
 
 
 @contextmanager
@@ -575,6 +584,15 @@ def workspace_command(args: argparse.Namespace) -> Any:
     store = SessionStore()
     try:
         root = _storage(store)
+        if args.action == "cleanup":
+            from .cli import _configured_paths
+            from .workspace_cleanup import cleanup_command
+
+            # Resolve aliases and protect configured roots from the same snapshot,
+            # even when cleanup targets the current directory or an explicit path.
+            paths = _configured_paths(args.repos)
+            directory, _ = _target(args, paths=paths)
+            return cleanup_command(args, store, directory, tuple(paths.values()))
         if args.action == "list":
             directory, _ = _target(args)
             git = Git(resolve_git_dir(directory), use_replace_refs=False)

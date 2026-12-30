@@ -43,6 +43,17 @@ declare global {
   }
 }
 
+export type CleanupPlan = {
+  session: string
+  path: string
+  branch: string | null
+  commit: string | null
+  token?: string
+  blocked?: string
+}
+
+const cleanupUrl = '/api/explorer/workspaces/cleanup'
+
 export const sessionApi = {
   list: () => getJson<Session[]>('/api/explorer/sessions'),
   workspaces: (alias: string, signal: AbortSignal) =>
@@ -50,9 +61,14 @@ export const sessionApi = {
   rename: (item: Session, name: string) =>
     postJson<Session>('/api/explorer/sessions/rename?session=' + item.id,
       { name, expected_update: item.updated_at }, undefined, item.alias ?? ''),
-  close: (item: Session) =>
+  unused: (signal: AbortSignal) => getJson<CleanupPlan[]>(cleanupUrl, signal),
+  previewClose: (item: Session, signal: AbortSignal) =>
+    getJson<CleanupPlan>(cleanupUrl + '?session=' + item.id, signal, undefined, item.alias ?? ''),
+  remove: (session: string, token: string) =>
+    postJson<{ removed: boolean }>(cleanupUrl, { session, token }),
+  close: (item: Session, cleanupToken?: string) =>
     postJson<{ closed: true }>('/api/explorer/sessions/close?session=' + item.id,
-      { expected_update: item.updated_at }, undefined, item.alias ?? ''),
+      { expected_update: item.updated_at, cleanup_token: cleanupToken }, undefined, item.alias ?? ''),
   create: (name: string, research: Research) =>
     postJson<Session>('/api/explorer/sessions', { name, research }),
   read: (id: string) => getJson<SavedSession>('/api/explorer/research?session=' + id),

@@ -112,7 +112,8 @@ class SessionStore:
 
     @contextmanager
     def locked(self):
-        # Only serialize short read/modify/write operations, never Git reads.
+        # Keep long scans outside this lock. Cleanup holds it through the
+        # final worktree checks and removal to prevent concurrent adoption.
         try:
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
             with (self.root / ".lock").open("a") as lock:
@@ -212,11 +213,11 @@ class SessionStore:
         finally:
             os.close(fd)
 
-    def remove(self, key: str):
+    def remove_guarded(self, key: str):
+        """Caller holds both the session workspace guard and store lock."""
         folder = self.root / key
-        with self.workspace_guard(key):
-            (folder / "agent.lock").unlink(missing_ok=True)
-            (folder / "context.json").unlink()
-            (folder / "workspace.json").unlink(missing_ok=True)
-            with suppress(OSError):  # Leave unexpected files alone.
-                folder.rmdir()
+        (folder / "agent.lock").unlink(missing_ok=True)
+        (folder / "context.json").unlink()
+        (folder / "workspace.json").unlink(missing_ok=True)
+        with suppress(OSError):  # Leave unexpected files alone.
+            folder.rmdir()

@@ -14,10 +14,11 @@ research experiment graph:
   `experiment.json` manifest at the repository root.
 - **Revisions are Git commits.** Parent references pin the exact historical
   commit a child was derived from.
-- **The repository is the only persistent state.** No database, no registry,
-  no artifact store — Git and the repository's own files are the product.
-- **The Explorer is read-only.** Use it to inspect the experiment graph,
-  read committed files, and select evidence for your coding agent.
+- **Git stores the research.** The graph, code and results come from the
+  repository. Session state and workspace assignments stay on your machine.
+- **The Explorer reads committed research.** Inspect the graph, select
+  evidence for your coding agent and manage local sessions. You can also
+  explicitly remove a verified, unused Scientist worktree.
 - **A coding agent or a human runs the research** using Git and the
   `scientist` CLI. The Explorer runs without model credentials.
 
@@ -948,10 +949,12 @@ unchanged. Launching an agent can prepare a workspace automatically.
   local to the tab.
 - **Rename** changes the title even while an agent is attached. It preserves
   the current evidence and any unsaved selection edits.
-- **Close** asks for confirmation before deleting the saved selection. Closing
-  the session you are viewing returns to independent exploration. Repository
-  files, Git history and running experiments are untouched. Attach and Close
-  are unavailable while an agent owns the session or ownership is unknown.
+- **Close** asks for confirmation before deleting the saved selection.
+  Choose **Close and keep workspace** to preserve the files. For eligible
+  checkouts, **Close and remove workspace** also removes the displayed
+  local worktree. Closing the session you are viewing returns to independent
+  exploration. Attach and Close are unavailable while an agent owns the
+  session or ownership is unknown. See [Workspace cleanup](#workspace-cleanup).
 - To change that agent’s context, choose **Update session**. This saves the
   selection at the time of the click. The button is also available in the
   fullscreen reader. The agent sees it on its next context read. If a commit
@@ -1121,11 +1124,59 @@ closed. For custom aliases pass the original `--repos PATH` before
 `${XDG_STATE_HOME:-~/.local/state}/scientist/workspaces/SESSION_ID`. The
 folder keeps its original name when another session reuses it. Keep this
 path outside research checkouts. Moving it manually breaks the association.
-Closing a session releases the claim and preserves all files. A later session
+By default, closing a session releases the claim and preserves all files. A later session
 requesting the same branch can reuse the checkout in place after the usual
 safety checks. Unfinished edits block reuse. Detached snapshots stay separate.
 Use `workspace list --audit` to check ownership and eligibility. Scientist never
 automatically removes, force-checks out or pushes a workspace.
+
+### Workspace cleanup
+
+In **Sessions → Unused workspaces**, review the current repository's
+retained worktrees. This scan runs on demand, even with no open sessions.
+Check the path, branch and commit, choose **Remove workspace…** and confirm
+one folder at a time. **Refresh status** discards old previews. When closing
+a detached session you can instead review and remove its managed checkout
+in the same step. A failed safety check leaves the session open.
+
+For the CLI, run these commands from the original repository, or put
+`--repo @ALIAS` before `workspace`. Explorer can be offline.
+
+```sh
+scientist workspace cleanup --dry-run
+scientist workspace cleanup --dry-run --session CLOSED_SESSION_ID
+scientist workspace cleanup --session CLOSED_SESSION_ID
+```
+
+Use the full `session` ID from the preview. A reused directory can still
+carry an earlier owner's name. The CLI requires an explicit closed ID for
+removal and ignores the ambient session as a target. A dry run reports
+the reason in `blocked` for protected entries. Open sessions, primary
+checkouts and legacy worktrees outside Scientist storage are excluded.
+Cleanup protects every repository in the active configuration, including
+when the CLI targets a path or the current directory. If Explorer uses a
+custom configuration, pass `--repos PATH --repo @ALIAS` before `workspace`.
+
+After a normal close, Scientist keeps the last managed assignment under
+`$XDG_STATE_HOME/scientist/closed-workspaces` (default state home
+`~/.local/state`). It contains the closed ID, repository and directory
+identities, worktree path and branch or detached commit. Closing deletes
+the selection and pins. Removal clears the assignment. Older folders
+without this proof are protected, even when their names look like session IDs.
+
+Cleanup rechecks ownership, Git registration, the branch or detached
+revision and the working tree before invoking Git's non-forced worktree
+removal. A **Clean** badge alone is insufficient. Ignored results,
+untracked files (including `.DS_Store`), local edits, unfinished Git
+operations and worktree-specific Git references can all block cleanup.
+Inspect the reported checkout with `git worktree list --porcelain` and
+`git -C PATH status --ignored`. To inspect private references, run
+`git -C PATH for-each-ref refs/worktree/ refs/bisect/ refs/rewritten/`.
+Finish any Git operation first. Preserve any wanted commits on a
+branch and move valuable local results to safety before refreshing.
+Stop independent editors and jobs writing to the folder first. Scientist's
+locks coordinate its own sessions only. Cleanup leaves branches and runs
+intact and never stops a remote worker or releases a rented GPU.
 
 #### Reuse existing worktrees
 
@@ -1711,7 +1762,9 @@ Unknown or repeated aliases return 404.
 | `GET /api/explorer/sessions` | saved sessions with current managed agent ownership |
 | `POST /api/explorer/sessions` | create a session for one configured repository |
 | `POST /api/explorer/sessions/rename?session=ID` | rename with `name` and `expected_update` from the list's `updated_at` value |
-| `POST /api/explorer/sessions/close?session=ID` | close a detached session, optionally checking `expected_update` |
+| `POST /api/explorer/sessions/close?session=ID` | close and keep files by default. To remove a verified managed worktree too, send both `expected_update` and the close preview's `cleanup_token` (the returned `token` value) |
+| `GET /api/explorer/workspaces/cleanup` | preview unused worktrees in the selected repository. Add `?session=ID` to preview closing a detached session instead |
+| `POST /api/explorer/workspaces/cleanup` | remove one verified unused worktree using the preview's `session` and `token`. Paths are never accepted |
 | `GET /api/explorer/context?session=ID` | research selection with evidence resolved against Git |
 | `GET /api/explorer/research?session=ID` | restore selection coordinates and revision |
 | `POST /api/explorer/research?session=ID&revision=N` | validate and save an explicit update, with HTTP 409 on a stale edit |
