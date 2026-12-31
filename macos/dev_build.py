@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
@@ -63,6 +64,19 @@ def agent_links(check_only=False):
                 raise SystemExit(f"Missing or symlinked development resource: {path}")
         if not os.access(agent / "scientist", os.X_OK):
             raise SystemExit("The development Scientist launcher is not executable.")
+        # A cached bundle can outlive its working Python environment.
+        for command in (["session", "adopt"], ["workspace", "inspect"]):
+            try:
+                subprocess.run(
+                    [agent / "scientist", *command, "--help"],
+                    stdout=subprocess.DEVNULL,
+                    timeout=15,
+                    check=True,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise SystemExit(
+                    f"Cannot run development Scientist. Check .venv and retry make links. {exc}"
+                ) from exc
 
     # Check every destination before making changes. Compare literal targets
     # so a removed installation can still be migrated without following links.
@@ -91,19 +105,52 @@ def agent_links(check_only=False):
         # Codex and Claude may share a skill directory through a symlink.
         plan[parent_dir / link.name] = (target, old)
 
-    for link, (target, old) in plan.items():
-        link.parent.mkdir(parents=True, exist_ok=True)
-        if old is None:
-            link.symlink_to(target)
-        else:
-            # Replace the symlink itself, including links to directories.
-            with tempfile.TemporaryDirectory(dir=link.parent) as folder:
-                replacement = Path(folder) / "new"
-                replacement.symlink_to(target)
-                if link.readlink() != old:
-                    raise SystemExit(f"Link changed during setup. Check {link} and retry.")
-                replacement.replace(link)
+    if plan:
+        install_links(plan)
+    for link, (target, _) in plan.items():
         print(f"Linked {link} -> {target}")
+
+
+def install_links(plan):
+    # Stage in each destination directory so permission errors surface before
+    # the first switch and replacements stay on the same filesystem.
+    with ExitStack() as stack:
+        staged = {}
+        for link, (target, old) in plan.items():
+            link.parent.mkdir(parents=True, exist_ok=True)
+            folder = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=link.parent)))
+            (folder / "new").symlink_to(target)
+            if old is not None:
+                (folder / "old").symlink_to(old)
+            staged[link] = folder
+
+        changed = []
+        try:
+            for link, (target, old) in plan.items():
+                if old is None:
+                    # Exclusive creation preserves a file that appeared during staging.
+                    link.symlink_to(target)
+                else:
+                    if link.readlink() != old:
+                        raise OSError(f"Link changed during setup. Check {link} and retry.")
+                    (staged[link] / "new").replace(link)
+                changed.append(link)
+        except (OSError, KeyboardInterrupt) as exc:
+            failures = []
+            for link in reversed(changed):
+                target, old = plan[link]
+                try:
+                    if link.readlink() != target:
+                        raise OSError("link changed during setup")
+                    if old is None:
+                        link.unlink()
+                    else:
+                        (staged[link] / "old").replace(link)
+                except OSError as error:
+                    failures.append(f"{link} ({error})")
+            if failures:
+                raise OSError(f"{exc}. Could not restore {', '.join(failures)}") from exc
+            raise
 
 
 def main(stamp, output, *args, tree=None):

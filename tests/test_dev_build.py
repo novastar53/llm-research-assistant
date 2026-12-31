@@ -2,6 +2,7 @@
 
 import os
 import plistlib
+import runpy
 import shutil
 import subprocess
 from pathlib import Path
@@ -67,7 +68,8 @@ cp dev.plist "$2/Contents/Info.plist"
 touch "$2/Contents/MacOS/ResearchExplorer" "$2/Contents/Resources/AppIcon.icns"
 agent="$2/Contents/Resources/Agent"
 mkdir -p "$agent/research-explorer/references"
-cp bin/stub "$agent/scientist"
+printf '#!/bin/sh\\nexec "%s/.venv/bin/python" "$@"\\n' "$PWD" > "$agent/scientist"
+chmod +x "$agent/scientist"
 echo skill > "$agent/research-explorer/SKILL.md"
 echo instructions > "$agent/research-explorer/references/AGENTS.md"
 if test -e incomplete; then chmod -x "$agent/scientist"; fi
@@ -279,3 +281,62 @@ def test_links_reject_incomplete_app(checkout, links):
     (checkout / "incomplete").touch()
     make(checkout, "links", fail=True, error="not executable")
     assert not any(link.is_symlink() for link in links)
+
+
+@pytest.fixture
+def installed_links(links):
+    base = Path("/Applications/Research Explorer.app/Contents/Resources/Agent")
+    for link in links:
+        link.parent.mkdir(parents=True)
+        link.symlink_to(base / link.name)
+    return {link: link.readlink() for link in links}
+
+
+def test_links_check_cached_launcher_before_migration(checkout, installed_links):
+    make(checkout)
+    python = checkout / ".venv/bin/python"
+    assert not python.is_symlink()
+    python.chmod(0o644)
+    make(checkout, "links", fail=True, error="Cannot run development Scientist")
+    for link, old in installed_links.items():
+        assert link.readlink() == old
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses directory permissions")
+def test_links_stage_every_destination_before_migration(checkout, links, installed_links):
+    before = [link.lstat() for link in links]
+    folder = links[-1].parent
+    folder.chmod(0o555)
+    try:
+        make(checkout, "links", fail=True, error="Permission denied")
+    finally:
+        folder.chmod(0o755)
+    for link, original in zip(links, before, strict=True):
+        assert os.path.samestat(link.lstat(), original)
+        assert link.readlink() == installed_links[link]
+        assert list(link.parent.iterdir()) == [link]
+
+
+def test_links_undo_replacements_and_creations_on_late_failure(
+    checkout, links, installed_links, monkeypatch
+):
+    make(checkout)
+    cli, codex, claude = links
+    codex.unlink()
+    monkeypatch.chdir(checkout)
+    monkeypatch.setenv("HOME", str(checkout / "test home"))
+    replace = Path.replace
+
+    def fail_last(path, dest):
+        if dest == claude:
+            assert cli.readlink() != installed_links[cli]
+            assert codex.is_symlink()
+            raise OSError("late failure")
+        return replace(path, dest)
+
+    monkeypatch.setattr(Path, "replace", fail_last)
+    with pytest.raises(OSError, match="late failure"):
+        runpy.run_path("macos/dev_build.py")["agent_links"]()
+    assert cli.readlink() == installed_links[cli]
+    assert not list(codex.parent.iterdir())
+    assert claude.readlink() == installed_links[claude]

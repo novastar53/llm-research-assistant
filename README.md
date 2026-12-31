@@ -288,8 +288,13 @@ and switches links from Research Explorer in `/Applications` or
 `~/Applications`, even if that copy is gone. Links already pointing here
 stay in place. A file, directory or unrelated link at any destination
 blocks setup before any links change. Inspect the reported path and rerun
-`make links` after resolving the conflict. No shell profile changes are
-needed if `~/.local/bin` is already on your PATH.
+`make links` after resolving the conflict.
+
+Before switching links, setup runs both help commands above through the
+development launcher and stages the links in their destination directories.
+If a switch fails, setup tries to restore the previous links and reports
+any path it could not restore. No shell profile changes are needed if
+`~/.local/bin` is already on your PATH.
 
 After merging a PR, the usual update is
 
