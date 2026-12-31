@@ -1041,7 +1041,8 @@ scientist selection --session SESSION_ID
 
 #### Register an agent that is already running
 
-Ask the independently started Codex or Claude CLI to run these commands
+Ask the independently started Codex or Claude CLI, or a root conversation in
+the local Codex desktop app, to run these commands
 inside its current linked experiment worktree. Explorer can be closed.
 
 ```sh
@@ -1075,10 +1076,10 @@ in the same agent is safe.
 
 Subsequent Scientist commands from that agent discover its session across
 shell calls. A separate terminal stays independent. Check **Sessions** in
-Explorer for the attached agent. When the agent exits, the session becomes
-**Detached** and retains the worktree for later use.
+Explorer for the attached agent. For a foreground CLI, exiting makes the
+session **Detached** and retains the worktree for later use.
 
-This requires a local foreground CLI visible in the command's process
+CLI adoption requires a local foreground process visible in the command's process
 ancestry, permission to write Scientist state and permission to start a
 background helper. The helper holds the usual session lock and waits for
 process exit using macOS kqueue or Linux pidfd. It uses no polling or
@@ -1088,9 +1089,30 @@ reserved while the agent lives. If verification fails, Explorer shows
 **Ownership unknown** and blocks takeover and closure. Keep Explorer and your CLI
 on the same version so both use this check.
 
-A shared app server, remote shell or sandbox that hides the foreground
-agent cannot reliably identify one conversation. Use a managed launch
-in those environments. Versioned native executables are recognized when
+**Codex desktop adoption.** Scientist recognizes a local Codex app/exec-server
+ancestor and requires matching, valid `CODEX_THREAD_ID` and `CODEX_SESSION_ID`
+labels from the root conversation. Subagents and shells without these labels
+cannot adopt a desktop session. Each conversation has its own persistent
+reservation, serialized with the same local session and workspace locks as CLI
+adoption. The labels are for local coordination, not an authentication
+boundary. Git commands still require cooperating agents to avoid simultaneous
+edits.
+
+Desktop reservations survive app and Explorer restarts. They do not expire on
+idle turns or app exit. Before archiving or closing a desktop conversation,
+ask it to finish its work and run:
+
+```sh
+scientist session detach
+```
+
+Only the owning root conversation can release its reservation. Detachment
+preserves the session, worktree and edits; another agent can then adopt it.
+Lifecycle hooks and stale reservation recovery after a permanently lost
+conversation are future work. Use the same CLI and Explorer version.
+
+Remote shells or restricted executors without a recognized local agent remain
+unsupported for adoption. Versioned native CLI executables are recognized when
 the `claude` or `codex` launcher resolves to the running binary.
 
 #### Automatic workspace selection

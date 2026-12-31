@@ -23,7 +23,7 @@ from scientist.session_store import SessionStore
 @pytest.fixture
 def agents(tmp_path, monkeypatch):
     for key in list(os.environ):
-        if key.startswith("SCIENTIST_"):
+        if key.startswith("SCIENTIST_") or key in {"CODEX_THREAD_ID", "CODEX_SESSION_ID"}:
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path.resolve() / "state with spaces"))
@@ -50,8 +50,15 @@ def agents(tmp_path, monkeypatch):
 
             stack.callback(stop)
 
-            def run(*argv, error=None, cwd=folder):
-                cmd = shlex.join([sys.executable, "-m", "scientist.cli", *argv])
+            def run(*argv, error=None, cwd=folder, thread=None, session=None):
+                labels = []
+                if thread is not None:
+                    labels = [
+                        "env",
+                        f"CODEX_THREAD_ID={thread}",
+                        f"CODEX_SESSION_ID={session or thread}",
+                    ]
+                cmd = shlex.join([*labels, sys.executable, "-m", "scientist.cli", *argv])
                 # Bash 3.2 can retain a subshell with the same executable
                 # name as the fake agent. Replace it explicitly so only the
                 # persistent test process represents Codex or Claude.
@@ -69,7 +76,7 @@ def agents(tmp_path, monkeypatch):
                     assert line == "status=1\n" and error in output, output
                     return
                 assert line == "status=0\n", output
-                if "adopt" in argv:
+                if "adopt" in argv and thread is None:
                     markers = list(SessionStore().root.glob(".adopt-*"))
                     assert any(m.name.startswith(f".adopt-{process.pid}-") for m in markers), (
                         process.pid,
@@ -432,3 +439,92 @@ def test_versioned_claude_launcher(repo, agents, tmp_path):
     assert run("context")["id"] == adopted["id"]
     run.stop()
     detached(adopted["id"])
+
+
+ROOT_A = "00000000-0000-7000-8000-000000000001"
+ROOT_B = "00000000-0000-7000-8000-000000000002"
+
+
+def test_desktop_adoption_is_per_conversation(repo, agents):
+    tree = linked(repo, "one")
+    other = linked(repo, "two")
+    (tree / "untracked.txt").write_text("preserve")
+    before = run_git(tree, "status", "--porcelain")
+    shared = agents(tree, "codex", "app-server")
+    first = shared("session", "adopt", thread=ROOT_A)
+    key = first["id"]
+    assert first["workspace"]["dirty"]
+    assert shared("context", thread=ROOT_A)["id"] == key
+    assert shared("workspace", "inspect", thread=ROOT_A)["session_id"] == key
+    assert not shared("session", "adopt", thread=ROOT_A)["created"]
+    assert shared("context", thread=ROOT_B)["id"] is None
+    shared("session", "adopt", thread=ROOT_B, error="attached")
+    shared("session", "adopt", thread=ROOT_A, cwd=other, error="already attached")
+    second = shared("session", "adopt", thread=ROOT_B, cwd=other)
+    assert second["id"] != key
+    shared("session", "detach", "--session", key, thread=ROOT_B, error="does not own")
+    # Subagent labels and malformed IDs cannot seize or detach a root session.
+    shared("session", "adopt", thread=ROOT_B, session=ROOT_A, error="inside a local")
+    shared("session", "adopt", thread="../bad", error="inside a local")
+    shared("session", "detach", thread=ROOT_B, session=ROOT_A, error="owning Codex")
+    with serve(repo) as (client, _):
+        assert state(client, key) == {"state": "attached", "agent": "codex"}
+        assert client.post(CREATE + "/close?session=" + key, json={}).status_code == 409
+    cli = agents(tree, "claude")
+    cli("session", "adopt", error="attached")
+    # Owner persists after a shared server exits/restarts. No time-based takeover.
+    shared.stop()
+    restarted = agents(tree, "codex", "app-server")
+    assert restarted("context", thread=ROOT_A)["id"] == key
+    assert restarted("session", "detach", thread=ROOT_A)["ownership"]["state"] == "detached"
+    assert restarted("context", thread=ROOT_A)["id"] is None
+    assert restarted("context", thread=ROOT_B, cwd=other)["id"] == second["id"]
+    assert cli("session", "adopt")["id"] == key
+    assert run_git(tree, "status", "--porcelain") == before
+    cli.stop()
+    detached(key)
+    restarted("session", "detach", thread=ROOT_B, cwd=other)
+    detached(second["id"])
+
+
+def test_desktop_labels_alone_do_not_grant_ownership(repo, agents, monkeypatch):
+    from scientist.cli import main
+
+    tree = linked(repo, "one")
+    shared = agents(tree, "codex", "app-server")
+    key = shared("session", "adopt", thread=ROOT_A)["id"]
+    monkeypatch.chdir(tree)
+    monkeypatch.setenv("CODEX_THREAD_ID", ROOT_A)
+    monkeypatch.setenv("CODEX_SESSION_ID", ROOT_A)
+    # Model-free test runner is not a Codex server descendant.
+    from scientist import agent_process
+
+    monkeypatch.setattr(agent_process, "_process", lambda pid: (1, "1", "bash", ""))
+    assert main(["session", "detach", "--session", key]) == 1
+    assert shared("context", thread=ROOT_A)["id"] == key
+    shared("session", "detach", thread=ROOT_A)
+
+
+def test_racing_desktop_conversations_get_one_claim(repo, agents):
+    from concurrent.futures import ThreadPoolExecutor
+
+    tree = linked(repo, "race")
+    contenders = [(agents(tree, "codex", "app-server"), thread) for thread in (ROOT_A, ROOT_B)]
+
+    def claim(contender):
+        run, thread = contender
+        try:
+            return run("session", "adopt", thread=thread)
+        except AssertionError as exc:
+            assert "An agent is attached" in str(exc)
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(claim, contenders))
+    (index,) = [i for i, result in enumerate(results) if result]
+    run, thread = contenders[index]
+    key = results[index]["id"]
+    assert [item.id for item in SessionStore().list(strict=True)] == [key]
+    assert run("context", thread=thread)["id"] == key
+    run("session", "detach", thread=thread)
+    detached(key)

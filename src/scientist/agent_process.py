@@ -15,6 +15,20 @@ from typing import NamedTuple
 from .errors import InvalidArgumentError
 from .session_files import session_root
 
+DESKTOP_ID = r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
+
+
+class DesktopAgent(NamedTuple):
+    thread: str
+
+    @property
+    def name(self) -> str:
+        return "codex"
+
+    @property
+    def marker(self) -> Path:
+        return session_root() / f".adopt-desktop-{self.thread}"
+
 
 class Agent(NamedTuple):
     name: str
@@ -134,14 +148,30 @@ def _process(pid: int) -> tuple[int, str, str, str]:
     return parent, start, name, args
 
 
-def current_agent() -> Agent | None:
+def _desktop_agent() -> DesktopAgent | None:
+    # Codex labels correlate commands, but are not authentication credentials.
+    # Restrict adoption to root conversations under a recognized local server.
+    thread = os.environ.get("CODEX_THREAD_ID", "")
+    session = os.environ.get("CODEX_SESSION_ID", "")
+    if thread == session and re.fullmatch(DESKTOP_ID, thread):
+        return DesktopAgent(thread)
+    return None
+
+
+def current_agent() -> Agent | DesktopAgent | None:
     pid = os.getppid()
     try:
         for _ in range(64):
             if pid <= 1:
                 break
             parent, start, name, args = _process(pid)
+            if name == "codex-exec-server":
+                return _desktop_agent()
             if name in ("codex", "claude"):
+                if name == "codex" and re.search(
+                    r"(?:^|\s)(?:app-server|exec-server)(?:\s|$)", args
+                ):
+                    return _desktop_agent()
                 # A shared server is not the lifetime of one conversation.
                 if re.search(r"(?:^|\s)(?:app-server|mcp-server)(?:\s|$)", args):
                     return None
@@ -153,7 +183,7 @@ def current_agent() -> Agent | None:
     return None
 
 
-def binding(store, agent: Agent, *, recover=False) -> dict[str, str]:
+def binding(store, agent: Agent | DesktopAgent, *, recover=False) -> dict[str, str]:
     """Caller holds the store lock. A hint alone never grants ownership."""
     from .session_owner import SessionConflict, _probe
 
@@ -170,7 +200,13 @@ def binding(store, agent: Agent, *, recover=False) -> dict[str, str]:
             # Older clients could close the session after a lost watcher.
             agent.marker.unlink(missing_ok=True)
             return {}
-        record = _probe(store, store.read(key))
+        item = store.read(key)
+        record = _probe(store, item)
+        if isinstance(agent, DesktopAgent) and record is not None:
+            from .session_owner import desktop_record
+
+            if desktop_record(store, item) != (token, agent.thread):
+                raise SessionConflict("Desktop conversation no longer owns this session.")
     except FileNotFoundError:
         return {}
     except (ValueError, KeyError, TypeError) as exc:
