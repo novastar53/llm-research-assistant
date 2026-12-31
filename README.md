@@ -1108,6 +1108,10 @@ scientist session detach
 
 Only the owning root conversation can release its reservation. Detachment
 preserves the session, worktree and edits; another agent can then adopt it.
+If detachment was interrupted and the reservation has already ended, rerun
+`scientist session adopt` explicitly in the intended worktree. Scientist can
+discard a superseded conversation reference without changing another
+conversation's reservation. Ordinary context reads still report lost ownership.
 Lifecycle hooks and stale reservation recovery after a permanently lost
 conversation are future work. Use the same CLI and Explorer version.
 

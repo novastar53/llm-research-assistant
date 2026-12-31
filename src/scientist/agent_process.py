@@ -160,17 +160,20 @@ def _desktop_agent() -> DesktopAgent | None:
 
 def current_agent() -> Agent | DesktopAgent | None:
     pid = os.getppid()
+    executor_seen = False
     try:
         for _ in range(64):
             if pid <= 1:
-                break
+                return _desktop_agent() if executor_seen else None
             parent, start, name, args = _process(pid)
-            if name == "codex-exec-server":
-                return _desktop_agent()
-            if name in ("codex", "claude"):
-                if name == "codex" and re.search(
-                    r"(?:^|\s)(?:app-server|exec-server)(?:\s|$)", args
-                ):
+            if name == "codex-exec-server" or (
+                name == "codex" and re.search(r"(?:^|\s)exec-server(?:\s|$)", args)
+            ):
+                # Executors also serve foreground CLIs. Keep walking to
+                # discover a dedicated agent or a shared app server.
+                executor_seen = True
+            elif name in ("codex", "claude"):
+                if name == "codex" and re.search(r"(?:^|\s)app-server(?:\s|$)", args):
                     return _desktop_agent()
                 # A shared server is not the lifetime of one conversation.
                 if re.search(r"(?:^|\s)(?:app-server|mcp-server)(?:\s|$)", args):
@@ -205,7 +208,17 @@ def binding(store, agent: Agent | DesktopAgent, *, recover=False) -> dict[str, s
         if isinstance(agent, DesktopAgent) and record is not None:
             from .session_owner import desktop_record
 
-            if desktop_record(store, item) != (token, agent.thread):
+            desktop = desktop_record(store, item)
+            if desktop != (token, agent.thread):
+                # Detachment removes the reservation before deleting its
+                # hint. An interrupted cleanup can leave the hint pointing
+                # at a session that another agent has since adopted. Only
+                # explicit adoption can discard this superseded hint.
+                # A record for the same conversation with another token is
+                # inconsistent; preserve it for investigation.
+                if recover and (desktop is None or desktop[1] != agent.thread):
+                    agent.marker.unlink(missing_ok=True)
+                    return {}
                 raise SessionConflict("Desktop conversation no longer owns this session.")
     except FileNotFoundError:
         return {}
