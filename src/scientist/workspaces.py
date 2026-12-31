@@ -267,7 +267,10 @@ def _assess(
     if _operation_in_progress(linked):
         return {"blocked": "Git operation in progress"}
     if in_place:
-        # Explicit adoption keeps the current writer and all its local files.
+        # Stash conflicts can leave unmerged index entries without a MERGE_HEAD.
+        # Include the entire index even when the caller is in a subdirectory.
+        if linked.run_checked(f"--work-tree={path}", *_CONFIG, "ls-files", "-u", "-z", "--", ":/"):
+            return {"blocked": "resolve unmerged Git index entries before adoption"}
         return {"blocked": None}
     status = linked.run_checked(
         f"--work-tree={path}",

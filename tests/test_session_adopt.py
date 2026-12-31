@@ -77,6 +77,7 @@ def agents(tmp_path, monkeypatch):
                     )
                 return json.loads(output)
 
+            run.pid = process.pid
             run.stop = stop
             return run
 
@@ -298,3 +299,136 @@ def test_checkout_moving_during_inspection_fails_closed(repo, agents, monkeypatc
     assert main(["session", "adopt"]) == 1
     assert "changed during adoption" in capsys.readouterr().err
     assert not SessionStore().list(strict=True)
+
+
+def test_watcher_loss_reserves_session_until_agent_exits(repo, agents, monkeypatch, capsys):
+    from scientist import adoption_watch, agent_process, session_adopt
+    from scientist.cli import main
+
+    tree = linked(repo, "one")
+    other = linked(repo, "two")
+    codex = agents(tree)
+    claude = agents(tree, "claude")
+    watcher = []
+    real_popen = subprocess.Popen
+
+    def capture_watcher(command, *args, **kwargs):
+        child = real_popen(command, *args, **kwargs)
+        if adoption_watch.__file__ in command:
+            watcher.append(child)
+        return child
+
+    # Capture only our own child so we can stop the real watcher on both OSes.
+    with monkeypatch.context() as patch:
+        patch.chdir(tree)
+        patch.setattr(agent_process.os, "getppid", lambda: codex.pid)
+        patch.setattr(session_adopt.subprocess, "Popen", capture_watcher)
+        assert main(["session", "adopt"]) == 0
+        key = json.loads(capsys.readouterr().out)["id"]
+    (helper,) = watcher
+    helper.kill()
+    helper.wait(timeout=5)
+    with serve(repo) as (client, _):
+        assert state(client, key) == {"state": "attached", "agent": "codex"}
+        assert client.post(CREATE + "/close?session=" + key, json={}).status_code == 409
+        claude("session", "adopt", error="attached")
+        claude("session", "attach", key, "--agent", "claude", cwd=repo, error="attached")
+        codex("session", "adopt", cwd=other, error="already attached")
+        assert codex("context")["id"] == key
+        assert not codex("session", "adopt")["created"]
+        assert codex("workspace", "create", "--experiment", "one")["session_id"] == key
+        with monkeypatch.context() as patch:
+
+            def inaccessible(pid):
+                raise PermissionError
+
+            patch.setattr(agent_process, "_identity", inaccessible)
+            assert state(client, key)["state"] == "unknown"
+            assert client.post(CREATE + "/close?session=" + key, json={}).status_code == 409
+    codex.stop()
+    detached(key)
+    assert not list(SessionStore().root.glob(".adopt-*"))
+    assert claude("session", "adopt")["id"] == key
+    claude.stop()
+    detached(key)
+
+
+def test_recycled_pid_is_not_a_live_owner(agents):
+    from scientist.agent_process import Agent, original_agent_alive
+
+    assert not original_agent_alive(Agent("codex", os.getpid(), "stale"))
+
+
+def test_unmerged_index_without_merge_head(repo, agents):
+    tree = linked(repo, "one")
+    (tree / "README.md").write_text("stashed\n")
+    run_git(tree, "stash", "push")
+    (tree / "README.md").write_text("new base\n")
+    run_git(tree, "commit", "-am", "new base")
+    run_git(tree, "stash", "pop", check=False)
+    before = run_git(tree, "ls-files", "--unmerged")
+    assert "README.md" in before
+    assert not (tree / run_git(tree, "rev-parse", "--git-path", "MERGE_HEAD").strip()).exists()
+    (tree / "notes").mkdir()
+    run = agents(tree)
+    run("session", "adopt", error="unmerged")
+    run("session", "adopt", cwd=tree / "notes", error="unmerged")
+    assert run_git(tree, "ls-files", "--unmerged") == before
+    assert not SessionStore().list(strict=True)
+
+
+@pytest.mark.parametrize("during_inspection", [False, True])
+def test_stale_managed_registration_blocks_claim(
+    repo, agents, monkeypatch, capsys, during_inspection
+):
+    from scientist import session_adopt
+    from scientist.agent_process import Agent
+    from scientist.cli import main
+
+    tree = linked(repo, "one")
+    with serve(repo) as (client, _):
+        key = client.post(CREATE, json={"name": "pending", "experiment": "one"}).json()["id"]
+    store = SessionStore()
+    saved = store.read(key)
+    managed = store.root.parent / "workspaces" / key
+    managed.parent.mkdir()
+
+    def leave_registration():
+        run_git(repo, "worktree", "add", "--detach", str(managed), "main")
+        managed.rename(tree.parent / "moved")
+
+    if during_inspection:
+        inspect = session_adopt._inspect
+
+        def change(*args):
+            result = inspect(*args)
+            leave_registration()
+            return result
+
+        monkeypatch.setattr(session_adopt, "_inspect", change)
+    else:
+        leave_registration()
+    monkeypatch.chdir(tree)
+    monkeypatch.setattr(session_adopt, "current_agent", lambda: Agent("codex", os.getpid(), "1"))
+    assert main(["session", "adopt", "--session", key]) == 1
+    assert "managed workspace" in capsys.readouterr().err
+    assert store.read(key) == saved
+    assert not list(store.root.glob(".adopt-*"))
+
+
+def test_versioned_claude_launcher(repo, agents, tmp_path):
+    from scientist.agent_process import _versioned_launcher
+
+    tree = linked(repo, "one")
+    link = tmp_path / "claude"
+    binary = tmp_path / "versions" / "2.1.0"
+    binary.parent.mkdir()
+    link.rename(binary)
+    link.symlink_to(binary)
+    assert _versioned_launcher(str(binary), str(tmp_path / "codex")) is None
+    run = agents(tree, "claude")
+    adopted = run("session", "adopt")
+    assert adopted["ownership"]["agent"] == "claude"
+    assert run("context")["id"] == adopted["id"]
+    run.stop()
+    detached(adopted["id"])

@@ -1038,9 +1038,11 @@ in the same agent is safe.
   For ambiguity use `scientist --repo @lab session adopt`. Use an explicit
   primary path for standalone Explorer. Put `--repos PATH` before
   `session adopt` for a custom configuration.
-- Primary checkouts, detached HEAD, locked or conflicted worktrees and
-  sessions with another live owner are refused. Normal automatic checkout
-  rules for other agents still apply.
+- Scientist refuses primary checkouts, detached HEAD, locked worktrees,
+  unresolved Git index conflicts and sessions with another live owner.
+  A missing folder can still have a Git registration. If the session
+  already has a registered workspace, inspect `git worktree list --porcelain`
+  before trying to adopt a different checkout. Scientist preserves both.
 
 Subsequent Scientist commands from that agent discover its session across
 shell calls. A separate terminal stays independent. Check **Sessions** in
@@ -1051,11 +1053,16 @@ This requires a local foreground CLI visible in the command's process
 ancestry, permission to write Scientist state and permission to start a
 background helper. The helper holds the usual session lock and waits for
 process exit using macOS kqueue or Linux pidfd. It uses no polling or
-network connection. A shared app server, remote shell, or sandbox that
-hides the agent or kills background helpers cannot reliably represent one
-conversation. Use a managed launch in those environments. If the helper
-is stopped separately, the lock releases early. Check ownership and run
-`session adopt` again before continuing.
+network connection. If the helper stops unexpectedly, Scientist checks the
+original agent's process ID and start time on demand. The session stays
+reserved while the agent lives. If verification fails, Explorer shows
+**Ownership unknown** and blocks takeover and closure. Keep Explorer and your CLI
+on the same version so both use this check.
+
+A shared app server, remote shell or sandbox that hides the foreground
+agent cannot reliably identify one conversation. Use a managed launch
+in those environments. Versioned native executables are recognized when
+the `claude` or `codex` launcher resolves to the running binary.
 
 #### Automatic workspace selection
 

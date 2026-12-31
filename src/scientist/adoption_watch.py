@@ -31,6 +31,8 @@ def watch(pid: int, lock: int, marker: Path):
     else:
         select.select([handle], [], [])
     marker.unlink(missing_ok=True)
+    # No fallback lookup is needed after a confirmed process exit.
+    os.ftruncate(lock, 0)
 
 
 if __name__ == "__main__":

@@ -58,6 +58,7 @@ def _start_watch(store: SessionStore, agent: Agent, item: Session, config: Path 
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
+        published = False
         try:
             if not select.select([proc.stdout], [], [], 5)[0] or proc.stdout.read(1) != b"+":
                 raise SessionConflict("Cannot monitor the running agent. Check local permissions.")
@@ -65,7 +66,12 @@ def _start_watch(store: SessionStore, agent: Agent, item: Session, config: Path 
                 raise SessionConflict("Agent changed during adoption. Retry from the agent.")
             token = secrets.token_hex(16)
             os.ftruncate(fd, 0)
-            os.write(fd, f"{agent.name}\n{token}".encode())
+            # Keep a fallback identity in the same inode as the lock. The
+            # watcher can be terminated independently of the CLI it tracks.
+            record = f"{agent.name}\n{token}\n{agent.pid}:{agent.start}".encode()
+            published = True
+            if os.write(fd, record) != len(record):
+                raise SessionConflict("Cannot save agent identity.")
             data = {
                 "id": item.id,
                 "token": token,
@@ -79,6 +85,8 @@ def _start_watch(store: SessionStore, agent: Agent, item: Session, config: Path 
             with suppress(ProcessLookupError):
                 proc.kill()
             proc.wait()
+            if published:
+                os.ftruncate(fd, 0)
             agent.marker.unlink(missing_ok=True)
             raise
         finally:
@@ -88,7 +96,15 @@ def _start_watch(store: SessionStore, agent: Agent, item: Session, config: Path 
         os.close(fd)
 
 
-def _existing(store, args, repo, alias, claim, row, root) -> Session | None:
+def _check_managed(root: Path, key: str, source: Path, rows: list[dict]) -> None:
+    managed = root / key
+    if managed != source and (
+        os.path.lexists(managed) or any(r["path"] == str(managed) for r in rows)
+    ):
+        raise SessionConflict("Session already has a managed workspace. Inspect Git worktrees.")
+
+
+def _existing(store, args, repo, alias, claim, row, root, rows) -> Session | None:
     source = Path(claim.path)
     with store.locked():
         sessions = store.list(strict=True)
@@ -106,8 +122,7 @@ def _existing(store, args, repo, alias, claim, row, root) -> Session | None:
     _verify_directory(item, repo.git_directory_id)
     if args.name is not None and args.name.strip() != item.name:
         raise SessionConflict("Use Sessions to rename an existing session.")
-    if root / key != source and os.path.lexists(root / key):
-        raise SessionConflict("Session already has a managed workspace.")
+    _check_managed(root, key, source, rows)
     if item.existing_workspace:
         if item.existing_workspace != claim:
             raise SessionConflict("Session already has a different workspace.")
@@ -260,9 +275,11 @@ def adopt(args: argparse.Namespace) -> dict:
                 directory_id=claim_id,
                 storage="session" if _managed(path, root) else "existing",
             )
-            saved = _existing(store, args, repo, alias, claim, row, root)
+            saved = _existing(store, args, repo, alias, claim, row, root, rows)
             result = _inspect(git, path, rows)
             fresh = _inventory(git, root)
+            if saved:
+                _check_managed(root, saved.id, path, fresh)
             candidate = next((entry for entry in fresh if entry == row), None)
             if (
                 candidate is None

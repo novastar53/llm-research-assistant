@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
@@ -31,45 +33,105 @@ def _executable(path: str) -> str:
     return name
 
 
-def _process(pid: int) -> tuple[int, str, str, str]:
-    if sys.platform == "darwin":
-        # Only inspect our own ancestry. Never log or persist command lines.
-        def ps(*fields: str) -> str:
-            return subprocess.check_output(
-                [
-                    "/bin/ps",
-                    "-ww",
-                    "-p",
-                    str(pid),
-                    *[arg for field in fields for arg in ("-o", field + "=")],
-                ],
-                env={"LC_ALL": "C"},
-                stderr=subprocess.DEVNULL,
-                timeout=3,
-                text=True,
-            ).strip()
+def _ps(pid: int, *fields: str) -> str:
+    # Never log or persist command lines. Use a stable time zone for lstart.
+    return subprocess.check_output(
+        [
+            "/bin/ps",
+            "-ww",
+            "-p",
+            str(pid),
+            *[arg for field in fields for arg in ("-o", field + "=")],
+        ],
+        env={"LC_ALL": "C", "TZ": "UTC0"},
+        stderr=subprocess.DEVNULL,
+        timeout=3,
+        text=True,
+    ).strip()
 
-        uid, parent, *fields = ps("uid", "ppid", "lstart", "comm").split(maxsplit=7)
+
+def _identity(pid: int) -> tuple[int, str, str | None]:
+    if sys.platform == "darwin":
+        uid, parent, state, *fields = _ps(pid, "uid", "ppid", "state", "lstart", "comm").split(
+            maxsplit=8
+        )
         if int(uid) != os.getuid():
             raise PermissionError
-        name = _executable(fields[5])
-        args = ps("args") if name in ("codex", "claude") else ""
-        return int(parent), "".join(fields[:5]).replace(":", ""), name, args
+        if state.startswith("Z"):
+            raise ProcessLookupError
+        return int(parent), "".join(fields[:5]).replace(":", ""), fields[5]
     if sys.platform != "linux":
         raise InvalidArgumentError("session adopt requires macOS or Linux")
     folder = Path("/proc") / str(pid)
     if folder.stat().st_uid != os.getuid():
         raise PermissionError
     fields = (folder / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+    if fields[0] == b"Z":
+        raise ProcessLookupError
+    return int(fields[1]), fields[19].decode(), None
+
+
+def original_agent_alive(agent: Agent) -> bool:
+    """After watcher loss only a verified exit or recycled PID permits takeover."""
     try:
-        name = _executable(str((folder / "exe").readlink()))
-    except PermissionError:
-        # Hardened CLIs can hide /proc/PID/exe from their own children.
-        name = (folder / "comm").read_text().strip()
+        _, start, _ = _identity(agent.pid)
+    except ProcessLookupError:
+        return False
+    except (OSError, ValueError, IndexError, OverflowError, subprocess.SubprocessError) as exc:
+        # ps and /proc may also fail for a live but inaccessible process.
+        try:
+            os.kill(agent.pid, 0)
+        except ProcessLookupError:
+            return False
+        except (OSError, OverflowError):
+            pass
+        raise InvalidArgumentError("Cannot verify adopted agent process.") from exc
+    return start == agent.start
+
+
+def discard_exited_marker(agent: Agent, key: str, token: bytes) -> None:
+    """After a lost watcher, retire only this exact session's private hint."""
+    with suppress(OSError, ValueError, TypeError, KeyError):
+        data = json.loads(agent.marker.read_bytes())
+        if data["id"] == key and data["token"] == token.decode():
+            agent.marker.unlink()
+
+
+def _versioned_launcher(executable: str, invocation: str) -> str | None:
+    # Native CLIs can be installed as e.g. claude -> versions/2.1.0.
+    # Verify the actual executable, never accept an argv label alone.
+    match = re.match(r"(?:(/.*?/))?(codex|claude)(?: |$)", invocation)
+    if not match:
+        return None
+    directory, name = match.groups()
+    launcher = Path(directory) / name if directory else shutil.which(name)
+    if launcher and Path(launcher).is_absolute() and os.path.samefile(launcher, executable):
+        return name
+    return None
+
+
+def _process(pid: int) -> tuple[int, str, str, str]:
+    parent, start, executable = _identity(pid)
+    folder = Path("/proc") / str(pid)
+    if executable is None:
+        try:
+            executable = str((folder / "exe").readlink())
+        except PermissionError:
+            # Hardened CLIs can hide /proc/PID/exe from their own children.
+            executable = (folder / "comm").read_text().strip()
+    name = _executable(executable)
     args = ""
-    if name in ("codex", "claude"):
-        args = os.fsdecode((folder / "cmdline").read_bytes().replace(b"\0", b" "))
-    return int(fields[1]), fields[19].decode(), name, args
+    versioned = re.fullmatch(r"v?[0-9]+(?:\.[0-9]+){2}(?:[-+][\w.-]+)?", name)
+    if name in ("codex", "claude") or versioned:
+        if sys.platform == "darwin":
+            invocation = args = _ps(pid, "args")
+        else:
+            command = (folder / "cmdline").read_bytes()
+            invocation = os.fsdecode(command.partition(b"\0")[0])
+            args = os.fsdecode(command.replace(b"\0", b" "))
+        if versioned:
+            name = _versioned_launcher(executable, invocation) or name
+    return parent, start, name, args
 
 
 def current_agent() -> Agent | None:
@@ -104,6 +166,10 @@ def binding(store, agent: Agent, *, recover=False) -> dict[str, str]:
             not isinstance(config, str) or not Path(config).is_absolute() or "\x00" in config
         ):
             raise ValueError
+        if recover and not os.path.lexists(store.root / key):
+            # Older clients could close the session after a lost watcher.
+            agent.marker.unlink(missing_ok=True)
+            return {}
         record = _probe(store, store.read(key))
     except FileNotFoundError:
         return {}
