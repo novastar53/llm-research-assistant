@@ -1,8 +1,9 @@
-"""Local agent ownership. No server process, PID lookup or heartbeat is required."""
+"""Local agent ownership with process verification for lost adoption watchers."""
 
 import errno
 import fcntl
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -61,10 +62,27 @@ def _probe(store: SessionStore, item: Session) -> bytes | None:
     except FileNotFoundError:
         return None
     try:
-        if _try_lock(fd, fcntl.LOCK_SH):
-            return None
-        # A stale label is never proof of liveness.
-        return os.read(fd, 64)
+        unlocked = _try_lock(fd, fcntl.LOCK_SH)
+        label, _, rest = os.read(fd, 256).partition(b"\n")
+        token, _, identity = rest.partition(b"\n")
+        if not identity:
+            # Managed launches and older launchers rely on the kernel lock.
+            return None if unlocked else label + b"\n" + token
+        if unlocked:
+            from .agent_process import Agent, discard_exited_marker, original_agent_alive
+
+            match = re.fullmatch(rb"([1-9][0-9]{0,9}):([A-Za-z0-9]{1,64})", identity)
+            if (
+                not match
+                or label not in (b"codex", b"claude")
+                or not re.fullmatch(b"[a-f0-9]{32}", token)
+            ):
+                raise InvalidArgumentError("Cannot verify adopted agent identity.")
+            agent = Agent(label.decode(), int(match[1]), match[2].decode())
+            if not original_agent_alive(agent):
+                discard_exited_marker(agent, item.id, token)
+                return None
+        return label + b"\n" + token
     finally:
         os.close(fd)
 
@@ -203,6 +221,9 @@ def launch(
                 if workspace == "review"
                 else "repository"
             )
+            # A competing adoption can finish (and lose its watcher) after
+            # the initial CLI check but before this final lock handoff.
+            require_detached(store, item)
             fd = _open(store.root / item.id, create=True)
             if not _try_lock(fd, fcntl.LOCK_EX):
                 raise SessionConflict("An agent is attached. Exit that agent first.")

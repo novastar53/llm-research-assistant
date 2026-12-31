@@ -503,7 +503,14 @@ def main(argv: Sequence[str] | None = None, *, static_dir: Path | None = None) -
         command = argv[1:]
     client_only = bool(command and command[0] in {"selection", "context", "session"})
     args = build_parser(client_only=client_only).parse_args(argv)
+    previous = {}
     try:
+        if args.command != "serve" and not (args.command == "session" and args.action == "adopt"):
+            from .agent_process import adopted_environment
+
+            binding = adopted_environment()
+            previous = {key: os.environ.get(key) for key in binding}
+            os.environ.update(binding)
         if args.command in {"context", "session"}:
             session_cli.run(args)
             return 0
@@ -636,6 +643,12 @@ def main(argv: Sequence[str] | None = None, *, static_dir: Path | None = None) -
     except ScientistError as exc:
         print(f"error [{exc.code}]: {exc.message}", file=sys.stderr)
         return 1
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
     return 0
 
 

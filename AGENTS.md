@@ -28,6 +28,15 @@ another agent can claim or close the session.
 Never adopt the newest session, an unrelated tab or the checked-out branch
 as an implicit target.
 
+When the researcher explicitly requests registration of an already-running
+independent local agent, run `scientist session adopt` from its current
+linked experiment worktree. Add `--experiment ID` for a specified target
+and `--session SESSION_ID` for a specific session. Verify `scientist context`
+and `scientist workspace inspect` afterward. Report the ID, branch, commit
+and any local changes separately from saved evidence. Preserve the existing
+files. Stop on any ownership or process conflict. Do not adopt automatically
+on startup or to answer a research question.
+
 Explicit user targets win. For “this experiment” use `research.focus` or
 the sole selected experiment. Compare all relevant `research.selected` pins.
 No selection means repository scope. Ask when ambiguous. Open in Agent
