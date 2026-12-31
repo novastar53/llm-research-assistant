@@ -1010,6 +1010,53 @@ scientist context --session SESSION_ID
 scientist selection --session SESSION_ID
 ```
 
+#### Register an agent that is already running
+
+Ask the independently started Codex or Claude CLI to run these commands
+inside its current linked experiment worktree. Explorer can be closed.
+
+```sh
+scientist session adopt
+scientist context
+scientist workspace inspect
+```
+
+The first command reports the session ID, agent, checkout path, branch,
+commit and dirty status. It reserves the checkout in place, including
+staged, unstaged, untracked and ignored files. Check for other writers first.
+No Git checkout, commit, cleanup or model call is performed. A new session
+focuses on the committed tip of the current `experiments/<id>` branch.
+Uncommitted edits stay local. If a saved session already owns this worktree,
+adoption keeps its name, research pins and selection. Repeating the command
+in the same agent is safe.
+
+- Add `--experiment 01-neuron-ablation` to require that exact branch.
+  Use `--name "Ablation review"` to name a new session.
+- Use `--session SESSION_ID` to require a specific session. A session without
+  a checkout must have just this experiment selected at the current commit.
+- Scientist matches the primary checkout to a unique configured alias.
+  For ambiguity use `scientist --repo @lab session adopt`. Use an explicit
+  primary path for standalone Explorer. Put `--repos PATH` before
+  `session adopt` for a custom configuration.
+- Primary checkouts, detached HEAD, locked or conflicted worktrees and
+  sessions with another live owner are refused. Normal automatic checkout
+  rules for other agents still apply.
+
+Subsequent Scientist commands from that agent discover its session across
+shell calls. A separate terminal stays independent. Check **Sessions** in
+Explorer for the attached agent. When the agent exits, the session becomes
+**Detached** and retains the worktree for later use.
+
+This requires a local foreground CLI visible in the command's process
+ancestry, permission to write Scientist state and permission to start a
+background helper. The helper holds the usual session lock and waits for
+process exit using macOS kqueue or Linux pidfd. It uses no polling or
+network connection. A shared app server, remote shell, or sandbox that
+hides the agent or kills background helpers cannot reliably represent one
+conversation. Use a managed launch in those environments. If the helper
+is stopped separately, the lock releases early. Check ownership and run
+`session adopt` again before continuing.
+
 #### Automatic workspace selection
 
 The Mac app defaults to **Automatic** for both **Open in Agent** and
@@ -1322,8 +1369,8 @@ A direct terminal attachment uses the agent's normal settings. The automatic
 briefing and bundled skill options apply to launches from the Mac app.
 
 Open **Sessions** or run `scientist session list` to refresh the status.
-**Codex attached** or **Claude attached** means that the foreground process
-holds the local session lock. **Detached** means another agent can claim it.
+**Codex attached** or **Claude attached** means the agent or its adoption
+helper holds the local session lock. **Detached** means another agent can claim it.
 If ownership is unknown,
 check access to the session directory before retrying.
 You can browse evidence and update the selection while an agent is attached.
@@ -1343,7 +1390,7 @@ independent processes or reserve ownership. A managed agent cannot switch
 session IDs with `--session`. These checks coordinate local clients on a
 trusted machine. They leave direct Git access unchanged.
 
-Keep Explorer running for creation, listing, plain attachment and closure.
+Keep Explorer running for `session create`, listing, plain attachment and closure.
 Use `--port N` for a custom server.
 Graph, run and editing commands still require the correct working directory
 or `--repo`.

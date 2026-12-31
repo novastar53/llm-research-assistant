@@ -1,0 +1,276 @@
+"""Bind an independent foreground agent to its current experiment checkout."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import select
+import subprocess
+import sys
+from contextlib import suppress
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from . import adoption_watch
+from .agent_process import Agent, binding, current_agent
+from .errors import InvalidArgumentError
+from .experiment_workspaces import _capacity
+from .git import Git, resolve_git_dir
+from .repository import ResearchRepository
+from .session_cli import session_id
+from .session_owner import SessionConflict, _open, require_detached
+from .session_store import ExistingWorkspace, Research, Session, SessionStore
+from .workspaces import (
+    _assess,
+    _identity,
+    _inspect,
+    _inventory,
+    _managed,
+    _owners,
+    _repository_guard,
+    _storage,
+    _verify_directory,
+)
+
+
+def _start_watch(store: SessionStore, agent: Agent, item: Session, config: Path | None):
+    """Caller holds the store lock. Hand off only after kernel registration succeeds."""
+    fd = _open(store.root / item.id, create=True)
+    try:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                adoption_watch.__file__,
+                str(agent.pid),
+                str(fd),
+                str(agent.marker),
+            ],
+            cwd="/",
+            env={},
+            pass_fds=(fd,),
+            start_new_session=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            if not select.select([proc.stdout], [], [], 5)[0] or proc.stdout.read(1) != b"+":
+                raise SessionConflict("Cannot monitor the running agent. Check local permissions.")
+            if current_agent() != agent:
+                raise SessionConflict("Agent changed during adoption. Retry from the agent.")
+            token = secrets.token_hex(16)
+            os.ftruncate(fd, 0)
+            os.write(fd, f"{agent.name}\n{token}".encode())
+            data = {
+                "id": item.id,
+                "token": token,
+                "config": str(config.expanduser().absolute()) if config else None,
+            }
+            marker_fd = os.open(agent.marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(marker_fd, "w") as marker:
+                json.dump(data, marker)
+            os.write(proc.stdin.fileno(), b"+")
+        except BaseException:
+            with suppress(ProcessLookupError):
+                proc.kill()
+            proc.wait()
+            agent.marker.unlink(missing_ok=True)
+            raise
+        finally:
+            proc.stdin.close()
+            proc.stdout.close()
+    finally:
+        os.close(fd)
+
+
+def _existing(store, args, repo, alias, claim, row, root) -> Session | None:
+    source = Path(claim.path)
+    with store.locked():
+        sessions = store.list(strict=True)
+        owners = list(_owners(sessions, source, root, claim.directory_id))
+        if len(owners) > 1 or any(Path(s.directory).is_relative_to(source) for s in sessions):
+            raise SessionConflict("Conflicting sessions use this checkout.")
+        key = session_id(args) or (owners[0].id if owners else None)
+        if not key:
+            return None
+        if owners and owners[0].id != key:
+            raise SessionConflict(f"Workspace already reserved by session {owners[0].id}")
+        item = store.read(key)
+    if item.directory != str(repo.path) or item.alias != alias:
+        raise SessionConflict("Session belongs to a different repository or alias.")
+    _verify_directory(item, repo.git_directory_id)
+    if args.name is not None and args.name.strip() != item.name:
+        raise SessionConflict("Use Sessions to rename an existing session.")
+    if root / key != source and os.path.lexists(root / key):
+        raise SessionConflict("Session already has a managed workspace.")
+    if item.existing_workspace:
+        if item.existing_workspace != claim:
+            raise SessionConflict("Session already has a different workspace.")
+    elif (
+        len(item.research.experiments) != 1
+        or f"experiments/{item.research.experiments[0].id}" != claim.branch
+        or item.research.experiments[0].commit != row["commit"]
+    ):
+        raise SessionConflict("Session does not match the current experiment and commit.")
+    # Resolve saved pins outside the global lock, as for a normal attachment.
+    item.research.resolve(repo)
+    return item
+
+
+def _register(args, agent, store, repo, alias, paths, claim, row, root, saved):
+    source = Path(claim.path)
+    experiment = claim.branch.split("/", 1)[1]
+    key = saved.id if saved else None
+    with store.locked():
+        sessions = store.list(strict=True)
+        if any(s.id != key for s in _owners(sessions, source, root, claim.directory_id)) or any(
+            Path(s.directory).is_relative_to(source) for s in sessions
+        ):
+            raise SessionConflict("Checkout ownership changed. Retry adoption.")
+        active = binding(store, agent, recover=True).get("SCIENTIST_SESSION")
+        if active and active != key:
+            raise SessionConflict("This agent is already attached to another session.")
+        if saved:
+            item = store.read(saved.id)
+            if item != saved:
+                raise SessionConflict("Session changed. Retry adoption.")
+            if not active:
+                require_detached(store, item)
+        else:
+            _capacity(store, paths if alias else {None: repo.path}, 1)
+            try:
+                item = Session(
+                    version=1,
+                    id=secrets.token_hex(16),
+                    name=args.name.strip() if args.name is not None else experiment,
+                    alias=alias,
+                    directory=str(repo.path),
+                    git_directory_id=repo.git_directory_id,
+                    research=Research.model_validate(
+                        {
+                            "experiments": [{"id": experiment, "commit": row["commit"]}],
+                            "focus": experiment,
+                        }
+                    ),
+                )
+            except ValidationError as exc:
+                raise InvalidArgumentError("Choose a session name of 1 to 80 characters.") from exc
+        if _identity(source) != claim.directory_id or source.resolve() != source:
+            raise SessionConflict("Checkout changed during adoption. Retry.")
+        if not key:
+            store.save(item, create=True)
+        with store.workspace_guard(item.id):
+            try:
+                if not item.existing_workspace:
+                    store.save_claim(item.id, claim)
+                if not active:
+                    _start_watch(store, agent, item, args.repos)
+            except BaseException:
+                if not key:
+                    store.remove_guarded(item.id)
+                elif not item.existing_workspace:
+                    (store.root / key / "workspace.json").unlink(missing_ok=True)
+                raise
+        return {
+            **item.info(),
+            "created": not key,
+            "ownership": {"state": "attached", "agent": agent.name},
+            "workspace": {**row, "session_id": item.id, "storage": claim.storage},
+        }
+
+
+def adopt(args: argparse.Namespace) -> dict:
+    from .cli import _configured_paths, _target
+
+    if any(
+        k in os.environ
+        for k in (
+            "SCIENTIST_OWNER_SESSION",
+            "SCIENTIST_ATTACHMENT_ID",
+            "SCIENTIST_WORKSPACE_CONFLICT",
+            "SCIENTIST_WORKSPACE_MODE",
+        )
+    ):
+        raise SessionConflict("This agent already has a managed launch.")
+    if args.session and os.environ.get("SCIENTIST_SESSION", args.session) != args.session:
+        raise SessionConflict("Existing SCIENTIST_SESSION conflicts with --session.")
+    agent = current_agent()
+    if not agent:
+        raise InvalidArgumentError("Run session adopt inside a local Codex or Claude CLI.")
+    store = SessionStore()
+    root = _storage(store)
+    if agent.marker.exists() and not args.repos:
+        with store.locked():
+            config = binding(store, agent, recover=True).get("SCIENTIST_REPOS")
+        if config:
+            args.repos = Path(config)
+    paths = _configured_paths(args.repos)
+    try:
+        caller = Git(resolve_git_dir("."), use_replace_refs=False)
+        with _repository_guard(caller):
+            rows = _inventory(caller, root)
+            primary = Path(rows[0]["path"])
+            if args.repo:
+                target, alias = _target(args, paths=paths)
+                if Path(target).expanduser().resolve() != primary:
+                    raise SessionConflict("Choose the primary repository for this worktree.")
+            else:
+                matches = [name for name, directory in paths.items() if directory == primary]
+                if len(matches) > 1:
+                    raise InvalidArgumentError("Multiple aliases match. Specify --repo @ALIAS.")
+                alias = matches[0] if matches else None
+            if (
+                primary.is_relative_to(root)
+                or root.is_relative_to(primary)
+                or not (primary / ".git").is_dir()
+            ):
+                raise SessionConflict(
+                    "Choose a regular primary repository outside workspace storage."
+                )
+            repo = ResearchRepository(primary, use_replace_refs=False)
+            git = Git(resolve_git_dir(primary), use_replace_refs=False)
+            cwd = Path.cwd()
+            row = next(
+                (r for r in rows if cwd.is_relative_to(r["path"]) and not r["primary"]), None
+            )
+            if not row:
+                raise SessionConflict(
+                    "Run from a linked experiment worktree, outside the primary checkout."
+                )
+            path = Path(row["path"])
+            claim_id = _identity(path)
+            check = _assess(git, row, rows, root, set(), in_place=True)
+            if check["blocked"]:
+                raise SessionConflict(check["blocked"])
+            if resolve_git_dir(path) != caller.git_dir:
+                raise SessionConflict("Current Git directory does not match this worktree.")
+            experiment = row["branch"].split("/", 1)[1]
+            if args.experiment is not None and args.experiment != experiment:
+                raise SessionConflict("Current checkout is on a different experiment branch.")
+            if repo.resolve_revision(experiment) != row["commit"]:
+                raise SessionConflict("Experiment advanced. Check the worktree and retry.")
+            claim = ExistingWorkspace(
+                path=str(path),
+                branch=row["branch"],
+                directory_id=claim_id,
+                storage="session" if _managed(path, root) else "existing",
+            )
+            saved = _existing(store, args, repo, alias, claim, row, root)
+            result = _inspect(git, path, rows)
+            fresh = _inventory(git, root)
+            candidate = next((entry for entry in fresh if entry == row), None)
+            if (
+                candidate is None
+                or _identity(git.git_dir) != repo.git_directory_id
+                or _assess(git, candidate, fresh, root, set(), in_place=True)["blocked"]
+                or not Path.cwd().is_relative_to(path)
+            ):
+                raise SessionConflict("Checkout changed during adoption. Retry.")
+            return _register(args, agent, store, repo, alias, paths, claim, result, root, saved)
+    except OSError as exc:
+        raise InvalidArgumentError(f"Cannot adopt this worktree: {exc}") from exc

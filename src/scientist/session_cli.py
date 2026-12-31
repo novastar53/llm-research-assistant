@@ -39,6 +39,10 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
     session = sub.add_parser("session", help="manage local Explorer research sessions")
     session.add_argument("--port", type=int, default=8000)
     actions = session.add_subparsers(dest="action", required=True)
+    adopt = actions.add_parser("adopt", help="register the running agent in this linked worktree")
+    adopt.add_argument("--name", help="name for a new session (default: experiment ID)")
+    adopt.add_argument("--experiment", help="require this experiment branch")
+    adopt.add_argument("--session", help="require this saved session ID")
     for action in ("create", "list", "attach", "close"):
         cmd = actions.add_parser(action)
         cmd.add_argument("--port", type=int, default=argparse.SUPPRESS)
@@ -198,6 +202,10 @@ def run(args: argparse.Namespace) -> None:
     url = "/api/explorer/"
     if args.command == "context" and session_id(args) is None:
         result = independent(args)
+    elif args.command == "session" and args.action == "adopt":
+        from .session_adopt import adopt
+
+        result = adopt(args)
     elif args.command == "session" and args.action == "create":
         if args.repos:
             raise InvalidArgumentError("use the running Explorer's repository mapping")

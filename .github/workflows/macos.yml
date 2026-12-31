@@ -12,6 +12,10 @@ on:
       - 'src/scientist/desktop_cli.py'
       - 'tests/test_desktop_agents.py'
       - 'tests/test_open_agent.py'
+      - 'src/scientist/agent_process.py'
+      - 'src/scientist/adoption_watch.py'
+      - 'src/scientist/session_adopt.py'
+      - 'tests/test_session_adopt.py'
       - 'tests/test_session_worktrees.py'
       - 'src/scientist/workspaces.py'
       - 'AGENTS.md'
@@ -57,7 +61,7 @@ jobs:
       - name: Test desktop integration
         run: |
           uv run --no-sync pytest -q tests/test_desktop.py tests/test_desktop_watch.py tests/test_desktop_preferences.py tests/test_macos_release.py tests/test_open_agent.py
-          uv run --no-sync pytest -q tests/test_session_worktrees.py
+          uv run --no-sync pytest -q tests/test_session_worktrees.py tests/test_session_adopt.py
       - name: Build the frontend
         run: make frontend
       - name: Build the native development app

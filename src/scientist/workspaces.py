@@ -231,7 +231,13 @@ def _save_managed_claim(store: SessionStore, item: Session, path: Path, current:
 
 
 def _assess(
-    git: Git, row: dict[str, Any], rows: list[dict[str, Any]], root: Path, bound: set[Path]
+    git: Git,
+    row: dict[str, Any],
+    rows: list[dict[str, Any]],
+    root: Path,
+    bound: set[Path],
+    *,
+    in_place: bool = False,
 ) -> dict[str, Any]:
     """Screen for initial reuse. The owning session can keep its own later edits."""
     path = Path(row["path"])
@@ -260,6 +266,9 @@ def _assess(
     linked = _linked_checkout(git, path, row)
     if _operation_in_progress(linked):
         return {"blocked": "Git operation in progress"}
+    if in_place:
+        # Explicit adoption keeps the current writer and all its local files.
+        return {"blocked": None}
     status = linked.run_checked(
         f"--work-tree={path}",
         *_CONFIG,
