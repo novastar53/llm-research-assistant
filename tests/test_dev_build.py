@@ -16,6 +16,7 @@ def checkout(tmp_path):
     (root / "macos").mkdir(parents=True)
     (root / "frontend/src").mkdir(parents=True)
     (root / "bin").mkdir()
+    (root / "test home").mkdir()
     (root / "frontend/benchmarks").mkdir()
     (root / "dev.plist").write_bytes(
         plistlib.dumps(
@@ -64,11 +65,17 @@ echo swift >> log
 mkdir -p "$2/Contents/MacOS" "$2/Contents/Resources"
 cp dev.plist "$2/Contents/Info.plist"
 touch "$2/Contents/MacOS/ResearchExplorer" "$2/Contents/Resources/AppIcon.icns"
+agent="$2/Contents/Resources/Agent"
+mkdir -p "$agent/research-explorer/references"
+cp bin/stub "$agent/scientist"
+echo skill > "$agent/research-explorer/SKILL.md"
+echo instructions > "$agent/research-explorer/references/AGENTS.md"
+if test -e incomplete; then chmod -x "$agent/scientist"; fi
 """)
     return root
 
 
-def make(root, *targets, fail=False, error=None):
+def make(root, *targets, fail=False, error=None, message=None):
     log = root / "log"
     log.write_text("")
     result = subprocess.run(
@@ -81,9 +88,12 @@ def make(root, *targets, fail=False, error=None):
             **os.environ,
             "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"],
             "MAKEFLAGS": "",
+            "HOME": str(root / "test home"),
         },
     )
     assert (result.returncode != 0) == fail, result.stdout + result.stderr
+    if message:
+        assert message in result.stdout
     if error:
         assert error in result.stderr
         assert "Traceback" not in result.stderr
@@ -174,3 +184,98 @@ def test_damaged_bundle_is_preserved_until_moved(checkout, data):
     make(checkout, "clean")
     assert backup.exists()
     assert not app.exists()
+
+
+@pytest.fixture
+def links(checkout):
+    home = checkout / "test home"
+    return [
+        home / ".local/bin/scientist",
+        home / ".agents/skills/research-explorer",
+        home / ".claude/skills/research-explorer",
+    ]
+
+
+def test_links_build_once_and_follow_restart(checkout, links):
+    assert make(checkout, "links") == ["sync", "ci", "web", "swift"]
+    agent = checkout.resolve() / "build/Research Explorer.app/Contents/Resources/Agent"
+    assert [link.readlink() for link in links] == [agent / link.name for link in links]
+    before = [link.lstat() for link in links]
+    assert make(checkout, "links") == []
+    (checkout / "AGENTS.md").write_text("new")
+    assert make(checkout, "restart") == ["stop", "swift", "open"]
+    assert all(os.path.samestat(old, link.lstat()) for old, link in zip(before, links, strict=True))
+    assert os.access(links[0], os.X_OK)
+    assert all((link / "SKILL.md").is_file() for link in links[1:])
+
+
+def test_links_migrate_installed_copies_only_on_request(checkout, links):
+    # Cover both a dangling link and a live link to an existing skill directory.
+    home = checkout / "test home"
+    resources = Path("Research Explorer.app/Contents/Resources/Agent")
+    installed = home / "Applications" / resources / "research-explorer"
+    installed.mkdir(parents=True)
+    (installed / "SKILL.md").write_text("original")
+    for link in links[:2]:
+        link.parent.mkdir(parents=True)
+    old = Path("/Applications") / resources / "scientist"
+    links[0].symlink_to(old)
+    links[1].symlink_to(installed)
+    make(checkout, "restart", message="Run make links")
+    assert links[0].readlink() == old and links[1].readlink() == installed
+    assert not links[2].is_symlink()
+    assert make(checkout, "links") == []
+    assert (installed / "SKILL.md").read_text() == "original"
+    assert [link.readlink() for link in links] == [
+        checkout.resolve() / "build" / resources / link.name for link in links
+    ]
+
+
+@pytest.mark.parametrize("kind", ["file", "directory", "broken", "other checkout", "escape"])
+def test_links_preflight_every_destination(checkout, links, kind):
+    first, missing, last = links
+    first.parent.mkdir(parents=True)
+    old = Path("/Applications/Research Explorer.app/Contents/Resources/Agent/scientist")
+    first.symlink_to(old)
+    outside = checkout / "elsewhere"
+    outside.mkdir()
+    if kind == "escape":
+        last.parent.parent.symlink_to(outside)
+    else:
+        last.parent.mkdir(parents=True)
+        if kind == "file":
+            last.write_text("user file")
+        elif kind == "directory":
+            last.mkdir()
+            (last / "SKILL.md").write_text("custom skill")
+        elif kind == "other checkout":
+            last.symlink_to(
+                outside / "build/Research Explorer.app/Contents/Resources/Agent/research-explorer"
+            )
+        else:
+            last.symlink_to("unrelated")
+        original = last.lstat()
+    make(
+        checkout, "links", fail=True, error="outside your home" if kind == "escape" else "Conflict"
+    )
+    assert not list(outside.iterdir())
+    assert first.readlink() == old
+    assert not missing.parent.exists()
+    if kind != "escape":
+        assert os.path.samestat(original, last.lstat())
+
+
+def test_shared_skill_folder(checkout, links):
+    _, codex, claude = links
+    codex.parent.mkdir(parents=True)
+    claude.parent.parent.mkdir()
+    claude.parent.symlink_to(codex.parent)
+    make(checkout, "links")
+    assert codex.readlink() == claude.readlink()
+    assert (claude / "SKILL.md").is_file()
+
+
+def test_links_reject_incomplete_app(checkout, links):
+    (checkout / "incomplete").touch()
+    make(checkout, "links", fail=True, error="not executable")
+    assert not any(link.is_symlink() for link in links)

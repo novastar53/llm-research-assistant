@@ -1,6 +1,6 @@
 # Compatible with the GNU Make 3.81 shipped with macOS.
 .DEFAULT_GOAL := app
-.PHONY: app backend node-deps frontend run stop restart test clean dmg check-mac
+.PHONY: app backend node-deps frontend links run stop restart test clean dmg check-mac
 APP := build/Research Explorer.app
 STEP := python3 macos/dev_build.py
 WEB_DEPS := frontend/package.json frontend/package-lock.json
@@ -27,6 +27,10 @@ app: check-mac backend frontend
 	@$(STEP) --tree "$(APP)" build/.explorer-native "$(APP)/Contents/MacOS/ResearchExplorer" $(NATIVE) \
 		-- bash macos/install.sh --monitor-runs --output-dir build
 
+# Opt in once. Rebuilds replace the bundle at the same absolute path.
+links: app
+	@$(STEP) --links
+
 run: app
 	open "$$PWD/$(APP)"
 
@@ -36,6 +40,7 @@ stop: check-mac
 # Quit before changing dependencies or replacing a running bundle, even with -j.
 restart: stop
 	@$(MAKE) run
+	@$(STEP) --check-links
 
 test: backend node-deps
 	.venv/bin/ruff check .

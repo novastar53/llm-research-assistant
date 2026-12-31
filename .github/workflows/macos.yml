@@ -66,6 +66,19 @@ jobs:
         run: make frontend
       - name: Build the native development app
         run: make app
+      - name: Verify development links in a temporary home
+        run: |
+          HOME="$(mktemp -d "$RUNNER_TEMP/link home.XXXXXXXX")"
+          export HOME
+          make links
+          "$HOME/.local/bin/scientist" session adopt --help
+          "$HOME/.local/bin/scientist" workspace inspect --help
+          for client in .agents .claude; do
+            skill="$HOME/$client/skills/research-explorer"
+            test -L "$skill"
+            cmp "$skill/SKILL.md" macos/agent-instructions.md
+            cmp "$skill/references/AGENTS.md" AGENTS.md
+          done
       - name: Check stop with no app running
         run: make stop
       - name: Compile the Apple Silicon app as well as the native Intel build
