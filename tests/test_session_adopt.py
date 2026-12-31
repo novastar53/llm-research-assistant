@@ -52,7 +52,10 @@ def agents(tmp_path, monkeypatch):
 
             def run(*argv, error=None, cwd=folder):
                 cmd = shlex.join([sys.executable, "-m", "scientist.cli", *argv])
-                process.stdin.write(f"(cd {shlex.quote(str(cwd))} && {cmd}); echo status=$?\n")
+                # Bash 3.2 can retain a subshell with the same executable
+                # name as the fake agent. Replace it explicitly so only the
+                # persistent test process represents Codex or Claude.
+                process.stdin.write(f"(cd {shlex.quote(str(cwd))} && exec {cmd}); echo status=$?\n")
                 process.stdin.flush()
                 assert select.select([process.stdout], [], [], 20)[0]
                 output = ""
@@ -66,6 +69,12 @@ def agents(tmp_path, monkeypatch):
                     assert line == "status=1\n" and error in output, output
                     return
                 assert line == "status=0\n", output
+                if "adopt" in argv:
+                    markers = list(SessionStore().root.glob(".adopt-*"))
+                    assert any(m.name.startswith(f".adopt-{process.pid}-") for m in markers), (
+                        process.pid,
+                        markers,
+                    )
                 return json.loads(output)
 
             run.stop = stop
