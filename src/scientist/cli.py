@@ -23,7 +23,7 @@ from . import session_cli
 from .errors import InvalidArgumentError, ScientistError
 
 if TYPE_CHECKING:
-    from .models import NewExperiment
+    from .models import Experiment, NewExperiment
     from .repository import ResearchRepository
 
 MERGE_EPILOG = """\
@@ -150,6 +150,13 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
         required=True,
         help="the parent whose tree the child inherits; must be one of the parents",
     )
+
+    for command in (p_create, p_extend, p_split, p_merge):
+        command.add_argument(
+            "--workspace",
+            action="store_true",
+            help="prepare a separate saved session and worktree per new branch",
+        )
 
     for command in (p_create, p_extend, p_merge):
         command.add_argument(
@@ -279,6 +286,71 @@ def _load_specs(path: str) -> list[NewExperiment]:
         raise InvalidArgumentError(f"specs file {path!r} failed validation: {exc}") from exc
 
 
+def _experiment_command(args: argparse.Namespace) -> int:
+    from .models import NewExperiment
+    from .repository import ResearchRepository
+
+    if args.command == "split":
+        specs = _load_specs(args.specs)
+    else:
+        try:
+            specs = [
+                NewExperiment(
+                    id=args.id,
+                    title=args.title,
+                    description=args.description,
+                    status=args.status,
+                    tags=args.tag,
+                    external_references=[json.loads(item) for item in args.external_reference],
+                )
+            ]
+        except ValueError as exc:
+            raise InvalidArgumentError(f"invalid experiment or external reference: {exc}") from exc
+
+    if any(not spec.title.strip() for spec in specs):
+        raise InvalidArgumentError("title must not be blank")
+
+    def publish(repo: ResearchRepository) -> list[Experiment]:
+        if args.command == "split":
+            return repo.split_experiment(args.parent, specs, parent_commit=args.parent_commit)
+        if args.command == "create":
+            return [repo.create_experiment(specs[0], base=args.base)]
+        if args.command == "extend":
+            return [repo.extend_experiment(args.parent, specs[0], parent_commit=args.parent_commit)]
+        return [repo.merge_experiments(args.parents, specs[0], base_parent_id=args.base_parent)]
+
+    if args.workspace:
+        from .experiment_workspaces import publish_with_workspaces
+
+        source_id = session_cli.session_id(args)
+        # An independent, explicit filesystem path also works if the optional
+        # alias file is unavailable. Bound sessions still verify their mapping.
+        needs_config = source_id or not args.repo or _alias_candidate(args.repo)
+        paths = _configured_paths(args.repos) if needs_config else {}
+        path, alias = _target(args, paths=paths)
+        # Only infer an alias for an independent invocation with no explicit
+        # target. An explicit path selects standalone Explorer mode.
+        if args.repo is None and source_id is None:
+            directory = Path(path).resolve()
+            matches = [name for name, root in paths.items() if root == directory]
+            if len(matches) > 1:
+                raise InvalidArgumentError("Multiple aliases match. Specify --repo @ALIAS.")
+            alias = matches[0] if matches else None
+        rows = publish_with_workspaces(Path(path), alias, paths, source_id, specs, publish)
+    else:
+        path, _ = _target(args)
+        rows = [e.model_dump(mode="json") for e in publish(ResearchRepository(path))]
+    print(json.dumps(rows if args.command == "split" else rows[0], indent=2))
+    if any("workspace_error" in row for row in rows):
+        print(
+            "Branches created. Some workspaces need attention. Inspect the reported sessions "
+            "and Git worktrees before retrying checkout. Do not repeat branch creation.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def _configured_paths(config: Path | None) -> dict[str, Path]:
     # An inherited mapping is a default for alias lookups only. Keeping it
     # separate from args.repos preserves checkout-relative and path commands.
@@ -321,6 +393,10 @@ def _serve_paths(args: argparse.Namespace) -> str | dict[str, Path]:
     return _configured_paths(args.repos) or "."
 
 
+def _alias_candidate(name: str) -> bool:
+    return name.startswith("@") or bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name))
+
+
 def _target(
     args: argparse.Namespace, *, paths: dict[str, Path] | None = None
 ) -> tuple[str | Path, str | None]:
@@ -331,7 +407,7 @@ def _target(
         return ".", None
     explicit = name.startswith("@")
     alias = name[1:] if explicit else name
-    if explicit or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name):
+    if _alias_candidate(name):
         if paths is None:
             paths = _configured_paths(args.repos)
         if alias in paths:
@@ -458,7 +534,6 @@ def main(argv: Sequence[str] | None = None, *, static_dir: Path | None = None) -
                 raise InvalidArgumentError("repos lists all aliases, omit --repo")
             print(json.dumps(_configured_paths(args.repos), default=str, indent=2))
             return 0
-        from .models import NewExperiment
         from .repository import ResearchRepository
 
         if args.command == "canvas":
@@ -472,17 +547,8 @@ def main(argv: Sequence[str] | None = None, *, static_dir: Path | None = None) -
             print(json.dumps(canvas(selected, args.aliases), indent=2, ensure_ascii=False))
             return 0
 
-        if args.command in {"create", "extend", "merge"}:
-            from pydantic import TypeAdapter
-
-            from .models import ExternalReferences
-
-            try:
-                references = TypeAdapter(ExternalReferences).validate_python(
-                    [json.loads(item) for item in args.external_reference]
-                )
-            except ValueError as exc:
-                raise InvalidArgumentError(f"invalid external reference: {exc}") from exc
+        if args.command in {"create", "extend", "split", "merge"}:
+            return _experiment_command(args)
 
         path, alias = _target(args)
         if args.command in {"runpod", "sweep"}:
@@ -533,52 +599,6 @@ def main(argv: Sequence[str] | None = None, *, static_dir: Path | None = None) -
             print(json.dumps(report, indent=2, ensure_ascii=False))
         elif args.command == "graph":
             print(repo.get_graph().model_dump_json(indent=2))
-        elif args.command == "create":
-            experiment = repo.create_experiment(
-                NewExperiment(
-                    id=args.id,
-                    title=args.title,
-                    description=args.description,
-                    status=args.status,
-                    tags=args.tag,
-                    external_references=references,
-                ),
-                base=args.base,
-            )
-            print(experiment.model_dump_json(indent=2))
-        elif args.command == "extend":
-            experiment = repo.extend_experiment(
-                args.parent,
-                NewExperiment(
-                    id=args.id,
-                    title=args.title,
-                    description=args.description,
-                    status=args.status,
-                    tags=args.tag,
-                    external_references=references,
-                ),
-                parent_commit=args.parent_commit,
-            )
-            print(experiment.model_dump_json(indent=2))
-        elif args.command == "split":
-            experiments = repo.split_experiment(
-                args.parent, _load_specs(args.specs), parent_commit=args.parent_commit
-            )
-            print(json.dumps([e.model_dump(mode="json") for e in experiments], indent=2))
-        elif args.command == "merge":
-            experiment = repo.merge_experiments(
-                args.parents,
-                NewExperiment(
-                    id=args.id,
-                    title=args.title,
-                    description=args.description,
-                    status=args.status,
-                    tags=args.tag,
-                    external_references=references,
-                ),
-                base_parent_id=args.base_parent,
-            )
-            print(experiment.model_dump_json(indent=2))
         elif args.command == "run":
             from . import runner
 

@@ -181,6 +181,12 @@ def _create(
             raise InvalidArgumentError("workspace storage must be outside existing checkouts")
         if branch and row["branch"] == branch:
             return _claim(store, item, git, path.parent, rows, row, commit)
+    current = _add_checkout(git, path, branch, commit)
+    _bind_managed(store, item, path, current)
+    return {**current, "session_id": item.id, "created": True}
+
+
+def _add_checkout(git: Git, path: Path, branch: str | None, commit: str):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = [str(path), branch] if branch else ["--detach", str(path), commit]
     try:
@@ -194,12 +200,18 @@ def _create(
     current = _inspect(git, path, _inventory(git, path.parent))
     if current["branch"] != branch or current["commit"] != commit:
         raise SessionConflict(f"target changed during checkout; inspect preserved workspace {path}")
-    _bind_managed(store, item, path, current)
-    return {**current, "session_id": item.id, "created": True}
+    return current
 
 
 def _bind_managed(store: SessionStore, item: Session, path: Path, current: dict[str, Any]):
     """Persist the verified target before returning a checkout to any caller."""
+    with store.locked():
+        require_workspace_access(store, item)
+        _save_managed_claim(store, item, path, current)
+
+
+def _save_managed_claim(store: SessionStore, item: Session, path: Path, current: dict[str, Any]):
+    """Caller holds the session guard and store lock and has verified ownership."""
     claim = ExistingWorkspace(
         path=str(path),
         branch=current["branch"],
@@ -207,17 +219,15 @@ def _bind_managed(store: SessionStore, item: Session, path: Path, current: dict[
         storage="session",
         snapshot=current["commit"] if current["detached"] else None,
     )
-    with store.locked():
-        if store.read(item.id) != item:
-            raise SessionConflict(
-                "session changed during checkout; verify and retry workspace creation"
-            )
-        require_workspace_access(store, item)
-        for owner in _owners(store.list(strict=True), path, path.parent, claim.directory_id):
-            if owner.id != item.id:
-                raise SessionConflict(f"workspace already reserved by session {owner.id}")
-        store.save_claim(item.id, claim)
-        item.existing_workspace = claim
+    if not item.same_workspace_context(store.read(item.id)):
+        raise SessionConflict(
+            "session changed during checkout; verify and retry workspace creation"
+        )
+    for owner in _owners(store.list(strict=True), path, path.parent, claim.directory_id):
+        if owner.id != item.id:
+            raise SessionConflict(f"workspace already reserved by session {owner.id}")
+    store.save_claim(item.id, claim)
+    item.existing_workspace = claim
 
 
 def _assess(
