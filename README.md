@@ -272,6 +272,30 @@ From the repository root, run `make run` to build and launch
 `build/Research Explorer.app`. Keep this checkout in place. You can pin the
 app to your Dock. Monitoring is enabled by default for a new preferences profile.
 
+To use the development build from independently launched coding agents,
+run `make links` once from the checkout. It builds the app if needed and
+links the Scientist CLI, Codex skill and Claude Code skill to that build.
+It leaves the app closed if it was closed.
+
+```bash
+make links
+~/.local/bin/scientist session adopt --help
+~/.local/bin/scientist workspace inspect --help
+```
+
+The command creates missing [agent links](#connect-a-local-coding-agent)
+and switches links from Research Explorer in `/Applications` or
+`~/Applications`, even if that copy is gone. Links already pointing here
+stay in place. A file, directory or unrelated link at any destination
+blocks setup before any links change. Inspect the reported path and rerun
+`make links` after resolving the conflict.
+
+Before switching links, setup runs both help commands above through the
+development launcher and stages the links in their destination directories.
+If a switch fails, setup tries to restore the previous links and reports
+any path it could not restore. No shell profile changes are needed if
+`~/.local/bin` is already on your PATH.
+
 After merging a PR, the usual update is
 
 ```bash
@@ -280,6 +304,10 @@ make restart
 ```
 
 Restart quits only this checkout’s app and waits for its server to stop.
+The links follow rebuilds automatically. Restart warns about links to an
+installed copy and leaves them untouched. After `make clean`, rebuild the
+app to restore the link targets. An already running agent may need to
+reread its instructions.
 Named sessions survive the restart. Running experiment jobs continue independently.
 For frontend-only changes, use `make frontend` and press **⌘R** in Explorer.
 
@@ -287,6 +315,7 @@ For frontend-only changes, use `make frontend` and press **⌘R** in Explorer.
 |---|---|
 | `make` or `make app` | Build the development app without launching it |
 | `make run` | Build if needed and open the app |
+| `make links` | Build if needed and point the CLI and both agent skills at this checkout’s app |
 | `make stop` / `make restart` | Quit this checkout’s app / quit, rebuild and reopen |
 | `make backend` | Sync the editable Python environment from the lockfile |
 | `make frontend` | Restore npm dependencies if needed and build the UI |
