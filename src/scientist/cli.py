@@ -505,7 +505,9 @@ def main(argv: Sequence[str] | None = None, *, static_dir: Path | None = None) -
     args = build_parser(client_only=client_only).parse_args(argv)
     previous = {}
     try:
-        if args.command != "serve" and not (args.command == "session" and args.action == "adopt"):
+        if args.command != "serve" and not (
+            args.command == "session" and args.action in {"adopt", "detach"}
+        ):
             from .agent_process import adopted_environment
 
             binding = adopted_environment()

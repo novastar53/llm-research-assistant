@@ -35,7 +35,11 @@ and `--session SESSION_ID` for a specific session. Verify `scientist context`
 and `scientist workspace inspect` afterward. Report the ID, branch, commit
 and any local changes separately from saved evidence. Preserve the existing
 files. Stop on any ownership or process conflict. Do not adopt automatically
-on startup or to answer a research question.
+on startup or to answer a research question. Local Codex desktop root
+conversations may also adopt. Before ending an explicitly registered desktop
+conversation, after all writes stop, run `scientist session detach` only
+when the researcher requests release. Never assume idle means detached.
+Do not reuse a different conversation's identifiers or remove ownership files.
 
 Explicit user targets win. For “this experiment” use `research.focus` or
 the sole selected experiment. Compare all relevant `research.selected` pins.

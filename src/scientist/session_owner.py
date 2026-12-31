@@ -65,6 +65,18 @@ def _probe(store: SessionStore, item: Session) -> bytes | None:
         unlocked = _try_lock(fd, fcntl.LOCK_SH)
         label, _, rest = os.read(fd, 256).partition(b"\n")
         token, _, identity = rest.partition(b"\n")
+        if identity.startswith(b"desktop:"):
+            from .agent_process import DESKTOP_ID
+
+            if (
+                label != b"codex"
+                or not re.fullmatch(b"[a-f0-9]{32}", token)
+                or not re.fullmatch(DESKTOP_ID.encode(), identity[len(b"desktop:") :])
+            ):
+                raise InvalidArgumentError("Cannot verify desktop ownership.")
+            # A desktop conversation can be idle with no dedicated OS process.
+            # This persistent reservation is released explicitly.
+            return label + b"\n" + token
         if not identity:
             # Managed launches and older launchers rely on the kernel lock.
             return None if unlocked else label + b"\n" + token
@@ -87,12 +99,30 @@ def _probe(store: SessionStore, item: Session) -> bytes | None:
         os.close(fd)
 
 
+def desktop_record(store: SessionStore, item: Session) -> tuple[str, str] | None:
+    """Read a verified desktop record while holding the store lock."""
+    from .agent_process import DESKTOP_ID
+
+    try:
+        fd = _open(store.root / item.id, create=False)
+    except FileNotFoundError:
+        return None
+    try:
+        raw = os.read(fd, 256)
+    finally:
+        os.close(fd)
+    match = re.fullmatch(rb"codex\n([a-f0-9]{32})\ndesktop:(" + DESKTOP_ID.encode() + rb")", raw)
+    return (match[1].decode(), match[2].decode()) if match else None
+
+
 def require_detached(store: SessionStore, item: Session) -> None:
     state = ownership(store, item)["state"]
     if state == "unknown":
         raise SessionConflict("Cannot verify agent ownership. Check session storage.")
     if state == "attached":
-        raise SessionConflict("An agent is attached. Exit that agent first.")
+        raise SessionConflict(
+            "An agent is attached. Exit that agent first, or detach its desktop conversation."
+        )
 
 
 def require_workspace_access(store: SessionStore, item: Session) -> None:

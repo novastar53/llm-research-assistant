@@ -9,19 +9,20 @@ import secrets
 import select
 import subprocess
 import sys
+import tempfile
 from contextlib import suppress
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from . import adoption_watch
-from .agent_process import Agent, binding, current_agent
+from .agent_process import Agent, DesktopAgent, binding, current_agent
 from .errors import InvalidArgumentError
 from .experiment_workspaces import _capacity
 from .git import Git, resolve_git_dir
 from .repository import ResearchRepository
 from .session_cli import session_id
-from .session_owner import SessionConflict, _open, require_detached
+from .session_owner import SessionConflict, _open, desktop_record, require_detached
 from .session_store import ExistingWorkspace, Research, Session, SessionStore
 from .workspaces import (
     _assess,
@@ -94,6 +95,66 @@ def _start_watch(store: SessionStore, agent: Agent, item: Session, config: Path 
             proc.stdout.close()
     finally:
         os.close(fd)
+
+
+def _start_desktop(store: SessionStore, agent: DesktopAgent, item: Session, config: Path | None):
+    """Commit a durable reservation under the same store and workspace locks."""
+    token = secrets.token_hex(16)
+    data = {
+        "id": item.id,
+        "token": token,
+        "config": str(config.expanduser().absolute()) if config else None,
+    }
+    # Publish the hint first. A crash before the record is committed leaves
+    # only a recoverable hint, never an ownerless persistent reservation.
+    marker_temp = temp = None
+    published = False
+    try:
+        with tempfile.NamedTemporaryFile(dir=store.root, delete=False) as marker:
+            marker_temp = Path(marker.name)
+            marker.write(json.dumps(data).encode())
+            marker.flush()
+            os.fsync(marker.fileno())
+        os.link(marker_temp, agent.marker)  # Atomic, exclusive publication.
+        published = True
+        with tempfile.NamedTemporaryFile(dir=store.root / item.id, delete=False) as staging:
+            temp = Path(staging.name)
+            staging.write(f"codex\n{token}\ndesktop:{agent.thread}".encode())
+            staging.flush()
+            os.fsync(staging.fileno())
+        os.replace(temp, store.root / item.id / "agent.lock")
+    except BaseException:
+        if desktop_record(store, item) != (token, agent.thread):
+            if published:
+                agent.marker.unlink(missing_ok=True)
+            raise
+    finally:
+        for path in (marker_temp, temp):
+            if path is not None:
+                path.unlink(missing_ok=True)
+
+
+def detach_desktop(args: argparse.Namespace) -> dict:
+    if args.repo or args.repos:
+        raise InvalidArgumentError("A desktop conversation already identifies its repository.")
+    agent = current_agent()
+    if not isinstance(agent, DesktopAgent):
+        raise InvalidArgumentError("Run session detach from the owning Codex desktop conversation.")
+    store = SessionStore()
+    with store.locked():
+        env = binding(store, agent)
+        key = env.get("SCIENTIST_SESSION")
+        if not key or (args.session is not None and args.session != key):
+            raise SessionConflict("This conversation does not own the requested session.")
+        item = store.read(key)
+        with store.workspace_guard(key):
+            if desktop_record(store, item) != (env["SCIENTIST_ATTACHMENT_ID"], agent.thread):
+                raise SessionConflict("Desktop ownership changed.")
+            # Keep the session, workspace and research pins. Remove only the
+            # reservation, so another agent may adopt the same checkout.
+            (store.root / key / "agent.lock").unlink()
+            agent.marker.unlink(missing_ok=True)
+        return {"id": key, "ownership": {"state": "detached"}}
 
 
 def _check_managed(root: Path, key: str, source: Path, rows: list[dict]) -> None:
@@ -184,7 +245,10 @@ def _register(args, agent, store, repo, alias, paths, claim, row, root, saved):
                 if not item.existing_workspace:
                     store.save_claim(item.id, claim)
                 if not active:
-                    _start_watch(store, agent, item, args.repos)
+                    if isinstance(agent, DesktopAgent):
+                        _start_desktop(store, agent, item, args.repos)
+                    else:
+                        _start_watch(store, agent, item, args.repos)
             except BaseException:
                 if not key:
                     store.remove_guarded(item.id)
@@ -216,7 +280,10 @@ def adopt(args: argparse.Namespace) -> dict:
         raise SessionConflict("Existing SCIENTIST_SESSION conflicts with --session.")
     agent = current_agent()
     if not agent:
-        raise InvalidArgumentError("Run session adopt inside a local Codex or Claude CLI.")
+        raise InvalidArgumentError(
+            "Run session adopt inside a local Codex or Claude CLI or a root Codex desktop "
+            "conversation with valid thread and session IDs."
+        )
     store = SessionStore()
     root = _storage(store)
     if agent.marker.exists() and not args.repos:

@@ -43,6 +43,8 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
     adopt.add_argument("--name", help="name for a new session (default: experiment ID)")
     adopt.add_argument("--experiment", help="require this experiment branch")
     adopt.add_argument("--session", help="require this saved session ID")
+    detach = actions.add_parser("detach", help="release this Codex desktop conversation")
+    detach.add_argument("--session", help="require this saved session ID")
     for action in ("create", "list", "attach", "close"):
         cmd = actions.add_parser(action)
         cmd.add_argument("--port", type=int, default=argparse.SUPPRESS)
@@ -206,6 +208,10 @@ def run(args: argparse.Namespace) -> None:
         from .session_adopt import adopt
 
         result = adopt(args)
+    elif args.command == "session" and args.action == "detach":
+        from .session_adopt import detach_desktop
+
+        result = detach_desktop(args)
     elif args.command == "session" and args.action == "create":
         if args.repos:
             raise InvalidArgumentError("use the running Explorer's repository mapping")

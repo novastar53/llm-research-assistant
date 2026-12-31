@@ -1,5 +1,6 @@
 """Run independent CLI stand-ins across multiple shell calls, without model access."""
 
+import argparse
 import json
 import os
 import select
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack
+from pathlib import Path
 
 import pytest
 from conftest import add_experiment, run_git
@@ -23,12 +25,12 @@ from scientist.session_store import SessionStore
 @pytest.fixture
 def agents(tmp_path, monkeypatch):
     for key in list(os.environ):
-        if key.startswith("SCIENTIST_"):
+        if key.startswith("SCIENTIST_") or key in {"CODEX_THREAD_ID", "CODEX_SESSION_ID"}:
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path.resolve() / "state with spaces"))
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(sys.path))
-    for name in ("codex", "claude"):
+    for name in ("codex", "claude", "codex-exec-server"):
         shutil.copy("/bin/bash", tmp_path / name)
     with ExitStack() as stack:
 
@@ -50,8 +52,17 @@ def agents(tmp_path, monkeypatch):
 
             stack.callback(stop)
 
-            def run(*argv, error=None, cwd=folder):
-                cmd = shlex.join([sys.executable, "-m", "scientist.cli", *argv])
+            def run(*argv, error=None, cwd=folder, thread=None, session=None, executor=False):
+                labels = []
+                if thread is not None:
+                    labels = [
+                        "env",
+                        f"CODEX_THREAD_ID={thread}",
+                        f"CODEX_SESSION_ID={session or thread}",
+                    ]
+                cmd = shlex.join([*labels, sys.executable, "-m", "scientist.cli", *argv])
+                if executor:
+                    cmd = shlex.join([str(tmp_path / "codex-exec-server"), "-c", cmd + "; exit $?"])
                 # Bash 3.2 can retain a subshell with the same executable
                 # name as the fake agent. Replace it explicitly so only the
                 # persistent test process represents Codex or Claude.
@@ -69,7 +80,7 @@ def agents(tmp_path, monkeypatch):
                     assert line == "status=1\n" and error in output, output
                     return
                 assert line == "status=0\n", output
-                if "adopt" in argv:
+                if "adopt" in argv and thread is None:
                     markers = list(SessionStore().root.glob(".adopt-*"))
                     assert any(m.name.startswith(f".adopt-{process.pid}-") for m in markers), (
                         process.pid,
@@ -432,3 +443,207 @@ def test_versioned_claude_launcher(repo, agents, tmp_path):
     assert run("context")["id"] == adopted["id"]
     run.stop()
     detached(adopted["id"])
+
+
+ROOT_A = "00000000-0000-7000-8000-000000000001"
+ROOT_B = "00000000-0000-7000-8000-000000000002"
+
+
+def test_desktop_adoption_is_per_conversation(repo, agents):
+    tree = linked(repo, "one")
+    other = linked(repo, "two")
+    (tree / "untracked.txt").write_text("preserve")
+    before = run_git(tree, "status", "--porcelain")
+    shared = agents(tree, "codex", "app-server")
+    first = shared("session", "adopt", thread=ROOT_A)
+    key = first["id"]
+    assert first["workspace"]["dirty"]
+    assert shared("context", thread=ROOT_A)["id"] == key
+    assert shared("workspace", "inspect", thread=ROOT_A)["session_id"] == key
+    assert not shared("session", "adopt", thread=ROOT_A)["created"]
+    assert shared("context", thread=ROOT_B)["id"] is None
+    shared("session", "adopt", thread=ROOT_B, error="attached")
+    shared("session", "adopt", thread=ROOT_A, cwd=other, error="already attached")
+    second = shared("session", "adopt", thread=ROOT_B, cwd=other)
+    assert second["id"] != key
+    shared("session", "detach", "--session", key, thread=ROOT_B, error="does not own")
+    # Subagent labels and malformed IDs cannot seize or detach a root session.
+    shared("session", "adopt", thread=ROOT_B, session=ROOT_A, error="inside a local")
+    shared("session", "adopt", thread="../bad", error="inside a local")
+    shared("session", "detach", thread=ROOT_B, session=ROOT_A, error="owning Codex")
+    with serve(repo) as (client, _):
+        assert state(client, key) == {"state": "attached", "agent": "codex"}
+        assert client.post(CREATE + "/close?session=" + key, json={}).status_code == 409
+    cli = agents(tree, "claude")
+    cli("session", "adopt", error="attached")
+    # Owner persists after a shared server exits/restarts. No time-based takeover.
+    shared.stop()
+    restarted = agents(tree, "codex", "app-server")
+    assert restarted("context", thread=ROOT_A)["id"] == key
+    assert restarted("session", "detach", thread=ROOT_A)["ownership"]["state"] == "detached"
+    assert restarted("context", thread=ROOT_A)["id"] is None
+    assert restarted("context", thread=ROOT_B, cwd=other)["id"] == second["id"]
+    assert cli("session", "adopt")["id"] == key
+    assert run_git(tree, "status", "--porcelain") == before
+    cli.stop()
+    detached(key)
+    restarted("session", "detach", thread=ROOT_B, cwd=other)
+    detached(second["id"])
+
+
+def test_desktop_labels_alone_do_not_grant_ownership(repo, agents, monkeypatch):
+    from scientist.cli import main
+
+    tree = linked(repo, "one")
+    shared = agents(tree, "codex", "app-server")
+    key = shared("session", "adopt", thread=ROOT_A)["id"]
+    monkeypatch.chdir(tree)
+    monkeypatch.setenv("CODEX_THREAD_ID", ROOT_A)
+    monkeypatch.setenv("CODEX_SESSION_ID", ROOT_A)
+    # Model-free test runner is not a Codex server descendant.
+    from scientist import agent_process
+
+    monkeypatch.setattr(agent_process, "_process", lambda pid: (1, "1", "bash", ""))
+    assert main(["session", "detach", "--session", key]) == 1
+    assert shared("context", thread=ROOT_A)["id"] == key
+    shared("session", "detach", thread=ROOT_A)
+
+
+def test_racing_desktop_conversations_get_one_claim(repo, agents):
+    from concurrent.futures import ThreadPoolExecutor
+
+    tree = linked(repo, "race")
+    contenders = [(agents(tree, "codex", "app-server"), thread) for thread in (ROOT_A, ROOT_B)]
+
+    def claim(contender):
+        run, thread = contender
+        try:
+            return run("session", "adopt", thread=thread)
+        except AssertionError as exc:
+            assert "An agent is attached" in str(exc)
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(claim, contenders))
+    (index,) = [i for i, result in enumerate(results) if result]
+    run, thread = contenders[index]
+    key = results[index]["id"]
+    assert [item.id for item in SessionStore().list(strict=True)] == [key]
+    assert run("context", thread=thread)["id"] == key
+    run("session", "detach", thread=thread)
+    detached(key)
+
+
+@pytest.mark.parametrize("thread", [None, ROOT_A])
+def test_foreground_cli_with_executor_keeps_process_ownership(repo, agents, thread):
+    tree = linked(repo, "executor")
+    foreground = agents(tree)
+    key = foreground("session", "adopt", thread=thread, executor=True)["id"]
+    store = SessionStore()
+    assert (
+        (store.root / key / "agent.lock")
+        .read_text()
+        .splitlines()[-1]
+        .startswith(f"{foreground.pid}:")
+    )
+    assert foreground("context", thread=thread, executor=True)["id"] == key
+    assert not list(store.root.glob(".adopt-desktop-*"))
+    foreground.stop()
+    detached(key)
+
+
+def test_desktop_app_server_behind_executor(repo, agents):
+    tree = linked(repo, "executor")
+    shared = agents(tree, "codex", "app-server")
+    key = shared("session", "adopt", thread=ROOT_A, executor=True)["id"]
+    assert shared("context", thread=ROOT_A, executor=True)["id"] == key
+    shared("session", "detach", thread=ROOT_A, executor=True)
+    detached(key)
+
+
+def test_standalone_executor_requires_valid_root_labels(monkeypatch):
+    from scientist import agent_process
+    from scientist.agent_process import DesktopAgent
+
+    monkeypatch.setattr(agent_process.os, "getppid", lambda: 42)
+    monkeypatch.setattr(agent_process, "_process", lambda pid: (1, "1", "codex-exec-server", ""))
+    monkeypatch.setenv("CODEX_THREAD_ID", ROOT_A)
+    monkeypatch.setenv("CODEX_SESSION_ID", ROOT_A)
+    assert agent_process.current_agent() == DesktopAgent(ROOT_A)
+    monkeypatch.setenv("CODEX_SESSION_ID", ROOT_B)
+    assert agent_process.current_agent() is None
+
+
+@pytest.mark.parametrize("replacement_desktop", [True, False])
+def test_interrupted_desktop_detach_recovers_superseded_hint(
+    repo, agents, monkeypatch, replacement_desktop
+):
+    from scientist import session_adopt
+    from scientist.agent_process import DesktopAgent
+    from scientist.errors import ScientistError
+
+    tree = linked(repo, "first")
+    other = linked(repo, "second")
+    first = agents(tree, "codex", "app-server")
+    key = first("session", "adopt", thread=ROOT_A)["id"]
+    agent = DesktopAgent(ROOT_A)
+    store = SessionStore()
+    unlink = Path.unlink
+
+    def fail_hint(path, *args, **kwargs):
+        if path == agent.marker:
+            raise OSError("interrupted detach")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session_adopt, "current_agent", lambda: agent)
+        patch.setattr(Path, "unlink", fail_hint)
+        with pytest.raises(ScientistError):
+            session_adopt.detach_desktop(argparse.Namespace(repo=None, repos=None, session=None))
+    assert agent.marker.exists()
+    detached(key)
+
+    if replacement_desktop:
+        second = agents(tree, "codex", "app-server")
+        labels = {"thread": ROOT_B}
+    else:
+        second = agents(tree, "claude")
+        labels = {}
+    assert second("session", "adopt", **labels)["id"] == key
+    record = (store.root / key / "agent.lock").read_bytes()
+    # An ordinary read may not silently switch away from a lost binding.
+    first("context", thread=ROOT_A, error="no longer owns")
+    new_key = first("session", "adopt", thread=ROOT_A, cwd=other)["id"]
+    assert new_key != key
+    assert first("context", thread=ROOT_A, cwd=other)["id"] == new_key
+    assert second("context", **labels)["id"] == key
+    assert (store.root / key / "agent.lock").read_bytes() == record
+    first("session", "detach", thread=ROOT_A, cwd=other)
+    if replacement_desktop:
+        second("session", "detach", **labels)
+    else:
+        second.stop()
+    detached(key)
+
+
+def test_desktop_hint_token_mismatch_for_same_conversation_fails_closed(repo, agents):
+    from scientist.agent_process import DesktopAgent
+
+    tree = linked(repo, "first")
+    shared = agents(tree, "codex", "app-server")
+    key = shared("session", "adopt", thread=ROOT_A)["id"]
+    marker = DesktopAgent(ROOT_A).marker
+    original = marker.read_bytes()
+    data = json.loads(original)
+    data["token"] = "0" * 32 if data["token"] != "0" * 32 else "1" * 32
+    marker.write_text(json.dumps(data))
+    try:
+        shared("session", "adopt", thread=ROOT_A, error="no longer owns")
+        assert marker.read_text() == json.dumps(data)
+        with SessionStore().locked():
+            store = SessionStore()
+            assert ownership(store, store.read(key))["state"] == "attached"
+    finally:
+        marker.write_bytes(original)
+    shared("session", "detach", thread=ROOT_A)
+    detached(key)
