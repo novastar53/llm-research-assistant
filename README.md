@@ -1321,8 +1321,10 @@ For a reserved session, use **Attach agent…** or **Manage sessions**.
 Close a session to release its checkout without deleting files. The **Unused
 workspaces** view offers separately confirmed cleanup. Availability is a
 preview, not an ownership guarantee; launch rechecks under the Git/session
-locks. Same-user local activity checks do not prove an idle unregistered agent
-has stopped. Register independent agents with `scientist session adopt` before
+locks. Reattachment to an existing reserved checkout also checks for detected
+local activity. A worktree containing a separately configured repository is
+protected against automatic allocation and reattachment. Same-user local
+activity checks do not prove an idle unregistered agent has stopped. Register independent agents with `scientist session adopt` before
 attempting reuse. Detached historical snapshots remain supported as read-only
 evidence, and are not writable experiment branch reservations.
 

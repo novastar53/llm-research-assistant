@@ -16,6 +16,7 @@ from .workspace_activity import local_activity
 from .workspaces import (
     _assess,
     _branch_claims,
+    _configured_checkout,
     _identity,
     _inventory,
     _linked_checkout,
@@ -40,7 +41,7 @@ def branch_workspaces(
     for row in rows:
         if row["branch"]:
             by_branch.setdefault(row["branch"], []).append(row)
-    bound = {Path(item.directory) for item in sessions} | {p.resolve() for p in protected}
+    bound = {Path(item.directory) for item in sessions}
     activity = None
     result = []
     for node in repo.list_experiments():
@@ -93,6 +94,18 @@ def branch_workspaces(
             except (OSError, ValueError, ScientistError, subprocess.TimeoutExpired):
                 entry.update(state="blocked", reason="Cannot verify saved checkout.")
                 continue
+            if state == "detached":
+                if _configured_checkout(path, protected):
+                    entry.update(
+                        state="blocked", reason="A configured repository uses this checkout."
+                    )
+                    continue
+                if activity is None:
+                    activity = local_activity()
+                entry["activity"] = activity.status(path)
+                if entry["activity"] == "in_use":
+                    entry.update(state="blocked", reason="A local process is using this checkout.")
+                    continue
             entry["state"] = "occupied" if state == "attached" else "reserved"
             continue
         if not matches:
@@ -101,7 +114,7 @@ def branch_workspaces(
         try:
             if row["commit"] != node.commit:
                 raise ValueError("branch changed")
-            check = _assess(git, row, rows, root, bound)
+            check = _assess(git, row, rows, root, bound, protected=protected)
             if check["blocked"]:
                 entry.update(state="blocked", reason=check["blocked"])
                 continue

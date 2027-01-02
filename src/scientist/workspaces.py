@@ -218,6 +218,7 @@ def _create(
     experiment: str,
     revision: str | None,
     repo: ResearchRepository,
+    protected: tuple[Path, ...] = (),
 ):
     if not (item.git_directory_id or item.research.experiments or item.research.pinned_excerpts):
         raise SessionConflict(
@@ -231,6 +232,8 @@ def _create(
         current = _inspect_session(store, item, git, path, rows)
         if current["branch"] != branch or current["commit"] != commit:
             raise SessionConflict("session already has a different workspace; use another session")
+        if _configured_checkout(Path(current["path"]), protected):
+            raise CheckoutConflict("A configured repository uses this checkout.")
         if not item.existing_workspace:
             _bind_managed(store, item, path, current)
         return {**current, "created": False}
@@ -242,7 +245,9 @@ def _create(
         if path.is_relative_to(row["path"]):
             raise InvalidArgumentError("workspace storage must be outside existing checkouts")
         if branch and row["branch"] == branch:
-            return _claim(store, item, git, path.parent, rows, row, commit)
+            return _claim(store, item, git, path.parent, rows, row, commit, protected)
+    if _configured_checkout(path, protected):
+        raise CheckoutConflict("A configured repository uses this checkout.")
     current = _add_checkout(git, path, branch, commit)
     _bind_managed(store, item, path, current)
     return {**current, "session_id": item.id, "created": True}
@@ -292,6 +297,10 @@ def _save_managed_claim(store: SessionStore, item: Session, path: Path, current:
     item.existing_workspace = claim
 
 
+def _configured_checkout(path: Path, protected: tuple[Path, ...]) -> bool:
+    return any(folder.resolve().is_relative_to(path) for folder in protected)
+
+
 def _assess(
     git: Git,
     row: dict[str, Any],
@@ -300,6 +309,7 @@ def _assess(
     bound: set[Path],
     *,
     in_place: bool = False,
+    protected: tuple[Path, ...] = (),
 ) -> dict[str, Any]:
     """Screen for initial reuse. The owning session can keep its own later edits."""
     path = Path(row["path"])
@@ -316,6 +326,8 @@ def _assess(
         return {"blocked": "not an experiment branch"}
     if path.resolve() != path:
         return {"blocked": "non-canonical checkout path"}
+    if _configured_checkout(path, protected):
+        return {"blocked": "configured repository uses this checkout"}
     if any(folder.is_relative_to(path) for folder in bound):
         return {"blocked": "saved session uses this checkout as its repository"}
     if root.is_relative_to(path) or any(
@@ -385,7 +397,7 @@ def _operation_in_progress(linked: Git) -> bool:
     return any(os.path.lexists(linked.git_dir / marker) for marker in markers)
 
 
-def _list(git: Git, root: Path, store: SessionStore, audit: bool):
+def _list(git: Git, root: Path, store: SessionStore, audit: bool, protected: tuple[Path, ...] = ()):
     rows = _inventory(git, root)
     sessions = store.list(strict=True)
     has_claims = any(s.existing_workspace for s in sessions)
@@ -419,7 +431,9 @@ def _list(git: Git, root: Path, store: SessionStore, audit: bool):
                 if not reason and claims.get(row["branch"]) and not owners:
                     reason = "branch reserved by another session"
                 row["reuse"] = (
-                    {"blocked": reason} if reason else _assess(git, row, rows, root, bound)
+                    {"blocked": reason}
+                    if reason
+                    else _assess(git, row, rows, root, bound, protected=protected)
                 )
                 if not row["reuse"]["blocked"]:
                     if activity is None:
@@ -480,6 +494,7 @@ def _claim(
     rows: list[dict[str, Any]],
     row: dict[str, Any],
     commit: str,
+    protected: tuple[Path, ...] = (),
 ):
     """Reserve a pre-existing checkout without changing the working tree or Git locks."""
     source = Path(row["path"])
@@ -491,7 +506,7 @@ def _claim(
             identity = _identity(source)
             for owner in _owners(sessions, source, root, identity):
                 raise CheckoutConflict(f"{error}: claimed by another session ({owner.id})")
-    check = _assess(git, row, rows, root, bound)
+    check = _assess(git, row, rows, root, bound, protected=protected)
     if check["blocked"]:
         raise CheckoutConflict(
             f"{error}: {check['blocked']}. Do not substitute a detached revision."
@@ -510,7 +525,7 @@ def _claim(
     candidate = next((r for r in fresh if r["path"] == str(source)), None)
     if not candidate or candidate["branch"] != claim.branch or candidate["commit"] != commit:
         raise SessionConflict("branch tip changed while claiming worktree; retry")
-    check = _assess(git, candidate, fresh, root, bound)
+    check = _assess(git, candidate, fresh, root, bound, protected=protected)
     if check["blocked"]:
         raise SessionConflict(f"{error}: {check['blocked']}")
     if candidate not in _inventory(git, root):
@@ -604,14 +619,23 @@ def launch_workspace(
             _check_repository_launch(store, item, git, repo.path.resolve())
             yield None
         return
+    from .cli import _configured_paths
+
+    protected = tuple(_configured_paths(config).values())
     root = _storage(store)
     path = root / item.id
     git = _session_repo(item, config)
     with _checkout_guard(store, item, git):
-        current = _prepare_launch(store, item, git, path, mode, experiment)
+        current = _prepare_launch(store, item, git, path, mode, experiment, protected)
         with store.locked():
             if current is None:
                 _check_repository_launch(store, item, git, Path(item.directory))
+            else:
+                target = Path(current["path"])
+                if _configured_checkout(target, protected):
+                    raise CheckoutConflict("A configured repository uses this checkout.")
+                if local_activity().status(target) == "in_use":
+                    raise CheckoutConflict("A local process is using this checkout.")
             yield current
 
 
@@ -626,7 +650,13 @@ def _matches_legacy_target(item: Session, current: dict[str, Any]) -> bool:
 
 
 def _prepare_launch(
-    store: SessionStore, item: Session, git: Git, path: Path, mode: str, experiment: str | None
+    store: SessionStore,
+    item: Session,
+    git: Git,
+    path: Path,
+    mode: str,
+    experiment: str | None,
+    protected: tuple[Path, ...] = (),
 ) -> dict[str, Any] | None:
     root = path.parent
     repo = _verified_repo(item)
@@ -642,7 +672,7 @@ def _prepare_launch(
     elif mode == "experiment":
         if not experiment or not ID_PATTERN.fullmatch(experiment):
             raise InvalidArgumentError("choose a valid experiment ID")
-        current = _create(store, item, git, path, experiment, None, repo)
+        current = _create(store, item, git, path, experiment, None, repo, protected)
     elif len(item.research.experiments) == 1:
         selected = item.research.experiments[0]
         tip = repo.resolve_revision(selected.id)
@@ -655,10 +685,13 @@ def _prepare_launch(
             selected.id,
             selected.commit if historical else None,
             repo,
+            protected,
         )
     else:
         return None
 
+    if _configured_checkout(Path(current["path"]), protected):
+        raise CheckoutConflict("A configured repository uses this checkout.")
     branch = current["branch"]
     if current["locked"] or current["initializing"]:
         raise SessionConflict("workspace is locked or incomplete; inspect Git worktrees")
@@ -712,7 +745,10 @@ def workspace_command(args: argparse.Namespace) -> Any:
         if args.action == "list":
             directory, _ = _target(args)
             git = Git(resolve_git_dir(directory), use_replace_refs=False)
-            return _list(git, root, store, args.audit)
+            from .cli import _configured_paths
+
+            protected = tuple(_configured_paths(args.repos).values()) if args.audit else ()
+            return _list(git, root, store, args.audit, protected)
         if args.repo is not None:
             raise InvalidArgumentError("a session already identifies its repository")
         key = session_id(args)
@@ -725,9 +761,19 @@ def workspace_command(args: argparse.Namespace) -> Any:
             info = git.git_dir.stat()
             _verify_directory(item, (info.st_dev, info.st_ino))
             return _inspect_session(store, item, git, path, _inventory(git, root))
+        from .cli import _configured_paths
+
+        protected = tuple(_configured_paths(args.repos).values())
         with _checkout_guard(store, item, git):
             return _create(
-                store, item, git, path, args.experiment, args.revision, _verified_repo(item)
+                store,
+                item,
+                git,
+                path,
+                args.experiment,
+                args.revision,
+                _verified_repo(item),
+                protected,
             )
     except OSError as exc:
         raise InvalidArgumentError(f"cannot access workspace: {exc}") from exc

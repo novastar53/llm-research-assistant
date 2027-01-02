@@ -372,3 +372,69 @@ def test_branch_reservation_survives_manual_switch(repo, launch):
         }
         assert rows["study"]["state"] == "blocked" and rows["other"]["state"] == "blocked"
         assert rows["study"]["session"]["id"] == rows["other"]["session"]["id"] == first
+
+
+def test_resume_blocks_local_activity_and_retains_reservation(repo, launch):
+    from scientist.branch_workspaces import branch_workspaces
+    from scientist.repository import ResearchRepository
+    from scientist.workspace_activity import local_activity
+
+    add_experiment(repo, "study")
+    run_git(repo, "switch", "main")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study")
+    path = Path(launch(key)["path"])
+    store = SessionStore()
+    claim = store.read(key).existing_workspace
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"],
+        cwd=path,
+        stdout=subprocess.PIPE,
+    ) as child:
+        try:
+            assert child.stdout.readline() == b"ready\n"
+            activity = local_activity()
+            if activity.status(path) != "in_use" and not activity.complete:
+                pytest.skip("System lsof unavailable or incomplete")
+            assert activity.status(path) == "in_use"
+            (row,) = branch_workspaces(store, ResearchRepository(repo))
+            assert row["state"] == "blocked" and row["activity"] == "in_use"
+            launch(key, error="local process is using this checkout")
+            assert store.read(key).existing_workspace == claim
+        finally:
+            child.terminate()
+    assert launch(key)["path"] == str(path)
+
+
+def test_configured_checkout_is_protected_from_initial_claim_and_resume(
+    repo, launch, tmp_path, monkeypatch
+):
+    from scientist.branch_workspaces import branch_workspaces
+    from scientist.repository import ResearchRepository
+
+    add_experiment(repo, "study")
+    run_git(repo, "switch", "main")
+    path = tmp_path / "legacy"
+    run_git(repo, "worktree", "add", str(path), "experiments/study")
+    config = tmp_path / "repos.toml"
+    config.write_text(f'[repositories]\nlab = "{repo}"\nother = "{path}"\n')
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study")
+    store = SessionStore()
+    monkeypatch.setenv("SCIENTIST_REPOS", str(config))
+    (row,) = branch_workspaces(store, ResearchRepository(repo), (repo, path))
+    assert row["state"] == "blocked" and "configured repository" in row["reason"]
+    workspace(
+        repo, "create", "--session", key, "--experiment", "study", error="configured repository"
+    )
+    launch(key, error="configured repository")
+    assert store.read(key).existing_workspace is None
+
+    monkeypatch.delenv("SCIENTIST_REPOS")
+    assert launch(key)["path"] == str(path)
+    claim = store.read(key).existing_workspace
+    monkeypatch.setenv("SCIENTIST_REPOS", str(config))
+    (row,) = branch_workspaces(store, ResearchRepository(repo), (repo, path))
+    assert row["state"] == "blocked" and row["session"]["id"] == key
+    launch(key, error="configured repository")
+    assert store.read(key).existing_workspace == claim

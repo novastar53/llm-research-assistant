@@ -87,3 +87,24 @@ def test_claim_checks_local_process_before_reservation(repo, tmp_path, monkeypat
         assert main(["workspace", "create", "--session", key, "--experiment", "study"]) == 1
         assert "local process" in capsys.readouterr().err
         assert SessionStore().read(key).existing_workspace is None
+
+
+def test_reserved_inventory_blocks_local_activity(repo, monkeypatch):
+    add_experiment(repo, "study")
+    run_git(repo, "switch", "main")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study")
+        checkout = workspace(repo, "create", "--session", key, "--experiment", "study")
+        path = Path(checkout["path"])
+        monkeypatch.setattr(
+            "scientist.branch_workspaces.local_activity",
+            lambda: Activity(frozenset({path}), True),
+        )
+        (row,) = client.get(URL).json()
+        assert row["state"] == "blocked" and row["activity"] == "in_use"
+        assert row["session"]["id"] == key
+        monkeypatch.setattr(
+            "scientist.branch_workspaces.local_activity", lambda: Activity(complete=True)
+        )
+        (row,) = client.get(URL).json()
+        assert row["state"] == "reserved"
