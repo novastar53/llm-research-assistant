@@ -565,8 +565,8 @@ def test_claim_rechecks_local_changes(legacy, repo, cli, monkeypatch, change):
     (repo / ".git/info/exclude").write_text("ignored\n")
     assess = workspaces._assess
 
-    def interleave(*args):
-        result = assess(*args)
+    def interleave(*args, **kwargs):
+        result = assess(*args, **kwargs)
         if not result["blocked"]:
             if change == "lock":
                 run_git(repo, "worktree", "lock", str(source))
