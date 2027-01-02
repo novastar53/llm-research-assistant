@@ -19,9 +19,10 @@ function Checkout({ plan }: { plan: CleanupPlan }) {
     <div className="workspace-facts">
       <strong>{plan.branch ?? (plan.commit ? 'Detached HEAD' : 'Missing checkout')}</strong>
       {plan.commit && <span className="workspace-sha" title={plan.commit}>{plan.commit.slice(0, 8)}</span>}
-      <span className="workspace-kind">{plan.blocked || !plan.token ? 'Protected' : 'Eligible for removal'}</span>
+      <span className="workspace-kind">{plan.blocked || !plan.token ? 'Protected' : plan.kind === 'unclaimed' ? 'Review before removal' : 'Eligible for removal'}</span>
     </div>
     <code>{plan.path}</code>
+    {plan.kind === 'unclaimed' && <small>{plan.activity === 'in_use' ? 'Local activity detected' : plan.activity === 'unknown' ? 'Local activity unknown' : 'No local activity detected'}</small>}
     {plan.blocked && <p className="workspace-warning">{plan.blocked}</p>}
   </>
 }
@@ -57,54 +58,88 @@ export function CloseOptions({ item, workspace, disabled, close, cancel }: {
   </>
 }
 
-export function UnusedWorkspaces({ disabled, setWorking }: {
+export function UnusedWorkspaces({ disabled, setWorking, initialIncludeUnclaimed = false }: {
   disabled: boolean
   setWorking: (working: boolean) => void
+  initialIncludeUnclaimed?: boolean
 }) {
   const [plans, setPlans] = useState<CleanupPlan[]>()
+  const [includeUnclaimed, setIncludeUnclaimed] = useState(initialIncludeUnclaimed)
   const [confirm, setConfirm] = useState<string>()
+  const [selected, setSelected] = useState<string[]>([])
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   useEffect(() => {
-    return scan(sessionApi.unused, setPlans,
+    return scan(signal => includeUnclaimed ? sessionApi.unused(signal, true) : sessionApi.unused(signal), setPlans,
       () => setError('Could not verify workspaces. Check the repository and refresh status.'))
-  }, [])
+  }, [includeUnclaimed])
 
-  async function remove(plan: CleanupPlan) {
-    if (disabled || !plan.token || plan.blocked || confirm !== plan.token) return
+  const eligible = plans?.filter(plan => plan.kind === 'unclaimed' && plan.token && !plan.blocked) ?? []
+  const chosen = eligible.filter(plan => selected.includes(plan.path))
+
+  async function remove(items: CleanupPlan[]) {
+    if (disabled || !items.length || items.some(plan => !plan.token || plan.blocked)) return
     setWorking(true)
     setMessage('')
     setError('')
+    let removed = 0
     try {
-      await sessionApi.remove(plan.session, plan.token)
-      setPlans(rows => rows?.filter(row => row.token !== plan.token))
-      setMessage('Removed the worktree for ' + plan.session.slice(0, 8) + '. Branches and commits were kept.')
+      for (const plan of items) {
+        if (plan.kind === 'unclaimed') await sessionApi.removeUnclaimed(plan.path, plan.token!)
+        else if (plan.session) await sessionApi.remove(plan.session, plan.token!)
+        else throw new Error('Invalid workspace preview.')
+        removed++
+        setPlans(rows => rows?.filter(row => row.token !== plan.token))
+      }
+      setMessage(items.length === 1 && items[0].session
+        ? 'Removed the worktree for ' + items[0].session.slice(0, 8) + '. Branches and commits were kept.'
+        : 'Removed ' + removed + ' worktree(s). Branches and commits were kept.')
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'Could not remove this workspace.'
       setPlans(undefined)
-      setError(reason + ' Refresh status to check again.')
+      setError((removed ? 'Removed ' + removed + ' before stopping. ' : '') + reason + ' Refresh status to check again.')
     } finally {
       setWorking(false)
       setConfirm(undefined)
+      setSelected([])
     }
   }
 
   return <div className="session-list">
     <h3>Unused workspaces{route.alias && ' · ' + route.alias}</h3>
-    <p>Only managed worktrees in this repository are checked. Open sessions and existing checkouts stay in place.</p>
+    <p>Managed worktrees are checked by default. Open sessions and primary checkouts stay in place.</p>
+    <label><input type="checkbox" checked={includeUnclaimed} disabled={disabled} onChange={event => {
+      setPlans(undefined); setConfirm(undefined); setSelected([]); setError(''); setMessage('')
+      setIncludeUnclaimed(event.target.checked)
+    }} /> Include unclaimed worktrees</label>
+    {includeUnclaimed && <p className="workspace-warning">Local activity checks cannot identify every idle or unregistered Codex/Claude conversation. Confirm no agent, editor or job needs each checkout before removal.</p>}
     {error && <div role="alert">{error}</div>}
     {message && <p role="status">{message}</p>}
     {!plans && !error && <p role="status">Checking workspace files and Git history…</p>}
     {plans?.length === 0 && <p>No unused workspaces.</p>}
-    {plans?.map(plan => <section className="session-item" key={plan.path} aria-label={'Workspace ' + plan.session}>
+    {eligible.length > 0 && <div className="session-controls">
+      {confirm === 'batch' ? <>
+        <p>Confirm that none of the {chosen.length} selected checkouts are needed by any agent, editor or job. Removal stops on the first failed check.</p>
+        <button className="remove-workspace" disabled={disabled || !chosen.length} onClick={() => void remove(chosen)}>Confirm selected removal</button>
+        <button disabled={disabled} onClick={() => setConfirm(undefined)}>Cancel</button>
+      </> : <>
+        <button disabled={disabled || !!confirm} onClick={() => setSelected(eligible.map(plan => plan.path))}>Select all eligible unclaimed</button>
+        <button disabled={disabled || !!confirm || !chosen.length} onClick={() => setConfirm('batch')}>Remove selected ({chosen.length})…</button>
+      </>}
+    </div>}
+    {plans?.map(plan => <section className="session-item" key={plan.path} aria-label={'Workspace ' + (plan.session ?? plan.path)}>
       <Checkout plan={plan} />
-      <small title={plan.session}>Session {plan.session.slice(0, 8)}</small>
+      {plan.session ? <small title={plan.session}>Session {plan.session.slice(0, 8)}</small> : <small>Unclaimed linked checkout</small>}
       {plan.token && !plan.blocked && <div className="session-controls">
+        {plan.kind === 'unclaimed' && <label><input type="checkbox" checked={selected.includes(plan.path)} disabled={disabled || !!confirm} onChange={event => {
+          setSelected(items => event.target.checked ? [...items, plan.path] : items.filter(path => path !== plan.path))
+        }} /> Select for removal</label>}
         {confirm === plan.token ? <>
           <p>Remove this local worktree? Branches and commits will be kept.</p>
-          <button className="remove-workspace" disabled={disabled} onClick={() => void remove(plan)}>Confirm removal</button>
+          {plan.kind === 'unclaimed' && <p>Confirm no agent, editor or job needs this checkout.</p>}
+          <button className="remove-workspace" disabled={disabled} onClick={() => void remove([plan])}>Confirm removal</button>
           <button disabled={disabled} onClick={() => setConfirm(undefined)}>Cancel</button>
-        </> : <button disabled={disabled} onClick={() => setConfirm(plan.token)}>Remove workspace…</button>}
+        </> : <button disabled={disabled || !!confirm} onClick={() => setConfirm(plan.token)}>Remove workspace…</button>}
       </div>}
     </section>)}
   </div>

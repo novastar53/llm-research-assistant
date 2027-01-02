@@ -15,8 +15,9 @@ from .git import _SAFE_ENV, Git, resolve_git_dir
 from .models import ID_PATTERN
 from .repository import ResearchRepository
 from .session_cli import session_id, verify_alias
-from .session_owner import SessionConflict, require_workspace_access
+from .session_owner import SessionConflict, require_workspace_access, workspace_warning
 from .session_store import ExistingWorkspace, Session, SessionStore
+from .workspace_activity import local_activity
 
 # A checkout must never inherit a caller's alternative index or working tree.
 _REDIRECT = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")
@@ -89,6 +90,65 @@ def _inventory(git: Git, root: Path) -> list[dict[str, Any]]:
 def _common(git: Git) -> Path:
     raw = git.run_checked("rev-parse", "--path-format=absolute", "--git-common-dir")
     return Path(os.fsdecode(raw.removesuffix(b"\n"))).resolve(strict=True)
+
+
+def _branch_claims(
+    git: Git, rows: list[dict[str, Any]], sessions: list[Session]
+) -> dict[str, list[Session]]:
+    """A saved branch reservation survives a manual checkout switch or move."""
+    common = _common(git)
+    identities = {_identity(git.git_dir), _identity(common)}
+    registered = {row["path"] for row in rows}
+    claims: dict[str, list[Session]] = {}
+    for owner in sessions:
+        claim = owner.existing_workspace
+        if not claim or not claim.branch:
+            continue
+        matches = (
+            owner.git_directory_id in identities
+            or owner.directory in registered
+            or claim.path in registered
+        )
+        if not matches:
+            # A repository alias can point to a different linked checkout.
+            with suppress(ScientistError, OSError):
+                matches = _common(Git(resolve_git_dir(owner.directory))) == common
+        if matches:
+            claims.setdefault(claim.branch, []).append(owner)
+    return claims
+
+
+def _check_branch(
+    git: Git, rows: list[dict[str, Any]], sessions: list[Session], item: Session, branch: str | None
+) -> None:
+    if branch is None:
+        return
+    if sum(row["branch"] == branch for row in rows) > 1:
+        raise CheckoutConflict(f"{branch}: branch has multiple checkouts. Inspect Git worktrees.")
+    for owner in _branch_claims(git, rows, sessions).get(branch, []):
+        if owner.id != item.id:
+            checkout = next((row["path"] for row in rows if row["branch"] == branch), None)
+            target = f"{branch} is already checked out at {checkout}" if checkout else branch
+            raise CheckoutConflict(f"{target}: claimed by another session ({owner.id})")
+
+
+def _check_repository_launch(store: SessionStore, item: Session, git: Git, path: Path) -> None:
+    # Repository/review mode must not bypass exclusive experiment ownership.
+    rows = _inventory(git, path)
+    row = next((row for row in rows if row["path"] == str(path)), None)
+    if not row or not row["branch"] or row["bare"] or row["locked"]:
+        raise SessionConflict("Repository launch requires a verified non-experiment checkout.")
+    if row["branch"].startswith("experiments/"):
+        raise SessionConflict(
+            "The primary checkout is on an experiment branch. Use a non-experiment "
+            "repository checkout before launching agents."
+        )
+    if workspace_warning(store, item, path):
+        raise SessionConflict(
+            "Repository checkout belongs to another workspace or cannot be verified."
+        )
+    if item.existing_workspace and Path(item.existing_workspace.path) == path:
+        raise SessionConflict("Saved workspace changed branch. Inspect worktrees before launching.")
 
 
 def _inspect(git: Git, path: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -176,6 +236,8 @@ def _create(
         return {**current, "created": False}
     if os.path.lexists(path):
         raise SessionConflict("workspace path already exists; refusing to overwrite it")
+    with store.locked():
+        _check_branch(git, rows, store.list(strict=True), item, branch)
     for row in rows:
         if path.is_relative_to(row["path"]):
             raise InvalidArgumentError("workspace storage must be outside existing checkouts")
@@ -328,6 +390,8 @@ def _list(git: Git, root: Path, store: SessionStore, audit: bool):
     sessions = store.list(strict=True)
     has_claims = any(s.existing_workspace for s in sessions)
     bound = {Path(s.directory) for s in sessions}
+    claims = _branch_claims(git, rows, sessions) if audit else {}
+    activity = None
     for row in rows:
         path = Path(row["path"])
         identity = None
@@ -352,9 +416,16 @@ def _list(git: Git, root: Path, store: SessionStore, audit: bool):
                 reason = "claimed worktree changed branch or was locked"
         if audit:
             try:
+                if not reason and claims.get(row["branch"]) and not owners:
+                    reason = "branch reserved by another session"
                 row["reuse"] = (
                     {"blocked": reason} if reason else _assess(git, row, rows, root, bound)
                 )
+                if not row["reuse"]["blocked"]:
+                    if activity is None:
+                        activity = local_activity()
+                    if activity.status(path) == "in_use":
+                        row["reuse"]["blocked"] = "local process using checkout"
             except (ScientistError, OSError) as exc:
                 row["reuse"] = {"blocked": str(exc)}
     return rows
@@ -371,6 +442,8 @@ def _inspect_session(
     claim = item.existing_workspace
     if claim is None:
         current = _inspect(git, path, rows)
+        with store.locked():
+            _check_branch(git, rows, store.list(strict=True), item, current["branch"])
         return {**current, "session_id": item.id}
     source = Path(claim.path)
     if claim.storage == "session" and not _managed(source, path.parent):
@@ -394,6 +467,8 @@ def _inspect_session(
         raise SessionConflict("claimed worktree changed branch or was locked")
     if claim.snapshot and claim.snapshot != current["commit"]:
         raise SessionConflict("detached snapshot changed commit; inspect Git worktrees")
+    with store.locked():
+        _check_branch(git, rows, store.list(strict=True), item, current["branch"])
     return {**current, "session_id": item.id, "storage": claim.storage}
 
 
@@ -421,6 +496,8 @@ def _claim(
         raise CheckoutConflict(
             f"{error}: {check['blocked']}. Do not substitute a detached revision."
         )
+    if local_activity().status(source) == "in_use":
+        raise CheckoutConflict(f"{error}: a local process is using this checkout")
     claim = ExistingWorkspace(
         path=str(source),
         branch=row["branch"],
@@ -445,6 +522,9 @@ def _claim(
             raise SessionConflict("session changed; retry workspace creation")
         require_workspace_access(store, item)
         sessions = store.list(strict=True)
+        _check_branch(git, fresh, sessions, item, claim.branch)
+        if local_activity().status(source) == "in_use":
+            raise CheckoutConflict(f"{error}: a local process is using this checkout")
         for owner in _owners(sessions, source, root, claim.directory_id):
             raise CheckoutConflict(f"{error}: claimed by another session ({owner.id})")
         for other in sessions:
@@ -503,9 +583,10 @@ def _repository_guard(git: Git):
 def _checkout_guard(store: SessionStore, item: Session, git: Git):
     with _repository_guard(git), store.workspace_guard(item.id):
         with store.locked():
-            if store.read(item.id) != item:
+            current = store.read(item.id)
+            require_workspace_access(store, current)
+            if current != item:
                 raise SessionConflict("session changed; retry workspace creation")
-            require_workspace_access(store, item)
         yield
 
 
@@ -517,10 +598,10 @@ def launch_workspace(
     if mode in ("repository", "review"):
         if item.alias is not None:
             verify_alias(item.alias, item.directory, config)
-        _verified_repo(item)
-        # Serialize short repository launches before taking the non-blocking
-        # guard. A competing attach will then see the actual agent owner.
-        with store.locked(), store.workspace_guard(item.id):
+        repo = _verified_repo(item)
+        git = Git(resolve_git_dir(repo.path), use_replace_refs=False)
+        with _repository_guard(git), store.locked(), store.workspace_guard(item.id):
+            _check_repository_launch(store, item, git, repo.path.resolve())
             yield None
         return
     root = _storage(store)
@@ -529,6 +610,8 @@ def launch_workspace(
     with _checkout_guard(store, item, git):
         current = _prepare_launch(store, item, git, path, mode, experiment)
         with store.locked():
+            if current is None:
+                _check_repository_launch(store, item, git, Path(item.directory))
             yield current
 
 
@@ -580,6 +663,8 @@ def _prepare_launch(
     if current["locked"] or current["initializing"]:
         raise SessionConflict("workspace is locked or incomplete; inspect Git worktrees")
     if branch is not None:
+        with store.locked():
+            _check_branch(git, _inventory(git, root), store.list(strict=True), item, branch)
         if not branch.startswith("experiments/") or not ID_PATTERN.fullmatch(
             branch.split("/", 1)[1]
         ):
@@ -615,6 +700,15 @@ def workspace_command(args: argparse.Namespace) -> Any:
             paths = _configured_paths(args.repos)
             directory, _ = _target(args, paths=paths)
             return cleanup_command(args, store, directory, tuple(paths.values()))
+        if args.action == "branches":
+            from .branch_workspaces import branch_workspaces
+            from .cli import _configured_paths
+
+            paths = _configured_paths(args.repos)
+            directory, _ = _target(args, paths=paths)
+            return branch_workspaces(
+                store, ResearchRepository(directory, use_replace_refs=False), tuple(paths.values())
+            )
         if args.action == "list":
             directory, _ = _target(args)
             git = Git(resolve_git_dir(directory), use_replace_refs=False)

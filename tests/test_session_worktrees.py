@@ -607,7 +607,7 @@ def test_claim_keeps_phase_one_context_readable(legacy, cli):
     assert cli("workspace", "inspect")["path"] == str(source)
 
 
-def test_agent_launch_warns_for_checkout_claimed_elsewhere(legacy, repo, cli, tmp_path):
+def test_agent_launch_blocks_checkout_claimed_elsewhere(legacy, repo, cli, tmp_path):
     source, create = legacy
     owner = cli(*create)["session_id"]
     with serve(source) as (client, _):
@@ -638,12 +638,13 @@ def test_agent_launch_warns_for_checkout_claimed_elsewhere(legacy, repo, cli, tm
             env=env,
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
             timeout=30,
         )
 
-    warned = launch(source, second)
-    assert "claimed by another session" in warned.stderr and "read-only" in warned.stderr
-    assert warned.stdout.strip() == "1"
+    blocked = launch(source, second)
+    assert blocked.returncode == 1 and "experiment branch" in blocked.stderr
+    assert not blocked.stdout
     clean = launch(repo, owner)
-    assert not clean.stderr and clean.stdout.strip() == "unset"
+    assert clean.returncode == 0 and "Workspace:" in clean.stderr
+    assert clean.stdout.strip() == "unset"

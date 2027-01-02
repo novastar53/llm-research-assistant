@@ -275,7 +275,12 @@ Keep using the saved context pins for evidence. When
 `SCIENTIST_WORKSPACE_MODE=snapshot`, treat the detached checkout as
 historical evidence. For manual historical work use
 `--revision FULL_SHA` for a detached checkout or read with Git directly.
-Never take over another session's checkout.
+Never take over another session's checkout. Each experiment branch has at
+most one writable linked worktree and one claiming session. Use
+`workspace branches` to review availability. If a session owns it, resume that
+session after its agent exits or ask the researcher to close it. Do not create
+temporary agent branches, force duplicate worktrees, or use repository mode
+to bypass a branch reservation. Detached snapshots are historical evidence.
 
 If `SCIENTIST_WORKSPACE_CONFLICT=1`, report the warning and treat the
 launch checkout as read-only. Check ownership before editing elsewhere.
@@ -294,7 +299,12 @@ folder name after reuse. Only remove a workspace when the user explicitly
 requests that checkout's removal. Use `workspace cleanup --session ID`
 from the original repository, after checking for independent writers.
 Preserve blocked worktrees and report the reason. Closing a session
-through the CLI keeps the checkout.
+through the CLI keeps the checkout. To audit legacy linked checkouts as well,
+use `workspace cleanup --dry-run --include-unclaimed`. Do not infer that an
+unregistered agent is idle or finished. For an individually reviewed
+unclaimed path, use `workspace cleanup --path PATH --token TOKEN --confirm-unused`
+only after the researcher explicitly confirms no agent, editor or job still
+needs it. Do not clean untracked or ignored files to make a checkout eligible.
 
 Outside a named session, use an independent Git worktree for the authorized
 experiment branch:

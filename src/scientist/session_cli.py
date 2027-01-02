@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import re
-import sys
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any
@@ -60,7 +59,7 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
             cmd.add_argument(
                 "--workspace",
                 choices=["auto", "repository", "experiment", "review"],
-                help="agent starting directory (default: repository)",
+                help="agent starting directory (default: auto)",
             )
             cmd.add_argument("--experiment", help="working branch ID for --workspace experiment")
             cmd.add_argument(
@@ -266,7 +265,7 @@ def run(args: argparse.Namespace) -> None:
                     args.agent,
                     args.agent_args,
                     config=args.repos,
-                    workspace=args.workspace or "repository",
+                    workspace=args.workspace or "auto",
                     experiment=args.experiment,
                 )
             except CheckoutConflict as exc:
@@ -278,15 +277,7 @@ def run(args: argparse.Namespace) -> None:
                     "choose --workspace review. "
                     "Review mode is advisory."
                 )
-                if not sys.stdin.isatty():
-                    raise SessionConflict(guidance) from exc
-                print(guidance, file=sys.stderr)
-                print("Start a read-only review here? [y/N] ", end="", file=sys.stderr, flush=True)
-                if sys.stdin.readline().strip().lower() not in {"y", "yes"}:
-                    raise SessionConflict("Launch cancelled. The session is still saved.") from exc
-                launch(
-                    store, item, args.agent, args.agent_args, config=args.repos, workspace="review"
-                )
+                raise SessionConflict(guidance) from exc
         if args.agent_args:
             raise InvalidArgumentError("--agent-args requires --agent")
         result = server_context(args, url + "context")

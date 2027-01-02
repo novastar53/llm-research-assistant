@@ -27,6 +27,7 @@ import { deferred } from './deferred'
 
 const Reader = deferred('reader', () => import('./Reader').then(m => m.Reader))
 const RunDashboard = deferred('runs', () => import('./RunDashboard').then(m => m.RunDashboard))
+const WorktreeDashboard = deferred('worktrees', () => import('./WorktreeDashboard').then(m => m.WorktreeDashboard))
 const SessionDashboard = deferred('sessions', () => import('./SessionDashboard').then(m => m.SessionDashboard))
 const HealthDashboard = deferred('health dashboard', () => import('./HealthDashboard').then(m => m.HealthDashboard))
 const Timeline = deferred('timeline', () => import('./Timeline').then(m => m.Timeline))
@@ -76,6 +77,7 @@ export default function App() {
   const selectNode = useCallback((id: string, toggle: boolean) => {
     dispatch({ type: toggle ? 'toggle' : 'select', id })
   }, [])
+  const [showWorktrees, setShowWorktrees] = useState(false)
   const [sessions, setSessions] = useState<'all' | 'detached'>()
   const [health, setHealth] = useState(false)
   const [timeline, setTimeline] = useState(false)
@@ -451,6 +453,7 @@ export default function App() {
           {state.graph && <button className="sessions-button" aria-haspopup="dialog"
             title={session ? session.name + ' · ' + session.id : 'Manage research sessions'}
             onClick={() => setSessions('all')}>Sessions{session && <span> · {session.name} · {session.id.slice(0, 6)}</span>}</button>}
+          {state.graph && <button aria-haspopup="dialog" onClick={() => setShowWorktrees(true)}>Worktrees</button>}
           {!reader && updateButton}
           {state.graph && <button onClick={() => setTimeline(true)} aria-haspopup="dialog">Timeline</button>}
           {state.graph && <button onClick={() => setHealth(true)} aria-haspopup="dialog">Health</button>}
@@ -600,6 +603,11 @@ export default function App() {
           )}
         </main>
       )}
+      {showWorktrees && state.graph && <WorktreeDashboard
+        alias={route.alias} repository={route.alias || state.graph.repository || 'Repository'}
+        onInspect={id => { setReader(null); dispatch({ type: 'select', id }); setShowWorktrees(false) }}
+        onSessions={() => { setShowWorktrees(false); setSessions('all') }}
+        onClose={() => setShowWorktrees(false)} />}
       {sessions && state.graph && <SessionDashboard active={session} detachedOnly={sessions === 'detached'}
         busy={connecting || saving || starting} change={connect} onClose={() => setSessions(undefined)}
         renamed={item => setSession(prev => prev?.id === item.id ? { ...prev, name: item.name } : prev)} />}

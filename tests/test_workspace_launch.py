@@ -173,9 +173,8 @@ def test_block_primary_and_failed_launch_releases_lock(repo, launch, tmp_path):
     assert len(run_git(repo, "worktree", "list").splitlines()) == 2
 
 
-@pytest.mark.parametrize("answer", ["", "yes"])
-def test_review_prompt_releases_guard_and_requires_consent(
-    repo, launch, monkeypatch, tmp_path, answer
+def test_conflict_does_not_launch_or_prompt_for_another_checkout(
+    repo, launch, monkeypatch, tmp_path
 ):
     from scientist.cli import main
 
@@ -189,30 +188,17 @@ def test_review_prompt_releases_guard_and_requires_consent(
             return True
 
         def readline(self):
-            with store.locked(), store.workspace_guard(key):
-                assert store.read(key).existing_workspace is None
-            return answer + "\n"
-
-    def execute(executable, arguments, env):
-        assert answer == "yes"
-        assert Path.cwd() == repo.resolve()
-        assert env["SCIENTIST_WORKSPACE_CONFLICT"] == "1"
-        assert env["SCIENTIST_WORKSPACE_MODE"] == "review"
-        assert env["SCIENTIST_SESSION"] == key
-        raise SystemExit(0)
+            pytest.fail("Must not prompt to launch in a different checkout")
 
     monkeypatch.chdir(repo)
     monkeypatch.setattr(sys, "stdin", Terminal())
-    monkeypatch.setattr(os, "execve", execute)
+    monkeypatch.setattr(os, "execve", lambda *_: pytest.fail("Must not launch"))
     args = ["session", "attach", key, "--agent", str(tmp_path / "codex"), "--workspace", "auto"]
-    if answer:
-        with pytest.raises(SystemExit) as launched:
-            main(args)
-        assert launched.value.code == 0
-    else:
-        assert main(args) == 1
+    assert main(args) == 1
     assert store.read(key).existing_workspace is None
     assert len(run_git(repo, "worktree", "list").splitlines()) == 1
+    for mode in ("repository", "review"):
+        launch(key, mode, error="primary checkout is on an experiment branch")
 
 
 def workspace(repo, *args, error=None):
@@ -355,3 +341,34 @@ def test_only_one_session_can_reclaim_managed_checkout(repo, launch):
     assert workspace(repo, "list", "--audit")[1]["session_id"] == winner
     assert launch(winner)["path"] == str(path)
     assert len(run_git(repo, "worktree", "list").splitlines()) == 2
+
+
+def test_duplicate_experiment_checkout_prevents_resuming_owner(repo, launch, tmp_path):
+    add_experiment(repo, "study")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        key = session(client, experiment="study")
+        first = launch(key)
+        duplicate = tmp_path / "duplicate"
+        run_git(repo, "worktree", "add", "--force", str(duplicate), "experiments/study")
+        launch(key, error="multiple checkouts")
+        assert Path(first["path"]).exists() and duplicate.exists()
+        row = client.get("/api/explorer/workspaces/branches").json()[0]
+        assert row["state"] == "blocked" and len(row["paths"]) == 2
+
+
+def test_branch_reservation_survives_manual_switch(repo, launch):
+    add_experiment(repo, "study")
+    add_experiment(repo, "other")
+    run_git(repo, "checkout", "main")
+    with serve(repo) as (client, _):
+        first, second, third = [session(client, experiment="study") for _ in range(3)]
+        checkout = Path(launch(first)["path"])
+        run_git(checkout, "switch", "experiments/other")
+        launch(second, error="claimed by another session")
+        launch(third, "experiment", "--experiment", "other", error="claimed by another session")
+        rows = {
+            row["experiment"]: row for row in client.get("/api/explorer/workspaces/branches").json()
+        }
+        assert rows["study"]["state"] == "blocked" and rows["other"]["state"] == "blocked"
+        assert rows["study"]["session"]["id"] == rows["other"]["session"]["id"] == first

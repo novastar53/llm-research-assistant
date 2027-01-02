@@ -1,4 +1,4 @@
-"""Explicit, repository-scoped removal of verified Scientist worktrees only."""
+"""Explicit, repository-scoped removal of verified linked worktrees."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from .repository import ResearchRepository
 from .session_cli import session_id
 from .session_owner import SessionConflict, require_detached
 from .session_store import ExistingWorkspace, Session, SessionStore
+from .workspace_activity import Activity, local_activity
 from .workspaces import (
     _CONFIG,
     _identity,
@@ -47,6 +48,32 @@ class Assignment(BaseModel):
         if not item.git_directory_id or not claim or claim.storage != "session":
             return None
         return cls(session=item.id, repository=item.git_directory_id, claim=claim)
+
+
+class UnclaimedCheckout(BaseModel):
+    """An ephemeral identity, never a saved session assignment."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    path: str
+    branch: str | None
+    snapshot: str | None
+    directory_id: tuple[int, int]
+    storage: str = "existing"
+
+
+class UnclaimedAssignment(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    session: None = None
+    repository: tuple[int, int]
+    claim: UnclaimedCheckout
+
+
+CleanupAssignment = Assignment | UnclaimedAssignment
+
+UNCLAIMED_WARNING = (
+    "Local activity checks cannot identify every idle or unregistered Codex/Claude "
+    "conversation. Confirm that no agent, editor or job still needs this checkout."
+)
 
 
 def _records(store: SessionStore) -> Path:
@@ -150,7 +177,9 @@ class Cleanup:
         if _identity(self.git.git_dir) != self.repo.git_directory_id:
             raise SessionConflict("Repository identity changed. Refresh Explorer.")
 
-    def _check_owners(self, record: Assignment, sessions: list[Session], closing: Session | None):
+    def _check_owners(
+        self, record: CleanupAssignment, sessions: list[Session], closing: Session | None
+    ):
         path = Path(record.claim.path)
         allowed = closing.id if closing else None
         owners = _owners(sessions, path, self.root, record.claim.directory_id)
@@ -165,19 +194,25 @@ class Cleanup:
             if other.id != allowed and claim and Path(claim.path).is_relative_to(path):
                 raise SessionConflict("Another workspace is inside this checkout.")
 
-    def _verify_checkout(self, record: Assignment, row: Plan, rows: list[Plan]) -> Git:
+    def _verify_checkout(self, record: CleanupAssignment, row: Plan, rows: list[Plan]) -> Git:
         path = Path(row["path"])
         claim = record.claim
         if (
             record.repository != self.repo.git_directory_id
-            or claim.storage != "session"
             or claim.path != str(path)
-            or not _managed(path, self.root)
+            or (
+                isinstance(record, Assignment)
+                and (claim.storage != "session" or not _managed(path, self.root))
+            )
+            or (
+                isinstance(record, UnclaimedAssignment)
+                and (path.is_relative_to(self.root) or self.root.is_relative_to(path))
+            )
             or row["primary"]
             or row["bare"]
             or path == self.repo.path.resolve()
         ):
-            raise SessionConflict("Not a verified Scientist-managed linked checkout.")
+            raise SessionConflict("Not a verified removable linked checkout.")
         if row["prunable"] or row["locked"] or row["initializing"] or not path.is_dir():
             raise SessionConflict(
                 "Worktree is locked, incomplete or missing. Inspect Git worktrees."
@@ -193,13 +228,14 @@ class Cleanup:
         if (
             not row["commit"]
             or row["branch"] != claim.branch
+            or (row["detached"] != (claim.branch is None))
             or (claim.snapshot and (not row["detached"] or claim.snapshot != row["commit"]))
         ):
             raise SessionConflict("Branch or detached commit changed. Preserve any new work.")
         return _linked_checkout(self.git, path, row)
 
     @staticmethod
-    def _token(record: Assignment, row: Plan, linked: Git, closing: Session | None) -> str:
+    def _token(record: CleanupAssignment, row: Plan, linked: Git, closing: Session | None) -> str:
         # Bind the preview to the current checkout, including Git's registration.
         identity = (
             record.model_dump_json(),
@@ -241,6 +277,7 @@ class Cleanup:
             for path in managed:
                 records.setdefault(path, None)
         plans = []
+        activity = None
         for path, record in records.items():
             if key and (not record or record.session != key):
                 continue
@@ -264,6 +301,10 @@ class Cleanup:
                     )
                 self._check_owners(record, sessions, closing)
                 linked = self._verify_checkout(record, row, rows)
+                if activity is None:
+                    activity = local_activity()
+                if activity.status(path) == "in_use":
+                    raise SessionConflict("A local process is using this checkout.")
                 _check_files(linked, path)
                 plan["token"] = self._token(record, row, linked, closing)
             except SessionConflict as exc:
@@ -272,6 +313,133 @@ class Cleanup:
                 plan["blocked"] = "Cannot verify the checkout. Inspect Git worktrees."
             plans.append(plan)
         return sorted(plans, key=lambda plan: plan["session"])
+
+    def _unclaimed_record(self, row: Plan) -> UnclaimedAssignment:
+        path = Path(row["path"])
+        return UnclaimedAssignment(
+            repository=self.repo.git_directory_id,
+            claim=UnclaimedCheckout(
+                path=str(path),
+                branch=row["branch"],
+                snapshot=row["commit"] if row["detached"] else None,
+                directory_id=_identity(path),
+            ),
+        )
+
+    def _unclaimed_plan(
+        self, row: Plan, rows: list[Plan], sessions: list[Session], activity: Activity
+    ) -> Plan:
+        path = Path(row["path"])
+        plan = {
+            "session": None,
+            "kind": "unclaimed",
+            "path": str(path),
+            "branch": row["branch"],
+            "commit": row["commit"],
+            "activity": activity.status(path),
+            "warning": UNCLAIMED_WARNING,
+        }
+        try:
+            if row["locked"] or row["prunable"] or row["initializing"] or not path.is_dir():
+                raise SessionConflict(
+                    "Worktree is locked, incomplete or missing. Inspect Git worktrees."
+                )
+            record = self._unclaimed_record(row)
+            self._check_owners(record, sessions, None)
+            linked = self._verify_checkout(record, row, rows)
+            if plan["activity"] == "in_use":
+                raise SessionConflict("A local process is using this checkout.")
+            _check_files(linked, path)
+            plan["token"] = self._token(record, row, linked, None)
+        except SessionConflict as exc:
+            plan["blocked"] = str(exc)
+        except _ERRORS:
+            plan["blocked"] = "Cannot verify the checkout. Inspect Git worktrees."
+        return plan
+
+    def preview_unclaimed(self) -> list[Plan]:
+        with self.store.locked():
+            sessions = self.store.list(strict=True)
+        rows = _inventory(self.git, self.root)
+        candidates = [
+            row
+            for row in rows
+            if not row["primary"]
+            and not row["bare"]
+            and not Path(row["path"]).is_relative_to(self.root)
+            and not self.root.is_relative_to(Path(row["path"]))
+            and not any(_owners(sessions, Path(row["path"]), self.root, None))
+        ]
+        if not candidates:
+            return []
+        activity = local_activity()
+        return sorted(
+            (self._unclaimed_plan(row, rows, sessions, activity) for row in candidates),
+            key=lambda plan: plan["path"],
+        )
+
+    def remove_unclaimed(self, path: str, token: str, confirm_unused: bool) -> Plan:
+        if not confirm_unused:
+            raise InvalidArgumentError("Confirm that no agent, editor or job needs this checkout.")
+        with _repository_guard(self.git):
+            rows = _inventory(self.git, self.root)
+            row = next((r for r in rows if r["path"] == path), None)
+            if not row:
+                raise SessionConflict("No exact worktree registration. Refresh before removing.")
+            with self.store.locked():
+                sessions = self.store.list(strict=True)
+            plan = self._unclaimed_plan(row, rows, sessions, local_activity())
+            if not token or plan.get("token") != token:
+                raise SessionConflict(
+                    plan.get("blocked") or "Workspace changed. Refresh before removing."
+                )
+            record = self._unclaimed_record(row)
+            # Recheck after the history scan and immediately before invoking Git.
+            rows = _inventory(self.git, self.root)
+            current = next((r for r in rows if r["path"] == path), None)
+            if not current:
+                raise SessionConflict("Workspace registration changed. Refresh before removing.")
+            linked = self._verify_checkout(record, current, rows)
+            if self._token(record, current, linked, None) != token:
+                raise SessionConflict("Workspace changed. Refresh before removing.")
+            with self.store.locked():
+                self._check_repo()
+                self._check_owners(record, self.store.list(strict=True), None)
+                if local_activity().status(Path(path)) == "in_use":
+                    raise SessionConflict("A local process is using this checkout.")
+                rows = _inventory(self.git, self.root)
+                current = next((r for r in rows if r["path"] == path), None)
+                if not current:
+                    raise SessionConflict(
+                        "Workspace registration changed. Refresh before removing."
+                    )
+                linked = self._verify_checkout(record, current, rows)
+                if self._token(record, current, linked, None) != token:
+                    raise SessionConflict("Workspace changed. Refresh before removing.")
+                _check_files(linked, Path(path))
+                self._check_extra_files(linked, Path(path))
+                result = self.git.run(*_CONFIG, "worktree", "remove", "--", path)
+                if result.returncode or os.path.lexists(path):
+                    raise SessionConflict(
+                        "Git could not remove this workspace. Inspect Git worktrees."
+                    )
+                return {"removed": True, "session": None, "path": path, "closed": False}
+
+    @staticmethod
+    def _check_extra_files(linked: Git, path: Path) -> None:
+        # Git checks tracked changes itself but can discard ignored files.
+        if _strict(
+            linked,
+            f"--work-tree={path}",
+            "-c",
+            "core.untrackedCache=false",
+            "ls-files",
+            "--others",
+            "--directory",
+            "--no-empty-directory",
+            "-z",
+        ):
+            raise SessionConflict("Workspace changed. Inspect local files and refresh.")
 
     def one(self, key: str, closing: Session | None = None) -> Plan:
         plans = self.preview(closing, key)
@@ -313,23 +481,13 @@ class Cleanup:
                 elif _read(file) != record:
                     raise SessionConflict("Assignment changed. Refresh before removing.")
                 self._check_owners(record, self.store.list(strict=True), closing)
+                if local_activity().status(path) == "in_use":
+                    raise SessionConflict("A local process is using this checkout.")
                 self._check_repo()
                 if path.resolve() != path or _identity(path) != record.claim.directory_id:
                     raise SessionConflict("Workspace directory changed. Refresh before removing.")
                 _check_private_state(linked)
-                # Git checks tracked changes itself but can discard ignored files.
-                if _strict(
-                    linked,
-                    f"--work-tree={path}",
-                    "-c",
-                    "core.untrackedCache=false",
-                    "ls-files",
-                    "--others",
-                    "--directory",
-                    "--no-empty-directory",
-                    "-z",
-                ):
-                    raise SessionConflict("Workspace changed. Inspect local files and refresh.")
+                self._check_extra_files(linked, path)
                 result = self.git.run(*_CONFIG, "worktree", "remove", "--", str(path))
                 if result.returncode or os.path.lexists(path):
                     raise SessionConflict(
@@ -343,11 +501,33 @@ class Cleanup:
 
 
 def cleanup_command(args, store: SessionStore, directory: str | Path, protected: tuple[Path, ...]):
+    if args.path is not None:
+        if (
+            args.session
+            or args.dry_run
+            or args.include_unclaimed
+            or not args.token
+            or not args.confirm_unused
+        ):
+            raise InvalidArgumentError(
+                "Use --path PATH --token TOKEN --confirm-unused after reviewing "
+                "--dry-run --include-unclaimed."
+            )
+        service = Cleanup(store, ResearchRepository(directory, use_replace_refs=False), protected)
+        return service.remove_unclaimed(args.path, args.token, args.confirm_unused)
+    if (
+        args.token
+        or args.confirm_unused
+        or (args.include_unclaimed and (not args.dry_run or args.session))
+    ):
+        raise InvalidArgumentError(
+            "Use --dry-run --include-unclaimed to preview unclaimed worktrees."
+        )
     if not args.dry_run and not args.session:
         raise InvalidArgumentError("cleanup requires --dry-run or an explicit --session ID")
     service = Cleanup(store, ResearchRepository(directory, use_replace_refs=False), protected)
     if not args.session:
-        return service.preview()
+        return service.preview() + (service.preview_unclaimed() if args.include_unclaimed else [])
     key = session_id(args)
     plan = service.one(key)
     if args.dry_run:
