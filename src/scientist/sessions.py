@@ -60,13 +60,33 @@ class Sessions:
         self.configured = configured
         self.store = SessionStore()
 
+    @staticmethod
+    def _current_repository(repo: ResearchRepository) -> bool:
+        # The server keeps its repository objects for the lifetime of the
+        # process. Recheck the primary Git directory without running Git while
+        # the session lock is held.
+        try:
+            directory = repo.path / ".git"
+            if not directory.is_dir():
+                return False
+            info = directory.stat()
+            return (info.st_dev, info.st_ino) == repo.git_directory_id
+        except OSError:
+            return False
+
     def matches(self, item: Session) -> bool:
         repo = self.repos.get(item.alias or "default")
         return (
             self.configured == (item.alias is not None)
             and repo is not None
             and item.directory == str(repo.path.resolve())
-            and (item.scope != "repository" or item.git_directory_id == repo.git_directory_id)
+            and (
+                item.scope != "repository"
+                or (
+                    item.git_directory_id == repo.git_directory_id
+                    and self._current_repository(repo)
+                )
+            )
         )
 
     def describe(self, item: Session):
@@ -111,12 +131,13 @@ class Sessions:
     def context(self, request: Request, selection_only=False):
         item = self.get(request)
         result = item.context(self.repos[item.alias or "default"], selection_only)
-        if item.scope == "repository" and not selection_only:
+        if item.scope == "repository":
             with self.store.locked():
-                if self.store.read(item.id) != item:
+                if self.get(request) != item:
                     raise SessionConflict("Session changed. Refresh context.")
-                result["ownership"] = ownership(self.store, item)
-            result["workspaces"] = []
+                if not selection_only:
+                    result["ownership"] = ownership(self.store, item)
+                    result["workspaces"] = []
         return result
 
     def checked(self, request: Request, expected: str | None) -> Session:
@@ -177,6 +198,10 @@ class Sessions:
 
     def insert(self, item: Session):
         with self.store.locked():
+            if item.scope == "repository" and not self.matches(item):
+                raise SessionConflict(
+                    "Repository changed. Restart Explorer and verify the checkout."
+                )
             if sum(self.matches(item) for item in self.store.list()) >= MAX_SESSIONS:
                 raise InvalidArgumentError("close an unused research session first")
             self.store.save(item, create=True)
@@ -209,8 +234,11 @@ class Sessions:
         elif self.configured and "repo" not in request.query_params:
             raise InvalidArgumentError("select a repository alias")
         repo = self.repos[alias]
-        if body.scope == "repository" and not (repo.path / ".git").is_dir():
-            raise InvalidArgumentError("Repository scope requires the primary checkout.")
+        if body.scope == "repository" and not self._current_repository(repo):
+            raise InvalidArgumentError(
+                "Repository scope requires an unchanged primary checkout. "
+                "Verify it and restart Explorer."
+            )
         research = body.research or Research(experiments=[])
         if body.experiment:
             if body.research is not None:

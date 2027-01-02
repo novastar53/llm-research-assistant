@@ -292,7 +292,8 @@ def _adopt_repository(args, agent, store, repo, alias, paths, git, root, rows):
     ):
         raise SessionConflict("Run repository adoption from the verified primary checkout.")
     with store.locked():
-        active = binding(store, agent, recover=True).get("SCIENTIST_SESSION")
+        original_binding = binding(store, agent, recover=True)
+        active = original_binding.get("SCIENTIST_SESSION")
         requested = session_id(args)
         if active and requested and active != requested:
             raise SessionConflict("This agent is already attached to another session.")
@@ -323,6 +324,18 @@ def _adopt_repository(args, agent, store, repo, alias, paths, git, root, rows):
                 )
             except ValidationError as exc:
                 raise InvalidArgumentError("Choose a session name of 1 to 80 characters.") from exc
+    # Resolve potentially numerous pins without blocking all other sessions.
+    saved.research.resolve(repo)
+    with store.locked():
+        if binding(store, agent, recover=True) != original_binding:
+            raise SessionConflict("Agent binding changed during adoption. Retry.")
+        if key:
+            if store.read(key) != saved:
+                raise SessionConflict("Session changed during adoption. Retry.")
+            if not active:
+                require_detached(store, saved)
+        else:
+            _capacity(store, paths if alias else {None: primary}, 1)
         if os.path.lexists(root / saved.id) or any(r["path"] == str(root / saved.id) for r in rows):
             raise SessionConflict("Unexpected workspace for repository session. Inspect worktrees.")
         # Verify the same repository immediately before persisting ownership.
@@ -331,7 +344,6 @@ def _adopt_repository(args, agent, store, repo, alias, paths, git, root, rows):
             or resolve_git_dir(Path.cwd()) != git.git_dir
         ):
             raise SessionConflict("Repository changed during adoption. Retry.")
-        saved.research.resolve(repo)
         if not key:
             store.save(saved, create=True)
         with store.workspace_guard(saved.id):

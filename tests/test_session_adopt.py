@@ -764,3 +764,57 @@ def test_repository_scope_record_and_legacy_format(repo, agents):
     second.stop()
     detached(old["id"])
     detached(new["id"])
+
+
+@pytest.mark.parametrize("change", ["none", "selection", "owner"])
+def test_repository_adoption_releases_lock_and_rechecks_session(repo, agents, monkeypatch, change):
+    import fcntl
+
+    from scientist import session_adopt
+    from scientist.agent_process import DesktopAgent
+    from scientist.session_owner import SessionConflict, desktop_record
+    from scientist.session_store import Research
+
+    add_experiment(repo, "one")
+    with serve(repo) as (client, _):
+        key = client.post(
+            CREATE, json={"name": "Repo", "scope": "repository", "experiment": "one"}
+        ).json()["id"]
+    store = SessionStore()
+    agent = DesktopAgent(ROOT_A)
+    competitor = DesktopAgent(ROOT_B)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(session_adopt, "current_agent", lambda: agent)
+    resolve = Research.resolve
+
+    def verify_unlocked(self, repository):
+        # A competing client must be able to acquire the global session lock
+        # even while adoption resolves pinned Git evidence.
+        with (store.root / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            current = store.read(key)
+            if change == "selection":
+                current.research = Research(experiments=[])
+                current.revision += 1
+                store.save(current)
+            elif change == "owner":
+                session_adopt._start_desktop(store, competitor, current, None)
+        return resolve(self, repository)
+
+    monkeypatch.setattr(Research, "resolve", verify_unlocked)
+    args = argparse.Namespace(
+        repo=None, repos=None, scope="repository", experiment=None, name=None, session=key
+    )
+    if change == "none":
+        assert session_adopt.adopt(args)["id"] == key
+        assert desktop_record(store, store.read(key))[1] == ROOT_A
+    else:
+        message = "Session changed" if change == "selection" else "An agent is attached"
+        with pytest.raises(SessionConflict, match=message):
+            session_adopt.adopt(args)
+        assert not agent.marker.exists()
+        if change == "selection":
+            assert store.read(key).revision == 2
+            assert ownership(store, store.read(key))["state"] == "detached"
+        else:
+            assert desktop_record(store, store.read(key))[1] == ROOT_B
