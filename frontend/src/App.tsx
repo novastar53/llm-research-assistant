@@ -605,7 +605,9 @@ export default function App() {
       )}
       {showWorktrees && state.graph && <WorktreeDashboard
         alias={route.alias} repository={route.alias || state.graph.repository || 'Repository'}
-        onInspect={id => { setReader(null); dispatch({ type: 'select', id }); setShowWorktrees(false) }}
+        onInspect={id => {
+          setReader(null); dispatch({ type: 'resume', selection: new Map([[id, { kind: 'head' }]]), focus: id }); setShowWorktrees(false)
+        }}
         onSessions={() => { setShowWorktrees(false); setSessions('all') }}
         onClose={() => setShowWorktrees(false)} />}
       {sessions && state.graph && <SessionDashboard active={session} detachedOnly={sessions === 'detached'}

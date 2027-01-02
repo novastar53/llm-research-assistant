@@ -546,3 +546,43 @@ def test_real_local_process_detection(tmp_path):
             assert activity.status(tmp_path) == "in_use"
         finally:
             child.terminate()
+
+
+def test_unclaimed_cleanup_rejects_stale_branch_reservation(repo, legacy, cli):
+    client, path, tip = legacy
+    plan = legacy_plan(client)
+    # The original candidate keeps its path, commit and Git registration.
+    # Another session claims the branch while it is checked out elsewhere.
+    run_git(path, "switch", "--detach", tip)
+    key = session(client, experiment="study")
+    owner = Path(cli("create", "--session", key, "--experiment", "study")["path"])
+    run_git(owner, "switch", "--detach", tip)
+    run_git(path, "switch", "experiments/study")
+    blocked = legacy_plan(client)
+    assert "reserved by another session" in blocked["blocked"]
+    assert "token" not in blocked
+    assert client.post(CLEAN, json=legacy_removal(plan)).status_code == 409
+    assert path.exists() and owner.exists()
+    assert close(client, key).is_success
+    released = next(
+        row
+        for row in client.get(CLEAN + "?include_unclaimed=true").json()
+        if row["path"] == str(path)
+    )
+    assert released["token"] == plan["token"]
+
+
+def test_closed_managed_cleanup_rejects_stale_branch_reservation(repo, lab, cli):
+    client, key, path, tip = lab
+    assert close(client, key).is_success
+    (plan,) = client.get(CLEAN).json()
+    run_git(path, "switch", "--detach", tip)
+    second = session(client, experiment="study")
+    owner = Path(cli("create", "--session", second, "--experiment", "study")["path"])
+    run_git(owner, "switch", "--detach", tip)
+    run_git(path, "switch", "experiments/study")
+    (blocked,) = client.get(CLEAN).json()
+    assert "reserved by another session" in blocked["blocked"]
+    assert "token" not in blocked
+    assert client.post(CLEAN, json=removal(plan)).status_code == 409
+    assert path.exists() and owner.exists()

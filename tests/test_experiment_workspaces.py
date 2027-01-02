@@ -438,3 +438,27 @@ def test_selection_update_retries_after_checkout_without_losing_claim(repo, monk
         assert client.post(CREATE + "/close?session=" + child["session_id"], json={}).is_success
         assert cli("workspace", "cleanup", "--session", child["session_id"])["removed"]
         assert not path.exists()
+
+
+def test_recreated_branch_cannot_create_second_reservation(repo, cli):
+    args = ("create", "study", "--title", "Study", "--base", "main", "--workspace")
+    row = cli(*args)
+    path = Path(row["workspace"]["path"])
+    run_git(path, "switch", "--detach")
+    run_git(repo, "branch", "-D", "experiments/study")
+    before = run_git(repo, "show-ref")
+    cli(*args, error="reserved by another session")
+    assert run_git(repo, "show-ref") == before
+    assert [item.id for item in SessionStore().list()] == [row["session_id"]]
+    assert path.exists()
+
+
+def test_stale_reservation_aborts_entire_split(repo, split, cli):
+    add_experiment(repo, "base")
+    row = cli("create", "right", "--title", "Right", "--base", "main", "--workspace")
+    run_git(Path(row["workspace"]["path"]), "switch", "--detach")
+    run_git(repo, "branch", "-D", "experiments/right")
+    before = run_git(repo, "show-ref")
+    cli(*split, error="reserved by another session")
+    assert run_git(repo, "show-ref") == before
+    assert [item.id for item in SessionStore().list()] == [row["session_id"]]

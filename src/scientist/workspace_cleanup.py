@@ -20,6 +20,7 @@ from .session_store import ExistingWorkspace, Session, SessionStore
 from .workspace_activity import Activity, local_activity
 from .workspaces import (
     _CONFIG,
+    _branch_claims,
     _identity,
     _inventory,
     _linked_checkout,
@@ -178,13 +179,22 @@ class Cleanup:
             raise SessionConflict("Repository identity changed. Refresh Explorer.")
 
     def _check_owners(
-        self, record: CleanupAssignment, sessions: list[Session], closing: Session | None
+        self,
+        record: CleanupAssignment,
+        sessions: list[Session],
+        closing: Session | None,
+        rows: list[Plan],
     ):
         path = Path(record.claim.path)
         allowed = closing.id if closing else None
         owners = _owners(sessions, path, self.root, record.claim.directory_id)
         if any(owner.id != allowed for owner in owners):
             raise SessionConflict("Another session owns this workspace.")
+        if record.claim.branch and any(
+            owner.id != allowed
+            for owner in _branch_claims(self.git, rows, sessions).get(record.claim.branch, [])
+        ):
+            raise SessionConflict("Experiment branch is reserved by another session.")
         for other in sessions:
             if other.id == record.session and other != closing:
                 raise SessionConflict("Session is open or changed. Refresh Sessions.")
@@ -299,7 +309,7 @@ class Cleanup:
                     raise SessionConflict(
                         "Git registration missing or moved. Inspect Git worktrees."
                     )
-                self._check_owners(record, sessions, closing)
+                self._check_owners(record, sessions, closing, rows)
                 linked = self._verify_checkout(record, row, rows)
                 if activity is None:
                     activity = local_activity()
@@ -345,7 +355,7 @@ class Cleanup:
                     "Worktree is locked, incomplete or missing. Inspect Git worktrees."
                 )
             record = self._unclaimed_record(row)
-            self._check_owners(record, sessions, None)
+            self._check_owners(record, sessions, None, rows)
             linked = self._verify_checkout(record, row, rows)
             if plan["activity"] == "in_use":
                 raise SessionConflict("A local process is using this checkout.")
@@ -404,7 +414,6 @@ class Cleanup:
                 raise SessionConflict("Workspace changed. Refresh before removing.")
             with self.store.locked():
                 self._check_repo()
-                self._check_owners(record, self.store.list(strict=True), None)
                 if local_activity().status(Path(path)) == "in_use":
                     raise SessionConflict("A local process is using this checkout.")
                 rows = _inventory(self.git, self.root)
@@ -413,6 +422,7 @@ class Cleanup:
                     raise SessionConflict(
                         "Workspace registration changed. Refresh before removing."
                     )
+                self._check_owners(record, self.store.list(strict=True), None, rows)
                 linked = self._verify_checkout(record, current, rows)
                 if self._token(record, current, linked, None) != token:
                     raise SessionConflict("Workspace changed. Refresh before removing.")
@@ -480,7 +490,16 @@ class Cleanup:
                     require_detached(self.store, closing)
                 elif _read(file) != record:
                     raise SessionConflict("Assignment changed. Refresh before removing.")
-                self._check_owners(record, self.store.list(strict=True), closing)
+                rows = _inventory(self.git, self.root)
+                row = next((r for r in rows if r["path"] == str(path)), None)
+                if not row:
+                    raise SessionConflict(
+                        "Workspace registration changed. Refresh before removing."
+                    )
+                self._check_owners(record, self.store.list(strict=True), closing, rows)
+                linked = self._verify_checkout(record, row, rows)
+                if self._token(record, row, linked, closing) != token:
+                    raise SessionConflict("Workspace changed. Refresh before removing.")
                 if local_activity().status(path) == "in_use":
                     raise SessionConflict("A local process is using this checkout.")
                 self._check_repo()

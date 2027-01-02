@@ -639,6 +639,16 @@ it('shows canonical worktree availability independently of saved sessions', asyn
     { ...branch, experiment: 'other', title: 'Other', paths: ['/other'], state: 'reserved',
       session: { ...session, ownership: { state: 'detached' } } },
   ])
+  await select('base')
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Commit history'))!.click())
+  const commits = host.querySelector<HTMLSelectElement>('[aria-label="Commit"]')!
+  await act(async () => {
+    commits.value = old
+    commits.dispatchEvent(new Event('change', { bubbles: true }))
+    host.querySelector<HTMLElement>('[data-id="other"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
+  })
+  expect(selected().sort()).toEqual(['base', 'other'])
+  const create = vi.spyOn(sessionApi, 'create').mockResolvedValue(session)
   expect(load).not.toHaveBeenCalled()
   await click('Worktrees')
   await settleFeatures(host)
@@ -652,5 +662,9 @@ it('shows canonical worktree availability independently of saved sessions', asyn
   expect(panel.querySelector('section[aria-label="trial"]')).toBeNull()
   await click('Inspect experiment')
   expect(host.querySelector('dialog[open]')).toBeNull()
-  expect(selected()).toContain('base')
+  expect(selected()).toEqual(['base'])
+  await act(async () => { await window.startResearchSession!('Codex', '') })
+  expect(create).toHaveBeenCalledWith('Codex', expect.objectContaining({
+    experiments: [{ id: 'base', commit: current }], focus: 'base',
+  }))
 })
