@@ -220,6 +220,11 @@ def _create(
     repo: ResearchRepository,
     protected: tuple[Path, ...] = (),
 ):
+    if item.scope == "repository":
+        raise SessionConflict(
+            "Repository sessions do not claim worktrees in this version. "
+            "Use a separate experiment session."
+        )
     if not (item.git_directory_id or item.research.experiments or item.research.pinned_excerpts):
         raise SessionConflict(
             "older session has no repository identity or saved evidence; "
@@ -610,6 +615,12 @@ def launch_workspace(
     store: SessionStore, item: Session, config: Path | None, mode: str, experiment: str | None
 ):
     """Yield under both the store lock and session guard for the agent lock handoff."""
+    if item.scope == "repository":
+        if mode == "experiment" or experiment is not None:
+            raise SessionConflict(
+                "Repository sessions launch from the repository without claiming an experiment."
+            )
+        mode = "repository" if mode == "auto" else mode
     if mode in ("repository", "review"):
         if item.alias is not None:
             verify_alias(item.alias, item.directory, config)
@@ -758,6 +769,9 @@ def workspace_command(args: argparse.Namespace) -> Any:
         git = _session_repo(item, args.repos)
         path = root / key
         if args.action == "inspect":
+            if item.scope == "repository":
+                _verified_repo(item)
+                return {"session_id": item.id, "scope": item.scope, "workspaces": []}
             info = git.git_dir.stat()
             _verify_directory(item, (info.st_dev, info.st_ino))
             return _inspect_session(store, item, git, path, _inventory(git, root))

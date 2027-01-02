@@ -34,7 +34,12 @@ linked experiment worktree. Add `--experiment ID` for a specified target
 and `--session SESSION_ID` for a specific session. Verify `scientist context`
 and `scientist workspace inspect` afterward. Report the ID, branch, commit
 and any local changes separately from saved evidence. Preserve the existing
-files. Stop on any ownership or process conflict. Do not adopt automatically
+files. Stop on any ownership or process conflict. For a user-requested repository-wide registration from the primary checkout,
+use `scientist session adopt --scope repository`. Verify `scientist context`
+and `scientist workspace inspect`: scope is repository and workspaces is empty.
+Selection is independent of ownership. Treat the primary checkout as read-only
+for experiment edits; use separate experiment sessions for writable work until
+multiple claims are implemented. Do not adopt automatically
 on startup or to answer a research question. Local Codex desktop root
 conversations may also adopt. Before ending an explicitly registered desktop
 conversation, after all writes stop, run `scientist session detach` only
@@ -43,7 +48,7 @@ Do not reuse a different conversation's identifiers or remove ownership files.
 
 Explicit user targets win. For “this experiment” use `research.focus` or
 the sole selected experiment. Compare all relevant `research.selected` pins.
-No selection means repository scope. Ask when ambiguous. Open in Agent
+No selection means repository-wide research context, not a workspace claim. Ask when ambiguous. Open in Agent
 captures a snapshot. Browsing leaves it unchanged. Recheck context after
 the researcher chooses **Update session** or gives a new target. Stop on
 a stale session or pin. For status check the manifest, journal, saved results

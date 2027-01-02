@@ -438,3 +438,28 @@ def test_configured_checkout_is_protected_from_initial_claim_and_resume(
     assert row["state"] == "blocked" and row["session"]["id"] == key
     launch(key, error="configured repository")
     assert store.read(key).existing_workspace == claim
+
+
+def test_repository_scope_auto_launch_does_not_claim_selection(repo, launch):
+    add_experiment(repo, "study")
+    run_git(repo, "switch", "main")
+    with serve(repo) as (client, _):
+        response = client.post(
+            "/api/explorer/sessions",
+            json={
+                "name": "Repository",
+                "scope": "repository",
+                "experiment": "study",
+            },
+        )
+        response.raise_for_status()
+        key = response.json()["id"]
+    before = run_git(repo, "worktree", "list", "--porcelain")
+    result = launch(key)
+    assert result["mode"] == "repository"
+    assert result["path"] == str(repo)
+    assert result["context"]["scope"] == "repository"
+    assert result["context"]["research"]["focus"] == "study"
+    assert SessionStore().read(key).existing_workspace is None
+    launch(key, "experiment", "--experiment", "study", error="without claiming")
+    assert run_git(repo, "worktree", "list", "--porcelain") == before

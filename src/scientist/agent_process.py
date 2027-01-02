@@ -235,7 +235,7 @@ def binding(store, agent: Agent | DesktopAgent, *, recover=False) -> dict[str, s
         SCIENTIST_SESSION=key,
         SCIENTIST_OWNER_SESSION=key,
         SCIENTIST_ATTACHMENT_ID=token,
-        SCIENTIST_WORKSPACE_MODE="branch",
+        SCIENTIST_WORKSPACE_MODE="repository" if item.scope == "repository" else "branch",
     )
     if config:
         env["SCIENTIST_REPOS"] = config

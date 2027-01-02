@@ -187,6 +187,8 @@ def _existing(store, args, repo, alias, claim, row, root, rows) -> Session | Non
     if item.directory != str(repo.path) or item.alias != alias:
         raise SessionConflict("Session belongs to a different repository or alias.")
     _verify_directory(item, repo.git_directory_id)
+    if item.scope == "repository":
+        raise SessionConflict("Use --scope repository from the primary checkout.")
     if args.name is not None and args.name.strip() != item.name:
         raise SessionConflict("Use Sessions to rename an existing session.")
     _check_managed(root, key, source, rows)
@@ -273,6 +275,98 @@ def _register(args, agent, store, repo, alias, paths, claim, row, root, saved):
         }
 
 
+def _adopt_repository(args, agent, store, repo, alias, paths, git, root, rows):
+    """Reserve this agent identity without claiming or changing any checkout."""
+    primary = repo.path
+    row = rows[0]
+    if args.experiment is not None:
+        raise InvalidArgumentError("--experiment is incompatible with --scope repository")
+    if (
+        not Path.cwd().is_relative_to(primary)
+        or resolve_git_dir(Path.cwd()) != git.git_dir
+        or row["bare"]
+        or row["locked"]
+        or row["prunable"]
+        or not row["commit"]
+        or primary.resolve() != primary
+    ):
+        raise SessionConflict("Run repository adoption from the verified primary checkout.")
+    with store.locked():
+        original_binding = binding(store, agent, recover=True)
+        active = original_binding.get("SCIENTIST_SESSION")
+        requested = session_id(args)
+        if active and requested and active != requested:
+            raise SessionConflict("This agent is already attached to another session.")
+        key = requested or active
+        saved = store.read(key) if key else None
+        if saved:
+            if saved.scope != "repository":
+                raise SessionConflict("This is an experiment session; choose a repository session.")
+            if saved.directory != str(primary) or saved.alias != alias:
+                raise SessionConflict("Session belongs to a different repository or alias.")
+            _verify_directory(saved, repo.git_directory_id)
+            if args.name is not None and args.name.strip() != saved.name:
+                raise SessionConflict("Use Sessions to rename an existing session.")
+            if not active:
+                require_detached(store, saved)
+        else:
+            _capacity(store, paths if alias else {None: primary}, 1)
+            try:
+                saved = Session(
+                    version=2,
+                    scope="repository",
+                    id=secrets.token_hex(16),
+                    name=args.name.strip() if args.name is not None else (alias or primary.name),
+                    alias=alias,
+                    directory=str(primary),
+                    git_directory_id=repo.git_directory_id,
+                    research=Research(experiments=[]),
+                )
+            except ValidationError as exc:
+                raise InvalidArgumentError("Choose a session name of 1 to 80 characters.") from exc
+    # Resolve potentially numerous pins without blocking all other sessions.
+    saved.research.resolve(repo)
+    with store.locked():
+        if binding(store, agent, recover=True) != original_binding:
+            raise SessionConflict("Agent binding changed during adoption. Retry.")
+        if key:
+            if store.read(key) != saved:
+                raise SessionConflict("Session changed during adoption. Retry.")
+            if not active:
+                require_detached(store, saved)
+        else:
+            _capacity(store, paths if alias else {None: primary}, 1)
+        if os.path.lexists(root / saved.id) or any(r["path"] == str(root / saved.id) for r in rows):
+            raise SessionConflict("Unexpected workspace for repository session. Inspect worktrees.")
+        # Verify the same repository immediately before persisting ownership.
+        if (
+            _identity(git.git_dir) != repo.git_directory_id
+            or resolve_git_dir(Path.cwd()) != git.git_dir
+        ):
+            raise SessionConflict("Repository changed during adoption. Retry.")
+        if not key:
+            store.save(saved, create=True)
+        with store.workspace_guard(saved.id):
+            try:
+                if not active:
+                    if isinstance(agent, DesktopAgent):
+                        _start_desktop(store, agent, saved, args.repos)
+                    else:
+                        _start_watch(store, agent, saved, args.repos)
+            except BaseException:
+                if not key:
+                    store.remove_guarded(saved.id)
+                raise
+        return {
+            **saved.info(),
+            "created": not key,
+            "ownership": {"state": "attached", "agent": agent.name},
+            "workspaces": [],
+            "warning": "Repository scope grants no writable experiment reservation. "
+            "Treat the primary checkout as read-only for experiment changes.",
+        }
+
+
 def adopt(args: argparse.Namespace) -> dict:
     from .cli import _configured_paths, _target
 
@@ -326,6 +420,8 @@ def adopt(args: argparse.Namespace) -> dict:
                 )
             repo = ResearchRepository(primary, use_replace_refs=False)
             git = Git(resolve_git_dir(primary), use_replace_refs=False)
+            if getattr(args, "scope", "experiment") == "repository":
+                return _adopt_repository(args, agent, store, repo, alias, paths, git, root, rows)
             cwd = Path.cwd()
             row = next(
                 (r for r in rows if cwd.is_relative_to(r["path"]) and not r["primary"]), None

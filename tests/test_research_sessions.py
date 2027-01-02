@@ -357,3 +357,63 @@ def test_session_management_scoping_and_stale_edits(repo, tmp_path):
         assert current["name"] == "After"
         assert client.post(close, json={"expected_update": current["updated_at"]}).is_success
         assert client.get(CREATE).json() == []
+
+
+def test_repository_scope_rejects_replaced_checkout_without_restarting(repo, tmp_path):
+    original = add_experiment(repo, "one")
+    with serve(repo) as (client, _):
+        key = client.post(CREATE, json={"name": "Repo", "scope": "repository"}).json()["id"]
+        assert client.get(CONTEXT + key).is_success
+        repo.rename(tmp_path / "original")
+        init_repo(repo)
+        foreign = add_experiment(repo, "foreign")
+        for url in (CONTEXT + key, RESEARCH + key, "/api/selection?session=" + key):
+            assert client.get(url).is_client_error
+        assert client.get(CREATE).json() == []
+        assert client.post(
+            RESEARCH + key + "&revision=1",
+            json={"experiments": [{"id": "foreign", "commit": foreign}]},
+        ).is_client_error
+        assert client.post(CREATE, json={"name": "New", "scope": "repository"}).is_client_error
+        saved = sessions.SessionStore().read(key)
+        assert saved.revision == 1 and not saved.research.experiments
+        repo.rename(tmp_path / "replacement")
+        (tmp_path / "original").rename(repo)
+        assert client.post(
+            RESEARCH + key + "&revision=1",
+            json={"experiments": [{"id": "one", "commit": original}]},
+        ).is_success
+
+
+def test_repository_scope_rechecks_identity_after_evidence_resolution(repo, tmp_path, monkeypatch):
+    commit = add_experiment(repo, "one")
+    replacement = init_repo(tmp_path / "replacement")
+    add_experiment(replacement, "foreign")
+    with serve(repo) as (client, _):
+        key = client.post(
+            CREATE, json={"name": "Repo", "scope": "repository", "experiment": "one"}
+        ).json()["id"]
+        original_resolve = sessions.Research.resolve
+
+        def replace_after_resolution(self, repository):
+            result = original_resolve(self, repository)
+            repo.rename(tmp_path / "original")
+            replacement.rename(repo)
+            return result
+
+        operations = [
+            lambda: client.get(CONTEXT + key),
+            lambda: client.get("/api/selection?session=" + key),
+            lambda: client.get(RESEARCH + key),
+            lambda: client.post(RESEARCH + key + "&revision=1", json={"experiments": []}),
+            lambda: client.post(CREATE, json={"name": "New", "scope": "repository"}),
+        ]
+        for operation in operations:
+            with monkeypatch.context() as patch:
+                patch.setattr(sessions.Research, "resolve", replace_after_resolution)
+                assert operation().is_client_error
+            repo.rename(replacement)
+            (tmp_path / "original").rename(repo)
+        assert len(client.get(CREATE).json()) == 1
+        saved = sessions.SessionStore().read(key)
+        assert saved.revision == 1 and saved.research.experiments[0].commit == commit
