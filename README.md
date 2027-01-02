@@ -1039,6 +1039,43 @@ scientist context --session SESSION_ID
 scientist selection --session SESSION_ID
 ```
 
+#### Register a repository-wide research agent
+
+From an independently launched local Codex or Claude CLI or root Codex desktop
+conversation in the primary research checkout, run:
+
+```sh
+scientist session adopt --scope repository --name "Repository research"
+scientist context
+scientist workspace inspect
+```
+
+This is an explicit repository-scoped session. It claims no experiment branch
+and creates no Git worktree. Multiple agents can register independently for
+the same repository. Each has its own persistent session ID and normal agent
+ownership lock. Repeating adoption from the same registered agent returns the
+same session. Use `--session SESSION_ID` to adopt a particular detached
+repository session, or create one explicitly with the running Explorer via
+`scientist session create --scope repository --name "Repository research"`.
+
+The scope remains repository-wide even if the saved research selection focuses
+on one experiment. Read committed evidence with Git and Scientist graph
+commands; treat the primary checkout as read-only for experiment changes.
+Adoption preserves the current branch (including an experiment branch) and
+its local edits. Automatic agent launch for a repository session starts at
+the primary checkout without claiming its selection; the existing launch
+safety check still requires a non-experiment branch. For writable experiment
+work, use independent experiment sessions until multiple claims are supported.
+Desktop detachment remains explicit. Closing a detached repository session
+keeps all repository files. Explorer need not run for offline adoption or
+context.
+
+Repository-scoped sessions use a version 2 context record, with explicit scope.
+Existing sessions retain version 1 and single-worktree behavior. Update the
+bundled and standalone Scientist CLI before adopting repository sessions;
+older versions cannot read the new record and may refuse ownership-sensitive
+operations while it exists. No existing session is silently converted.
+
 #### Register an agent that is already running
 
 Ask the independently started Codex or Claude CLI, or a root conversation in

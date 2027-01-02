@@ -647,3 +647,120 @@ def test_desktop_hint_token_mismatch_for_same_conversation_fails_closed(repo, ag
         marker.write_bytes(original)
     shared("session", "detach", thread=ROOT_A)
     detached(key)
+
+
+@pytest.mark.parametrize("name", ["codex", "claude"])
+def test_repository_adoption_cli(repo, agents, name):
+    tree = linked(repo, "one")
+    linked(repo, "two")
+    (repo / "notes").mkdir()
+    (repo / "notes/draft").write_text("preserve")
+    before = run_git(repo, "worktree", "list", "--porcelain")
+    status = run_git(repo, "status", "--porcelain")
+    agent = agents(repo / "notes", name)
+    result = agent("session", "adopt", "--scope", "repository")
+    key = result["id"]
+    assert result["scope"] == "repository" and result["workspaces"] == []
+    assert agent("context")["ownership"] == {"state": "attached", "agent": name}
+    assert agent("context")["research"]["mode"] == "repository"
+    assert agent("workspace", "inspect")["workspaces"] == []
+    assert not agent("session", "adopt", "--scope", "repository")["created"]
+    agent("workspace", "create", "--experiment", "one", error="do not claim")
+    agent("session", "adopt", "--scope", "repository", cwd=tree, error="primary checkout")
+    agent("session", "adopt", cwd=tree, error="already attached")
+    with serve(repo) as (client, _):
+        assert state(client, key)["state"] == "attached"
+        summary = next(s for s in client.get(CREATE).json() if s["id"] == key)
+        assert summary["scope"] == "repository"
+        assert client.post(CREATE + "/close?session=" + key, json={}).status_code == 409
+    agent.stop()
+    detached(key)
+    with serve(repo) as (client, _):
+        assert client.post(CREATE + "/close?session=" + key, json={}).is_success
+    assert run_git(repo, "worktree", "list", "--porcelain") == before
+    assert run_git(repo, "status", "--porcelain") == status
+    assert not (SessionStore().root / key / "workspace.json").exists()
+
+
+def test_repository_adoption_desktop_multiple_threads(repo, agents):
+    add_experiment(repo, "study")  # primary intentionally on an experiment
+    before = run_git(repo, "worktree", "list", "--porcelain")
+    shared = agents(repo, "codex", "app-server")
+    command = ("session", "adopt", "--scope", "repository")
+    one = shared(*command, thread=ROOT_A)
+    two = shared(*command, thread=ROOT_B)
+    assert one["id"] != two["id"]
+    assert "read-only" in one["warning"]
+    assert shared(*command, thread=ROOT_A)["id"] == one["id"]
+    shared(*command, "--session", two["id"], thread=ROOT_A, error="already attached")
+    shared(*command, "--session", one["id"], thread=ROOT_B, error="already attached")
+    shared.stop()
+    restarted = agents(repo, "codex", "app-server")
+    assert restarted("context", thread=ROOT_A)["id"] == one["id"]
+    restarted("session", "detach", thread=ROOT_A)
+    restarted("session", "detach", thread=ROOT_B)
+    assert restarted(*command, "--session", one["id"], thread=ROOT_B)["id"] == one["id"]
+    restarted("session", "detach", thread=ROOT_B)
+    assert run_git(repo, "worktree", "list", "--porcelain") == before
+
+
+def test_repository_scope_explicit_saved_session_and_alias(repo, agents, tmp_path):
+    linked(repo, "one")
+    config = tmp_path / "repos.toml"
+    config.write_text(f'[repositories]\nlab = "{repo}"\n')
+    with serve({"lab": repo}) as (client, _):
+        response = client.post(
+            CREATE + "?repo=lab",
+            json={
+                "name": "Repository",
+                "scope": "repository",
+                "experiment": "one",
+            },
+        )
+        response.raise_for_status()
+        key = response.json()["id"]
+    cli = agents(repo)
+    cmd = ("--repos", str(config), "session", "adopt", "--scope", "repository")
+    result = cli(*cmd, "--session", key)
+    assert not result["created"]
+    context = cli("context")
+    assert context["scope"] == "repository"
+    assert context["research"]["focus"] == "one"
+    assert context["research"]["mode"] == "single"
+    assert cli("workspace", "inspect")["workspaces"] == []
+    with serve({"lab": repo}) as (client, _):
+        response = client.post(
+            "/api/explorer/research?session=" + key + "&revision=1",
+            json={"experiments": []},
+        )
+        assert response.json() == {"revision": 2}
+        assert client.get("/api/explorer/context?session=" + key).json()["scope"] == "repository"
+    assert cli("context")["research"]["selected"] == []
+    assert cli("context")["scope"] == "repository"
+    cli.stop()
+    detached(key)
+
+
+def test_repository_scope_record_and_legacy_format(repo, agents):
+    tree = linked(repo, "one")
+    # A large graph should still have an empty adoption selection and no claims.
+    for index in range(100):
+        run_git(repo, "branch", f"experiments/extra-{index}", "experiments/one")
+    first = agents(tree)
+    old = first("session", "adopt")
+    store = SessionStore()
+    raw = json.loads((store.root / old["id"] / "context.json").read_text())
+    assert raw["version"] == 1 and "scope" not in raw
+    assert store.read(old["id"]).scope == "experiment"
+    before = run_git(repo, "worktree", "list", "--porcelain")
+    second = agents(repo, "claude")
+    new = second("session", "adopt", "--scope", "repository")
+    raw = json.loads((store.root / new["id"] / "context.json").read_text())
+    assert raw["version"] == 2 and raw["scope"] == "repository"
+    assert second("context")["research"]["selected"] == []
+    assert second("context")["workspaces"] == []
+    assert run_git(repo, "worktree", "list", "--porcelain") == before
+    first.stop()
+    second.stop()
+    detached(old["id"])
+    detached(new["id"])

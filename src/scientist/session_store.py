@@ -62,7 +62,8 @@ class ExistingWorkspace(BaseModel):
 
 class Session(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    version: Literal[1]
+    version: Literal[1, 2]
+    scope: Literal["experiment", "repository"] = "experiment"
     id: str = Field(pattern="^[a-f0-9]{32}$")
     name: SessionName
     alias: str | None
@@ -74,6 +75,16 @@ class Session(BaseModel):
     revision: int = Field(default=1, ge=1)
     updated: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
+    @model_validator(mode="after")
+    def check_scope(self):
+        if (self.version == 2) != (self.scope == "repository"):
+            raise ValueError("session version and scope disagree")
+        if self.scope == "repository" and (
+            self.existing_workspace is not None or self.git_directory_id is None
+        ):
+            raise ValueError("repository scope requires a verified repository and no single claim")
+        return self
+
     def same_workspace_context(self, current: Session) -> bool:
         """A rename changes only the display name and timestamp, never the checkout."""
         return self.model_copy(update={"name": current.name, "updated": current.updated}) == current
@@ -82,6 +93,7 @@ class Session(BaseModel):
         return {
             "id": self.id,
             "name": self.name,
+            "scope": self.scope,
             "alias": self.alias,
             "repository": self.alias or Path(self.directory).name,
             "revision": self.revision,
@@ -144,6 +156,8 @@ class SessionStore:
                 claim = ExistingWorkspace.model_validate_json(data)
                 if item.existing_workspace not in (None, claim):
                     raise ValueError
+                if item.scope == "repository":
+                    raise ValueError("repository session has an unexpected single claim")
                 item.existing_workspace = claim
             return item
         except (OSError, ValidationError, ValueError) as exc:
@@ -184,18 +198,26 @@ class SessionStore:
         if item.existing_workspace and not (folder / "workspace.json").exists():
             # Preserve an early inline claim before rewriting its context.
             self.save_claim(item.id, item.existing_workspace)
-        self._write(folder / "context.json", item)
+        self._write(folder / "context.json", item, exclude={"scope"} if item.version == 1 else None)
 
     def save_claim(self, key: str, claim: ExistingWorkspace):
+        if (self.root / key / "context.json").exists() and self.read(key).scope == "repository":
+            raise InvalidArgumentError(
+                "Repository sessions do not claim worktrees in this version."
+            )
         # Retain the Phase 1.5 representation for ordinary linked checkouts.
         self._write(self.root / key / "workspace.json", claim, exclude_defaults=True)
 
     @staticmethod
-    def _write(path: Path, record: BaseModel, *, exclude_defaults=False):
+    def _write(path: Path, record: BaseModel, *, exclude_defaults=False, exclude=None):
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
             temp = Path(tmp.name)
             try:
-                tmp.write(record.model_dump_json(exclude_defaults=exclude_defaults).encode())
+                tmp.write(
+                    record.model_dump_json(
+                        exclude_defaults=exclude_defaults, exclude=exclude
+                    ).encode()
+                )
                 tmp.flush()
                 os.fsync(tmp.fileno())
                 os.replace(temp, path)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +25,7 @@ Commit = Annotated[str, Field(pattern=HEX_PATTERN.pattern)]
 class CreateSession(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: SessionName
+    scope: Literal["experiment", "repository"] = "experiment"
     directory: str | None = Field(default=None, max_length=4096)
     research: Research | None = None
     experiment: ExperimentId | None = None
@@ -65,6 +66,7 @@ class Sessions:
             self.configured == (item.alias is not None)
             and repo is not None
             and item.directory == str(repo.path.resolve())
+            and (item.scope != "repository" or item.git_directory_id == repo.git_directory_id)
         )
 
     def describe(self, item: Session):
@@ -108,7 +110,14 @@ class Sessions:
 
     def context(self, request: Request, selection_only=False):
         item = self.get(request)
-        return item.context(self.repos[item.alias or "default"], selection_only)
+        result = item.context(self.repos[item.alias or "default"], selection_only)
+        if item.scope == "repository" and not selection_only:
+            with self.store.locked():
+                if self.store.read(item.id) != item:
+                    raise SessionConflict("Session changed. Refresh context.")
+                result["ownership"] = ownership(self.store, item)
+            result["workspaces"] = []
+        return result
 
     def checked(self, request: Request, expected: str | None) -> Session:
         item = self.get(request)
@@ -200,6 +209,8 @@ class Sessions:
         elif self.configured and "repo" not in request.query_params:
             raise InvalidArgumentError("select a repository alias")
         repo = self.repos[alias]
+        if body.scope == "repository" and not (repo.path / ".git").is_dir():
+            raise InvalidArgumentError("Repository scope requires the primary checkout.")
         research = body.research or Research(experiments=[])
         if body.experiment:
             if body.research is not None:
@@ -215,7 +226,8 @@ class Sessions:
         research.validate_targets()
         await asyncio.to_thread(research.resolve, repo)
         item = Session(
-            version=1,
+            version=2 if body.scope == "repository" else 1,
+            scope=body.scope,
             id=secrets.token_hex(16),
             name=body.name,
             alias=alias if self.configured else None,

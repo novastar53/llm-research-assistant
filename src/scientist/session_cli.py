@@ -38,8 +38,11 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
     session = sub.add_parser("session", help="manage local Explorer research sessions")
     session.add_argument("--port", type=int, default=8000)
     actions = session.add_subparsers(dest="action", required=True)
-    adopt = actions.add_parser("adopt", help="register the running agent in this linked worktree")
-    adopt.add_argument("--name", help="name for a new session (default: experiment ID)")
+    adopt = actions.add_parser("adopt", help="register the running agent with a research session")
+    adopt.add_argument("--scope", choices=["experiment", "repository"], default="experiment")
+    adopt.add_argument(
+        "--name", help="name for a new session (default: experiment ID or repository name)"
+    )
     adopt.add_argument("--experiment", help="require this experiment branch")
     adopt.add_argument("--session", help="require this saved session ID")
     detach = actions.add_parser("detach", help="release this Codex desktop conversation")
@@ -49,6 +52,7 @@ def add_commands(sub: argparse._SubParsersAction) -> None:
         cmd.add_argument("--port", type=int, default=argparse.SUPPRESS)
         if action == "create":
             cmd.add_argument("--name", default="Independent agent")
+            cmd.add_argument("--scope", choices=["experiment", "repository"], default="experiment")
         if action in ("attach", "close"):
             cmd.add_argument("session")
         if action == "attach":
@@ -161,13 +165,25 @@ def named_read(args: argparse.Namespace, *, selection_only=False) -> dict:
     from .repository import ResearchRepository
     from .session_store import SessionStore
 
-    item = SessionStore().read(key)
+    store = SessionStore()
+    item = store.read(key)
     if item.alias is not None:
         verify_alias(item.alias, item.directory, args.repos)
     path = Path(item.directory)
     if path.resolve() != path or not path.is_dir():
         raise InvalidArgumentError("saved research repository is unavailable")
-    result = item.context(ResearchRepository(path), selection_only)
+    repo = ResearchRepository(path)
+    if item.scope == "repository" and item.git_directory_id != repo.git_directory_id:
+        raise InvalidArgumentError("saved Git directory changed; verify the repository and session")
+    result = item.context(repo, selection_only)
+    if item.scope == "repository" and not selection_only:
+        from .session_owner import ownership
+
+        with store.locked():
+            if store.read(key) != item:
+                raise InvalidArgumentError("session changed; retry context")
+            result["ownership"] = ownership(store, item)
+        result["workspaces"] = []
     if len(json.dumps(result, ensure_ascii=False).encode()) > 4 * 1024 * 1024:
         raise InvalidArgumentError("context exceeds 4 MiB; select fewer experiments")
     return result
@@ -215,6 +231,8 @@ def run(args: argparse.Namespace) -> None:
         if args.repos:
             raise InvalidArgumentError("use the running Explorer's repository mapping")
         payload = {"name": args.name, "experiment": args.experiment, "commit": args.commit}
+        if args.scope == "repository":
+            payload["scope"] = args.scope
         url += "sessions"
         if args.repo and re.fullmatch(r"@[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", args.repo):
             url += "?repo=" + args.repo[1:]
