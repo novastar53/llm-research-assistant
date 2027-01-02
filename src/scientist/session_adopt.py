@@ -26,6 +26,7 @@ from .session_owner import SessionConflict, _open, desktop_record, require_detac
 from .session_store import ExistingWorkspace, Research, Session, SessionStore
 from .workspaces import (
     _assess,
+    _branch_claims,
     _identity,
     _inspect,
     _inventory,
@@ -170,6 +171,11 @@ def _existing(store, args, repo, alias, claim, row, root, rows) -> Session | Non
     with store.locked():
         sessions = store.list(strict=True)
         owners = list(_owners(sessions, source, root, claim.directory_id))
+        branch_owners = _branch_claims(Git(resolve_git_dir(repo.path)), rows, sessions).get(
+            claim.branch, []
+        )
+        if any(owner not in owners for owner in branch_owners):
+            raise SessionConflict("Experiment branch is reserved by another session.")
         if len(owners) > 1 or any(Path(s.directory).is_relative_to(source) for s in sessions):
             raise SessionConflict("Conflicting sessions use this checkout.")
         key = session_id(args) or (owners[0].id if owners else None)
@@ -204,6 +210,10 @@ def _register(args, agent, store, repo, alias, paths, claim, row, root, saved):
     key = saved.id if saved else None
     with store.locked():
         sessions = store.list(strict=True)
+        git = Git(resolve_git_dir(repo.path))
+        branch_owners = _branch_claims(git, _inventory(git, root), sessions).get(claim.branch, [])
+        if any(owner.id != key for owner in branch_owners):
+            raise SessionConflict("Experiment branch is reserved by another session.")
         if any(s.id != key for s in _owners(sessions, source, root, claim.directory_id)) or any(
             Path(s.directory).is_relative_to(source) for s in sessions
         ):

@@ -9,7 +9,7 @@ import sys
 from contextlib import ExitStack
 
 import pytest
-from conftest import add_experiment
+from conftest import add_experiment, run_git
 from test_navigation import serve
 from test_research_sessions import CONTEXT, CREATE, RESEARCH
 
@@ -66,6 +66,7 @@ def state(client, key):
 
 def test_contested_launch_restart_and_release(repo, agents):
     sha = add_experiment(repo, "one")
+    run_git(repo, "switch", "main")
     with serve(repo) as (c, _):
         key = c.post(CREATE, json={"name": "A", "experiment": "one"}).json()["id"]
         assert state(c, key) == {"state": "detached"}
@@ -211,6 +212,7 @@ def test_custom_config_follows_agent_across_directories(repo, tmp_path, agents, 
     monkeypatch.setenv("HOME", str(tmp_path))
     other = init_repo(tmp_path / "other")
     pin = add_experiment(repo, "compression")
+    run_git(repo, "switch", "main")
     add_experiment(other, "interpretability")
     default = tmp_path / ".config/scientist/repos.toml"
     default.parent.mkdir(parents=True)

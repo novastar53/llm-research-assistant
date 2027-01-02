@@ -17,6 +17,8 @@ from .session_owner import SessionConflict, require_detached, require_workspace_
 from .session_store import MAX_SESSIONS, Research, Session, SessionStore
 from .workspaces import (
     _add_checkout,
+    _branch_claims,
+    _check_branch,
     _identity,
     _inspect_session,
     _inventory,
@@ -96,6 +98,9 @@ def _prepare(
             with store.locked():
                 _check_access(store, source)
                 _capacity(store, roots, 1)
+                _check_branch(
+                    git, _inventory(git, root), store.list(strict=True), item, experiment.branch
+                )
                 if os.path.lexists(path):
                     raise SessionConflict("Workspace path already exists. Inspect Git worktrees.")
                 store.save(item, create=True)
@@ -107,6 +112,9 @@ def _prepare(
             with store.locked():
                 _check_access(store, source)
                 require_detached(store, item)
+                _check_branch(
+                    git, _inventory(git, root), store.list(strict=True), item, experiment.branch
+                )
                 _save_managed_claim(store, item, path, current)
             row["workspace"] = {**current, "created": True, "session_id": item.id}
     except (OSError, ScientistError) as exc:
@@ -162,6 +170,12 @@ def publish_with_workspaces(
             with store.locked():
                 _check_access(store, source)
                 _capacity(store, roots, len(specs))
+                claims = _branch_claims(git, rows, store.list(strict=True))
+                reserved = sorted(targets & claims.keys())
+                if reserved:
+                    raise SessionConflict(
+                        f"Target branch is reserved by another session: {reserved[0]}"
+                    )
             experiments = publish(caller)
             return [
                 _prepare(store, source, repo, git, alias, roots, root, experiment)

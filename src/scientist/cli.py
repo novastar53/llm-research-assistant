@@ -60,11 +60,24 @@ def build_parser(*, client_only: bool = False) -> argparse.ArgumentParser:
     actions = workspace.add_subparsers(dest="action", required=True)
     cleanup = actions.add_parser("cleanup", help="preview or remove a closed session's worktree")
     cleanup.add_argument("--dry-run", action="store_true", help="inspect without removing anything")
-    cleanup.add_argument("--session", help="full closed session ID, required for removal")
+    cleanup.add_argument("--session", help="full closed session ID for managed removal")
+    cleanup.add_argument(
+        "--include-unclaimed",
+        action="store_true",
+        help="include legacy linked worktrees in dry run",
+    )
+    cleanup.add_argument("--path", help="exact unclaimed worktree path from dry run")
+    cleanup.add_argument("--token", help="reviewed unclaimed worktree preview token")
+    cleanup.add_argument(
+        "--confirm-unused",
+        action="store_true",
+        help="confirm no agent, editor or job needs the checkout",
+    )
     inventory = actions.add_parser("list", help="list Git worktrees in the selected repository")
     inventory.add_argument(
         "--audit", action="store_true", help="check which existing worktrees can be reused"
     )
+    actions.add_parser("branches", help="show experiment worktree availability")
     for action in ("create", "inspect"):
         cmd = actions.add_parser(action, help=f"{action} a research session's worktree")
         cmd.add_argument("--session", help="saved session ID (default: SCIENTIST_SESSION)")

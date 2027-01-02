@@ -381,3 +381,208 @@ def test_warning_and_missing_proof_block_a_previously_reviewed_plan(lab, monkeyp
     assert "blocked" in client.get(CLEAN).json()[0]
     assert client.post(CLEAN, json=removal(plan)).is_error
     assert path.is_dir()
+
+
+@pytest.fixture
+def legacy(repo, tmp_path, cli, monkeypatch):
+    from scientist.workspace_activity import Activity
+
+    monkeypatch.setattr(
+        "scientist.workspace_cleanup.local_activity", lambda: Activity(complete=True)
+    )
+    tip = add_experiment(repo, "study")
+    run_git(repo, "switch", "main")
+    path = tmp_path / "old worktree"
+    run_git(repo, "worktree", "add", str(path), "experiments/study")
+    with serve(repo) as (client, _):
+        yield client, path, tip
+
+
+def legacy_plan(client):
+    (plan,) = client.get(CLEAN + "?include_unclaimed=true").json()
+    return plan
+
+
+def legacy_removal(plan):
+    return {"path": plan["path"], "token": plan["token"], "confirm_unused": True}
+
+
+def test_unclaimed_preview_and_remove(repo, legacy, cli):
+    client, path, tip = legacy
+    assert client.get(CLEAN).json() == []
+    plan = legacy_plan(client)
+    assert plan["session"] is None and plan["kind"] == "unclaimed"
+    assert plan["path"] == str(path) and plan["commit"] == tip
+    assert plan["activity"] == "no_activity_detected" and plan["warning"]
+    assert cli("cleanup", "--dry-run", "--include-unclaimed") == [plan]
+    assert (
+        client.post(CLEAN, json={**legacy_removal(plan), "confirm_unused": False}).status_code
+        >= 400
+    )
+    cli("cleanup", "--path", str(path), "--token", plan["token"], error="confirm-unused")
+    assert path.exists()
+    assert cli("cleanup", "--path", str(path), "--token", plan["token"], "--confirm-unused")[
+        "removed"
+    ]
+    assert not path.exists()
+    assert run_git(repo, "rev-parse", "experiments/study").strip() == tip
+
+
+@pytest.mark.parametrize(
+    "change", ["ignored", "untracked", "modified", "locked", "commit", "active", "claimed"]
+)
+def test_unclaimed_removal_rechecks(repo, legacy, cli, monkeypatch, change):
+    from scientist.workspace_activity import Activity
+
+    client, path, _ = legacy
+    plan = legacy_plan(client)
+    if change == "ignored":
+        (repo / ".git/info/exclude").write_text("cache\n")
+        (path / "cache").write_text("preserve")
+    elif change == "untracked":
+        (path / ".DS_Store").write_text("preserve")
+    elif change == "modified":
+        (path / "README.md").write_text("preserve")
+    elif change == "locked":
+        run_git(repo, "worktree", "lock", str(path))
+    elif change == "commit":
+        run_git(path, "commit", "--allow-empty", "-m", "new evidence")
+    elif change == "active":
+        monkeypatch.setattr(
+            "scientist.workspace_cleanup.local_activity",
+            lambda: Activity(frozenset({path / "README.md"}), True),
+        )
+    else:
+        key = session(client, experiment="study")
+        assert cli("create", "--session", key, "--experiment", "study")["path"] == str(path)
+        assert client.get(CLEAN + "?include_unclaimed=true").json() == []
+    assert client.post(CLEAN, json=legacy_removal(plan)).status_code == 409
+    assert path.exists()
+
+
+def test_unclaimed_unknown_activity_requires_confirmation(legacy, monkeypatch):
+    from scientist.workspace_activity import Activity
+
+    client, path, _ = legacy
+    monkeypatch.setattr("scientist.workspace_cleanup.local_activity", lambda: Activity())
+    plan = legacy_plan(client)
+    assert plan["activity"] == "unknown" and plan["token"]
+    assert client.post(CLEAN, json=legacy_removal(plan)).is_success
+    assert not path.exists()
+
+
+def test_unclaimed_detached_reachable_and_unreachable(repo, legacy):
+    client, path, tip = legacy
+    run_git(path, "switch", "--detach", tip)
+    assert legacy_plan(client)["token"]
+    run_git(path, "commit", "--allow-empty", "-m", "private detached evidence")
+    plan = legacy_plan(client)
+    assert "reflog-only" in plan["blocked"] and "token" not in plan
+
+
+def test_unclaimed_process_activity_parser(monkeypatch, tmp_path):
+    import subprocess
+
+    from scientist.workspace_activity import local_activity
+
+    path = tmp_path / "work tree"
+    other = tmp_path / "work tree other"
+    data = b"p123\0\nn" + str(path / "source.py").encode() + b"\0\nn" + str(other).encode() + b"\0"
+    monkeypatch.setattr("scientist.workspace_activity.os.access", lambda *_: True)
+    monkeypatch.setattr(
+        "scientist.workspace_activity.subprocess.run",
+        lambda *_, **__: subprocess.CompletedProcess([], 0, data, b"warning"),
+    )
+    result = local_activity()
+    assert result.status(path) == "in_use"
+    assert result.status(other) == "in_use"
+    assert result.status(tmp_path / "not used") == "unknown"
+
+
+def test_managed_cleanup_protects_active_process(lab, monkeypatch):
+    from scientist.workspace_activity import Activity
+
+    client, key, path, _ = lab
+    monkeypatch.setattr("scientist.workspace_cleanup.local_activity", lambda: Activity())
+    assert close(client, key).is_success
+    (plan,) = client.get(CLEAN).json()
+    monkeypatch.setattr(
+        "scientist.workspace_cleanup.local_activity",
+        lambda: Activity(frozenset({path}), True),
+    )
+    assert client.post(CLEAN, json=removal(plan)).status_code == 409
+    assert path.exists()
+
+
+def test_unclaimed_protects_activity_detected_during_removal(legacy, monkeypatch):
+    from scientist.workspace_activity import Activity
+
+    client, path, _ = legacy
+    plan = legacy_plan(client)
+    scans = iter([Activity(complete=True), Activity(frozenset({path}), True)])
+    monkeypatch.setattr("scientist.workspace_cleanup.local_activity", lambda: next(scans))
+    assert client.post(CLEAN, json=legacy_removal(plan)).status_code == 409
+    assert path.exists()
+
+
+def test_real_local_process_detection(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from scientist.workspace_activity import local_activity
+
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        env=os.environ.copy(),
+    ) as child:
+        try:
+            assert child.stdout.readline() == b"ready\n"
+            activity = local_activity()
+            if activity.status(tmp_path) != "in_use" and not activity.complete:
+                pytest.skip("System lsof unavailable or incomplete")
+            assert activity.status(tmp_path) == "in_use"
+        finally:
+            child.terminate()
+
+
+def test_unclaimed_cleanup_rejects_stale_branch_reservation(repo, legacy, cli):
+    client, path, tip = legacy
+    plan = legacy_plan(client)
+    # The original candidate keeps its path, commit and Git registration.
+    # Another session claims the branch while it is checked out elsewhere.
+    run_git(path, "switch", "--detach", tip)
+    key = session(client, experiment="study")
+    owner = Path(cli("create", "--session", key, "--experiment", "study")["path"])
+    run_git(owner, "switch", "--detach", tip)
+    run_git(path, "switch", "experiments/study")
+    blocked = legacy_plan(client)
+    assert "reserved by another session" in blocked["blocked"]
+    assert "token" not in blocked
+    assert client.post(CLEAN, json=legacy_removal(plan)).status_code == 409
+    assert path.exists() and owner.exists()
+    assert close(client, key).is_success
+    released = next(
+        row
+        for row in client.get(CLEAN + "?include_unclaimed=true").json()
+        if row["path"] == str(path)
+    )
+    assert released["token"] == plan["token"]
+
+
+def test_closed_managed_cleanup_rejects_stale_branch_reservation(repo, lab, cli):
+    client, key, path, tip = lab
+    assert close(client, key).is_success
+    (plan,) = client.get(CLEAN).json()
+    run_git(path, "switch", "--detach", tip)
+    second = session(client, experiment="study")
+    owner = Path(cli("create", "--session", second, "--experiment", "study")["path"])
+    run_git(owner, "switch", "--detach", tip)
+    run_git(path, "switch", "experiments/study")
+    (blocked,) = client.get(CLEAN).json()
+    assert "reserved by another session" in blocked["blocked"]
+    assert "token" not in blocked
+    assert client.post(CLEAN, json=removal(plan)).status_code == 409
+    assert path.exists() and owner.exists()

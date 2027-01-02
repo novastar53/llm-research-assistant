@@ -1145,18 +1145,21 @@ scientist session attach SESSION_ID --agent claude --workspace experiment --expe
 scientist session attach SESSION_ID --agent codex --workspace repository
 ```
 
-Omitting `--workspace` in a hand-written command retains the original
-repository launch behavior. The agent can check `SCIENTIST_WORKSPACE_MODE`
+Omitting `--workspace` in a hand-written agent command uses automatic
+workspace selection. Use `--workspace repository` explicitly for a
+non-experiment repository checkout. The agent can check `SCIENTIST_WORKSPACE_MODE`
 (`branch`, `snapshot`, `repository` or `review`) and run `scientist workspace inspect`
 to verify a saved checkout. The branch tip may have advanced since the
 session captured its evidence. Use `scientist context` for the evidence pins.
 
 If the requested branch is occupied, check the reported path and session ID.
 After the owner exits, use **Agent → Attach to Session** to resume that session.
-For a separate review, answer **y** at the Terminal prompt or use
-`--workspace review`. This starts at the original root with a read-only
-warning and leaves the other workspace alone. The warning is advisory.
-It does not sandbox the agent. Noninteractive launches stop on conflicts.
+A conflict stops the launch without substituting another checkout. For a
+separate review, explicitly use `--workspace review` from a non-experiment
+repository checkout. The read-only warning is advisory, not a sandbox.
+Repository and review modes cannot launch agents into an experiment branch
+without its verified session claim. If the primary checkout is on an experiment,
+leave it safely on a non-experiment branch before creating a linked worktree.
 If a saved workspace has moved, changed branches or lost its registration,
 inspect it before trying again. Scientist never silently selects a different
 branch or detached checkout to resolve a conflict.
@@ -1295,6 +1298,36 @@ safety checks. Unfinished edits block reuse. Detached snapshots stay separate.
 Use `workspace list --audit` to check ownership and eligibility. Scientist never
 automatically removes, force-checks out or pushes a workspace.
 
+### Canonical experiment worktrees
+
+Open **Worktrees** in Explorer for an on-demand view of the active repository.
+Each experiment has one canonical Git branch, at most one writable linked
+checkout, at most one saved claiming session and at most one attached agent.
+No agent-specific branches or new registry are created. Use
+`scientist --repo @ALIAS workspace branches` for the same inventory in the CLI.
+
+- **Available:** Agent launch can reuse the linked checkout in place.
+- **Not created:** Agent launch can prepare a linked checkout.
+- **Reserved:** A detached saved session still owns the branch. Attach to that
+  session or close it to release the reservation.
+- **Agent attached:** The session has an owner; wait for it to exit or explicitly
+  detach the owning desktop conversation.
+- **Needs review:** A primary checkout, duplicate branch checkout, stale
+  reservation, local changes, detected process activity, or other safety conflict
+  prevents automatic reuse.
+
+Select **Inspect experiment**, then use the Mac app's **Open in Agent**.
+For a reserved session, use **Attach agent…** or **Manage sessions**.
+Close a session to release its checkout without deleting files. The **Unused
+workspaces** view offers separately confirmed cleanup. Availability is a
+preview, not an ownership guarantee; launch rechecks under the Git/session
+locks. Reattachment to an existing reserved checkout also checks for detected
+local activity. A worktree containing a separately configured repository is
+protected against automatic allocation and reattachment. Same-user local
+activity checks do not prove an idle unregistered agent has stopped. Register independent agents with `scientist session adopt` before
+attempting reuse. Detached historical snapshots remain supported as read-only
+evidence, and are not writable experiment branch reservations.
+
 ### Workspace cleanup
 
 In **Sessions → Unused workspaces**, review the current repository's
@@ -1316,11 +1349,44 @@ scientist workspace cleanup --session CLOSED_SESSION_ID
 Use the full `session` ID from the preview. A reused directory can still
 carry an earlier owner's name. The CLI requires an explicit closed ID for
 removal and ignores the ambient session as a target. A dry run reports
-the reason in `blocked` for protected entries. Open sessions, primary
-checkouts and legacy worktrees outside Scientist storage are excluded.
+the reason in `blocked` for protected entries. Open sessions and primary
+checkouts are excluded. Legacy worktrees outside Scientist storage are
+excluded by default.
 Cleanup protects every repository in the active configuration, including
 when the CLI targets a path or the current directory. If Explorer uses a
 custom configuration, pass `--repos PATH --repo @ALIAS` before `workspace`.
+
+#### Unclaimed worktrees
+
+To review older linked checkouts (including those created directly with Git),
+enable **Include unclaimed worktrees** in **Sessions → Unused workspaces**.
+The scan is scoped to the current research repository. Registered session
+owners, primary checkouts and unverified folders in Scientist session storage
+are protected. Review the branch, commit, absolute path and any blocked reason.
+Select individual eligible checkouts or **Select all eligible unclaimed**, then
+confirm removal. Batch removal revalidates each checkout and stops at the first
+failure, retaining the remaining checkouts.
+
+For the equivalent CLI workflow:
+
+```sh
+scientist --repo @ALIAS workspace cleanup --dry-run --include-unclaimed
+scientist --repo @ALIAS workspace cleanup --path "/absolute/legacy/worktree" \
+  --token PREVIEW_TOKEN --confirm-unused
+```
+
+Use the exact path and token returned by the dry run. Scientist checks local
+same-user open files and working directories using system `lsof` when available.
+Detected activity blocks cleanup. A missing or incomplete scan reports
+`unknown`. Even `no_activity_detected` does not prove that a worktree is unused:
+idle unregistered Codex/Claude desktop conversations, external processes and
+future accesses may not appear. Close or release those agents and editors
+before confirming. No session is inferred from chat history. The explicit
+confirmation is required for unclaimed checkouts, and the activity, Git and
+ownership checks are repeated at removal. No forced removal, automatic file
+deletion, branch deletion or background cleanup is performed.
+
+#### Managed workspace safety
 
 After a normal close, Scientist keeps the last managed assignment under
 `$XDG_STATE_HOME/scientist/closed-workspaces` (default state home
@@ -1331,7 +1397,7 @@ without this proof are protected, even when their names look like session IDs.
 
 Cleanup rechecks ownership, Git registration, the branch or detached
 revision and the working tree before invoking Git's non-forced worktree
-removal. A **Clean** badge alone is insufficient. Ignored results,
+removal. Detected local process activity also blocks managed cleanup. A **Clean** badge alone is insufficient. Ignored results,
 untracked files (including `.DS_Store`), local edits, unfinished Git
 operations and worktree-specific Git references can all block cleanup.
 Inspect the reported checkout with `git worktree list --porcelain` and
@@ -1383,9 +1449,10 @@ workspace operations and closing sessions. If a saved session is unreadable,
 Scientist stops existing checkout claims and audits until ownership can be
 verified. The Explorer still lists healthy sessions.
 
-An agent launched in another session's checkout sees a warning and receives
-`SCIENTIST_WORKSPACE_CONFLICT=1`. Treat that checkout as read-only. This is
-advisory. Independent writers can still change files during or after a check.
+Scientist blocks launches into duplicate experiment checkouts and retains
+branch reservations even when a claimed directory is manually moved or switched.
+Independent writers can still change files during or after a check; the locks
+coordinate Scientist sessions, not arbitrary Git or desktop processes.
 
 The claim survives agent exit and Explorer restart, so reattaching can resume
 unfinished work. Closing the session releases that claim and leaves all files
@@ -1930,8 +1997,9 @@ Unknown or repeated aliases return 404.
 | `POST /api/explorer/sessions` | create a session for one configured repository |
 | `POST /api/explorer/sessions/rename?session=ID` | rename with `name` and `expected_update` from the list's `updated_at` value |
 | `POST /api/explorer/sessions/close?session=ID` | close and keep files by default. To remove a verified managed worktree too, send both `expected_update` and the close preview's `cleanup_token` (the returned `token` value) |
-| `GET /api/explorer/workspaces/cleanup` | preview unused worktrees in the selected repository. Add `?session=ID` to preview closing a detached session instead |
-| `POST /api/explorer/workspaces/cleanup` | remove one verified unused worktree using the preview's `session` and `token`. Paths are never accepted |
+| `GET /api/explorer/workspaces/branches` | current repository experiment-to-worktree inventory and reservation status |
+| `GET /api/explorer/workspaces/cleanup` | preview unused managed worktrees in the selected repository. Add `?include_unclaimed=true` to include unclaimed linked checkouts, or `?session=ID` to preview closing a detached session instead |
+| `POST /api/explorer/workspaces/cleanup` | remove one verified unused managed worktree using `session` and `token`, or one unclaimed checkout using its exact preview `path`, `token` and `confirm_unused: true` |
 | `GET /api/explorer/context?session=ID` | research selection with evidence resolved against Git |
 | `GET /api/explorer/research?session=ID` | restore selection coordinates and revision |
 | `POST /api/explorer/research?session=ID&revision=N` | validate and save an explicit update, with HTTP 409 on a stale edit |

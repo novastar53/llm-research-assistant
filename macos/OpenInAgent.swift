@@ -275,7 +275,7 @@ extension AppDelegate {
         }
         let controls = AgentLaunchControls()
         alert.accessoryView = controls.view
-        alert.informativeText += "\n\nAutomatic resumes this session’s workspace or opens one selected experiment in its own checkout. Earlier commits open as detached snapshots. With zero or multiple selections it starts in the repository."
+        alert.informativeText += "\n\nAutomatic resumes this session’s workspace or opens one selected experiment in its own checkout. Earlier commits open as detached snapshots. With zero or multiple selections it starts in a non-experiment repository checkout. If a branch is reserved, attach to its saved session instead of creating another agent."
         alert.informativeText += "\n\nThe briefing sends an opening prompt and may use model credits and share research with your provider. Loading the skill replaces custom Codex developer_instructions for this launch."
         alert.addButton(withTitle: LocalAgent.codex.title)
         alert.addButton(withTitle: LocalAgent.claude.title)

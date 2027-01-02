@@ -605,3 +605,66 @@ it('drops stale unused workspace previews after a failed removal', async () => {
   await click('Refresh status')
   expect(menu.textContent).toContain('No unused workspaces.')
 })
+
+it('opts into unclaimed cleanup, confirms selected paths and stops on a conflict', async () => {
+  vi.spyOn(sessionApi, 'list').mockResolvedValue([])
+  const first = { ...removalPlan, session: null, kind: 'unclaimed' as const, path: '/legacy/first', activity: 'unknown' as const }
+  const second = { ...first, path: '/legacy/second', token: 'b'.repeat(64) }
+  const third = { ...first, path: '/legacy/third', token: 'c'.repeat(64) }
+  const blocked = { ...first, path: '/legacy/blocked', token: undefined, blocked: 'Local process active' }
+  const unused = vi.spyOn(sessionApi, 'unused').mockResolvedValueOnce([]).mockResolvedValue([first, second, third, blocked])
+  const remove = vi.spyOn(sessionApi, 'removeUnclaimed').mockResolvedValueOnce({ removed: true })
+    .mockRejectedValueOnce(new Error('Workspace changed.'))
+  const menu = await openSessions()
+  await click('Unused workspaces')
+  const toggle = [...menu.querySelectorAll<HTMLInputElement>('input[type=checkbox]')]
+    .find(input => input.parentElement?.textContent?.includes('Include unclaimed worktrees'))!
+  await act(async () => toggle.click())
+  expect(unused).toHaveBeenLastCalledWith(expect.any(AbortSignal), true)
+  expect(menu.textContent).toContain('idle or unregistered Codex/Claude')
+  expect(menu.textContent).toContain('Local process active')
+  await click('Select all eligible unclaimed')
+  await click('Remove selected (3)…')
+  expect(remove).not.toHaveBeenCalled()
+  await click('Confirm selected removal')
+  expect(remove.mock.calls).toEqual([[first.path, first.token], [second.path, second.token]])
+  expect(menu.textContent).toContain('Removed 1 before stopping.')
+})
+
+it('shows canonical worktree availability independently of saved sessions', async () => {
+  const branch = { experiment: 'base', title: 'Base experiment', branch: 'experiments/base', commit: current }
+  const load = vi.spyOn(sessionApi, 'branches').mockResolvedValue([
+    { ...branch, paths: ['/legacy/base'], state: 'available', activity: 'no_activity_detected' },
+    { ...branch, experiment: 'trial', title: 'Trial', paths: [], state: 'not_created' },
+    { ...branch, experiment: 'other', title: 'Other', paths: ['/other'], state: 'reserved',
+      session: { ...session, ownership: { state: 'detached' } } },
+  ])
+  await select('base')
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Commit history'))!.click())
+  const commits = host.querySelector<HTMLSelectElement>('[aria-label="Commit"]')!
+  await act(async () => {
+    commits.value = old
+    commits.dispatchEvent(new Event('change', { bubbles: true }))
+    host.querySelector<HTMLElement>('[data-id="other"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
+  })
+  expect(selected().sort()).toEqual(['base', 'other'])
+  const create = vi.spyOn(sessionApi, 'create').mockResolvedValue(session)
+  expect(load).not.toHaveBeenCalled()
+  await click('Worktrees')
+  await settleFeatures(host)
+  expect(load).toHaveBeenCalledTimes(1)
+  const panel = host.querySelector('dialog[open]')!
+  expect(panel.textContent).toContain('/legacy/base')
+  expect(panel.textContent).toContain('Reserved')
+  expect(panel.textContent).toContain('Not created')
+  const filter = panel.querySelector<HTMLSelectElement>('select[aria-label="Availability"]')!
+  await act(async () => { filter.value = 'available'; filter.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(panel.querySelector('section[aria-label="trial"]')).toBeNull()
+  await click('Inspect experiment')
+  expect(host.querySelector('dialog[open]')).toBeNull()
+  expect(selected()).toEqual(['base'])
+  await act(async () => { await window.startResearchSession!('Codex', '') })
+  expect(create).toHaveBeenCalledWith('Codex', expect.objectContaining({
+    experiments: [{ id: 'base', commit: current }], focus: 'base',
+  }))
+})

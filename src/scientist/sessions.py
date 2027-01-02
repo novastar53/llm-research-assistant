@@ -10,6 +10,7 @@ from typing import Annotated, Any
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from .branch_workspaces import branch_workspaces
 from .errors import InvalidArgumentError
 from .models import HEX_PATTERN
 from .repository import ResearchRepository
@@ -44,7 +45,9 @@ class CloseSession(BaseModel):
 
 class RemoveWorkspace(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    session: str = Field(pattern="^[a-f0-9]{32}$")
+    session: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
+    path: str | None = None
+    confirm_unused: bool = False
     token: str = Field(pattern="^[a-f0-9]{64}$")
 
 
@@ -138,8 +141,16 @@ class Sessions:
             return self.cleanup_service(self.repos[item.alias or "default"]).one(item.id, item)
         cleanup = self.cleanup_service(request.state.research_repo)
         if body:
-            return cleanup.remove(body.session, body.token)
-        return cleanup.preview()
+            if body.session is not None and body.path is None and not body.confirm_unused:
+                return cleanup.remove(body.session, body.token)
+            if body.path is not None and body.session is None and body.confirm_unused:
+                return cleanup.remove_unclaimed(body.path, body.token, body.confirm_unused)
+            raise InvalidArgumentError("Provide a session or a reviewed path with confirm_unused.")
+        return cleanup.preview() + (
+            cleanup.preview_unclaimed()
+            if request.query_params.get("include_unclaimed") == "true"
+            else []
+        )
 
     def close(self, request: Request, body: CloseSession):
         with self.store.locked():
@@ -218,6 +229,16 @@ class Sessions:
 
 def register_sessions(app: FastAPI, sessions: Sessions) -> None:
     scans = asyncio.Semaphore(2)
+
+    @app.get("/api/explorer/workspaces/branches")
+    async def branches(request: Request) -> list[dict[str, Any]]:
+        async with scans:
+            return await asyncio.to_thread(
+                branch_workspaces,
+                sessions.store,
+                request.state.research_repo,
+                tuple(repo.path for repo in sessions.repos.values()),
+            )
 
     @app.get("/api/explorer/workspaces")
     async def workspaces(request: Request) -> dict[str, Any]:
